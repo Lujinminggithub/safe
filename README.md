@@ -1,4 +1,4 @@
-# PersonalSafer - 个人PC安全管理客户端
+# PersonalSafer - 个人PC安全管理客户端(windows)
 
 个人PC安全管理工具，提供系统监控、数据防泄漏(DLP)和审计功能。
 
