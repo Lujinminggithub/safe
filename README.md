@@ -114,6 +114,5 @@ MIT
 快速采集证据：
 
 ```powershell
-cd E:\project\safer
 .\scripts\collect-transparent-redirect-evidence.ps1
 ```
