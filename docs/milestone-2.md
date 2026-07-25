@@ -50,6 +50,15 @@ node scripts/test-content-scanner.js
 - 从发布 `app.asar` 提取原样 Worker，并配合 `win-unpacked/resources` 离线运行时执行全部语料和 OCR 通过。
 - 生产依赖审计中新增扫描依赖无已知漏洞；工程原有 ECharts 5/Vue-ECharts 6 仍有两项 moderate 公告，需单独进行主版本升级回归。
 
+2026-07-25 回归记录：
+
+- Vue 与 Electron 主进程 TypeScript 检查通过；重新生成的主进程产物包含 SYSTEM broker 入口。
+- 六项自动化门禁全部通过：内容扫描、出站恢复、broker 协议、M1 边界、M2 内容引擎和出站暂存。
+- 内容语料门禁增加损坏 Office/ZIP、损坏 7z、截断 PDF 和超限图片拒绝测试。
+- 8 个合成敏感/非敏感样本的防回归基线达到 precision `1.00`、recall `1.00`；正式业务黄金语料仍需单独验收。
+- ECharts 升级到 6.1，移除未使用的 Vue-ECharts；`npm audit --omit=dev` 报告生产依赖漏洞为 0。
+- 测试签名安装包 `PersonalSafer Setup 1.0.0.1.exe` 构建成功，SHA-256 为 `1A604CD3BA06D378CA3973174C39EE8330698F69D61AD450C7F0FCA811C076EF`。
+
 ## 待验收
 
 - [ ] 在隔离虚拟机使用恶意/损坏 ZIP、7z、Office、PDF 与超大图片语料跑稳定性测试。

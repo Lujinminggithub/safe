@@ -41,9 +41,16 @@ powershell -File scripts/validate-m2-content-engine.ps1
 powershell -File scripts/validate-outbound-staging.ps1
 ```
 
+The gates were rerun after rebuilding the Electron main process on 2026-07-25.
+The malformed-content cases now include truncated ZIP/Office, 7z and PDF inputs,
+plus an image above the OCR byte limit. A small synthetic sensitive/benign corpus
+is fixed at precision 1.00 and recall 1.00 as a regression gate; it is not a
+replacement for the endpoint business corpus.
+
 Release driver and native addon builds passed. The signed driver passed Force
 Integrity and packaged-driver hash verification. The NSIS installer was generated
-at `dist/PersonalSafer Setup 1.0.0.1.exe`.
+at `dist/PersonalSafer Setup 1.0.0.1.exe` with SHA-256
+`1A604CD3BA06D378CA3973174C39EE8330698F69D61AD450C7F0FCA811C076EF`.
 
 ## Remaining acceptance evidence
 

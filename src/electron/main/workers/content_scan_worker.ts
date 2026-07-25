@@ -163,7 +163,6 @@ async function extractPdf(buffer: Buffer): Promise<string> {
     : join(__dirname, '..', '..', 'node_modules', 'pdfjs-dist', 'standard_fonts')
   const loadingTask = pdfjs.getDocument({
     data: new Uint8Array(buffer),
-    disableWorker: true,
     isEvalSupported: false,
     useSystemFonts: false,
     standardFontDataUrl: `${standardFontDirectory}${process.platform === 'win32' ? '\\' : '/'}`,

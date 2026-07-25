@@ -52,6 +52,16 @@ function scanWithOcr(fileName) {
   })
 }
 
+async function expectScanFailure(fileName, scanAction, expectedCode) {
+  try {
+    await scanAction(fileName)
+  } catch (error) {
+    if (String(error.message).toLowerCase().includes(expectedCode.toLowerCase())) return
+    throw new Error(`${fileName} failed with an unexpected error: ${error.message}`)
+  }
+  throw new Error(`${fileName} was accepted; expected ${expectedCode}`)
+}
+
 function createOfficeArchive(path, entryName, text) {
   return new Promise((resolveZip, reject) => {
     const output = createWriteStream(path)
@@ -154,6 +164,60 @@ async function main() {
     if (pdfResult.detectedType.extension !== 'pdf' || pdfResult.metrics.pdfPages !== 1) throw new Error('PDF was not decoded')
     if (!pdfResult.matches.some((match) => match.kind === 'keyword')) throw new Error('PDF text was not scanned')
 
+    const corruptZip = join(directory, 'corrupt-office.docx')
+    writeFileSync(corruptZip, Buffer.from([0x50, 0x4b, 0x03, 0x04, 0xff, 0xff]))
+    await expectScanFailure(corruptZip, (fileName) => scan(fileName, rules), 'end of central directory record signature not found')
+
+    const corruptSevenZip = join(directory, 'corrupt.7z')
+    writeFileSync(corruptSevenZip, Buffer.from([0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c, 0, 0, 0, 0]))
+    await expectScanFailure(corruptSevenZip, (fileName) => scan(fileName, rules), 'SEVEN_ZIP_EXIT_')
+
+    const corruptPdf = join(directory, 'corrupt.pdf')
+    writeFileSync(corruptPdf, '%PDF-1.4\ntruncated', 'ascii')
+    await expectScanFailure(corruptPdf, (fileName) => scan(fileName, rules), 'Invalid PDF structure')
+
+    const oversizedImage = join(directory, 'oversized.png')
+    const oversizedImageContent = Buffer.alloc(limits.maxImageBytes + 1)
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(oversizedImageContent)
+    writeFileSync(oversizedImage, oversizedImageContent)
+    await expectScanFailure(oversizedImage, scanWithOcr, 'OCR_IMAGE_LIMIT')
+
+    const goldenRules = {
+      keywords: ['M2-SENSITIVE'],
+      regexPatterns: [],
+      dictionaries: [],
+      edmRecords: [],
+      idmHashes: [],
+      labels: [],
+    }
+    const goldenSamples = [
+      ['sensitive-1.txt', 'M2-SENSITIVE payroll export', true],
+      ['sensitive-2.txt', 'customer record: m2-sensitive', true],
+      ['sensitive-3.txt', 'prefix M2-SENSITIVE suffix', true],
+      ['sensitive-4.txt', 'M2-SENSITIVE', true],
+      ['benign-1.txt', 'public product documentation', false],
+      ['benign-2.txt', 'quarterly meeting schedule', false],
+      ['benign-3.txt', 'M2 sensitivity review without the marker', false],
+      ['benign-4.txt', 'customer support handbook', false],
+    ]
+    let truePositive = 0
+    let falsePositive = 0
+    let falseNegative = 0
+    for (const [name, sampleContent, expectedSensitive] of goldenSamples) {
+      const samplePath = join(directory, name)
+      writeFileSync(samplePath, sampleContent, 'utf8')
+      const result = await scan(samplePath, goldenRules)
+      const detectedSensitive = result.matches.some((match) => match.kind === 'keyword')
+      if (detectedSensitive && expectedSensitive) truePositive++
+      else if (detectedSensitive) falsePositive++
+      else if (expectedSensitive) falseNegative++
+    }
+    const precision = truePositive / Math.max(truePositive + falsePositive, 1)
+    const recall = truePositive / Math.max(truePositive + falseNegative, 1)
+    if (precision !== 1 || recall !== 1) {
+      throw new Error(`synthetic golden corpus baseline failed: precision=${precision}, recall=${recall}`)
+    }
+
     if (process.env.PS_OCR_TEST_IMAGE) {
       const ocrResult = await scanWithOcr(process.env.PS_OCR_TEST_IMAGE)
       if (ocrResult.detectedType.family !== 'image' || ocrResult.metrics.extractedTextChars < 1) {
@@ -161,6 +225,7 @@ async function main() {
       }
     }
 
+    process.stdout.write(`Synthetic golden corpus baseline: precision=${precision.toFixed(2)}, recall=${recall.toFixed(2)}.\n`)
     process.stdout.write('Content scanner tests passed.\n')
   } finally {
     rmSync(directory, { recursive: true, force: true })

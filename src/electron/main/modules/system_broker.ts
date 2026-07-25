@@ -195,7 +195,7 @@ function scheduleAdjudication(addon: any, kernel: any, event: any): void {
       lastWriteTimeHigh: Number(event.lastWriteTimeHigh) >>> 0,
     } : null
     if (submission && !kernel.submitFileVerdict?.(submission)) {
-      console.warn('[SystemBroker] kernel rejected file verdict:', verdict.fileName)
+      console.warn('[SystemBroker] kernel rejected file verdict:', submission.fileName)
     }
   })
 }
