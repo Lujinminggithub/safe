@@ -8,9 +8,6 @@ import { useAuditStore } from '@/stores/audit'
 import { ref, onMounted, onUnmounted } from 'vue'
 
 const activeTab = ref<'monitor' | 'dlp' | 'audit'>('monitor')
-const appIconUrl = `${import.meta.env.BASE_URL}app-icon.png`
-const minimizeWindow = () => window.saferAPI.app.minimize()
-const closeWindow = () => window.saferAPI.app.close()
 
 const monitorStore = useMonitorStore()
 const dlpStore = useDlpStore()
@@ -43,9 +40,8 @@ onUnmounted(() => {
     <header class="app-header">
       <div class="header-left">
         <span class="app-icon">🛡️</span>
-        <img class="app-logo" :src="appIconUrl" alt="" />
         <h1 class="app-title">PersonalSafer</h1>
-        <span class="app-version">v1.0.0</span>
+        <span class="app-version">v1.0.0.1</span>
       </div>
       <nav class="header-tabs">
         <button
@@ -75,22 +71,6 @@ onUnmounted(() => {
       </nav>
       <div class="header-right">
         <span class="status-text">{{ dlpStore.statusText }}</span>
-        <div class="window-controls">
-          <button
-            class="window-control minimize-control"
-            type="button"
-            title="最小化"
-            aria-label="最小化"
-            @click="minimizeWindow"
-          ><span></span></button>
-          <button
-            class="window-control close-control"
-            type="button"
-            title="关闭"
-            aria-label="关闭"
-            @click="closeWindow"
-          ><span></span></button>
-        </div>
       </div>
     </header>
 
@@ -116,12 +96,10 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  min-height: 48px;
-  padding: 0 0 0 20px;
+  padding: 10px 20px;
   background: #1a1a2e;
   border-bottom: 1px solid #2a2a4a;
   flex-shrink: 0;
-  -webkit-app-region: drag;
 }
 
 .header-left {
@@ -131,13 +109,7 @@ onUnmounted(() => {
 }
 
 .app-icon {
-  display: none;
-}
-
-.app-logo {
-  width: 28px;
-  height: 28px;
-  object-fit: contain;
+  font-size: 24px;
 }
 
 .app-title {
@@ -157,7 +129,6 @@ onUnmounted(() => {
 .header-tabs {
   display: flex;
   gap: 4px;
-  -webkit-app-region: no-drag;
 }
 
 .tab-btn {
@@ -193,64 +164,11 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 10px;
-  align-self: stretch;
 }
 
 .status-text {
   font-size: 13px;
   color: #888;
-  align-self: center;
-}
-
-.window-controls {
-  display: flex;
-  height: 100%;
-  -webkit-app-region: no-drag;
-}
-
-.window-control {
-  position: relative;
-  width: 46px;
-  height: 48px;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  color: #b7c1c8;
-  cursor: default;
-}
-
-.window-control:hover {
-  background: #2a2a4a;
-  color: #ffffff;
-}
-
-.window-control span,
-.window-control span::before {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  display: block;
-  width: 12px;
-  height: 1px;
-  background: currentColor;
-  content: '';
-}
-
-.minimize-control span {
-  transform: translate(-50%, 4px);
-}
-
-.close-control:hover {
-  background: #c42b1c;
-}
-
-.close-control span {
-  transform: translate(-50%, -50%) rotate(45deg);
-}
-
-.close-control span::before {
-  transform: translate(-50%, -50%) rotate(90deg);
 }
 
 .app-main {

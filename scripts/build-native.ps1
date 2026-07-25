@@ -63,6 +63,7 @@ if (Test-Path $buildOutput) {
 New-Item -ItemType Directory -Path $buildOutput -Force | Out-Null
 
 Copy-Item (Join-Path $nativeDir "build\Release\personal_safer.node") $buildOutput -Force
+Copy-Item (Join-Path $nativeDir "build\Release\PersonalSaferBroker.exe") $buildOutput -Force
 
 Write-Host "=== N-API module built successfully ===" -ForegroundColor Green
 Write-Host "Output: $buildOutput" -ForegroundColor Yellow

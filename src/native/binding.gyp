@@ -10,6 +10,7 @@
         "src/monitor/disk_monitor.cpp",
         "src/monitor/registry_monitor.cpp",
         "src/dlp/kernel_comm.cpp",
+        "src/dlp/outbound_delivery.cpp",
         "src/dlp/driver_loader.cpp",
         "src/dlp/file_filter_handler.cpp",
         "src/dlp/net_filter_handler.cpp",
@@ -37,10 +38,31 @@
             "-liphlpapi.lib",
             "-lpdh.lib",
             "-lfwpuclnt.lib"
+            ,"-lwtsapi32.lib"
+            ,"-ladvapi32.lib"
           ],
           "msvs_settings": {
             "VCCLCompilerTool": {
               "AdditionalOptions": ["/std:c++17", "/utf-8"]
+            }
+          }
+        }]
+      ]
+    },
+    {
+      "target_name": "PersonalSaferBroker",
+      "type": "executable",
+      "sources": ["src/broker/service_main.cpp"],
+      "conditions": [
+        ["OS=='win'", {
+          "libraries": ["-ladvapi32.lib"],
+          "msvs_settings": {
+            "VCCLCompilerTool": {
+              "AdditionalOptions": ["/std:c++17", "/utf-8"]
+            },
+            "VCLinkerTool": {
+              "SubSystem": "1",
+              "EntryPointSymbol": "wmainCRTStartup"
             }
           }
         }]

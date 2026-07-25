@@ -1,24 +1,30 @@
 {
   "name": "personalsafer",
-  "version": "1.0.0",
+  "version": "1.0.0-1",
   "description": "个人PC安全管理客户端",
   "main": "dist-electron/main/index.js",
   "author": "PersonalSafer Team",
   "license": "MIT",
   "scripts": {
     "dev": "vite",
-    "copy-native": "node scripts/generate-icons.js && node scripts/copy-native.js",
+    "copy-native": "node scripts/copy-native.js",
     "build": "npm run copy-native && node scripts/verify-driver-signature.js && node scripts/clean-package-output.js && vite build && electron-builder && node scripts/verify-packaged-driver.js",
     "preview": "vite preview",
     "rebuild": "@electron/rebuild",
     "postinstall": "electron-builder install-app-deps"
   },
   "dependencies": {
-    "vue": "^3.4.0",
-    "vue-router": "^4.3.0",
-    "pinia": "^2.1.0",
+    "@tesseract.js-data/chi_sim": "^1.0.0",
+    "@tesseract.js-data/eng": "^1.0.0",
+    "7zip-bin": "^5.2.0",
     "echarts": "^5.5.0",
-    "vue-echarts": "^6.7.0"
+    "pdfjs-dist": "^4.8.69",
+    "pinia": "^2.1.0",
+    "tesseract.js": "^6.0.1",
+    "vue": "^3.4.0",
+    "vue-echarts": "^6.7.0",
+    "vue-router": "^4.3.0",
+    "yauzl": "^3.4.0"
   },
   "devDependencies": {
     "@electron/rebuild": "^3.3.0",

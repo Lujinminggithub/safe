@@ -7,6 +7,7 @@
 #include "../filter/process_tracker.h"
 #include "../common/shared_events.h"
 #include "../core/protect.h"
+#include "verdict_cache.h"
 
 static POLICY_ENGINE_STATE gPolicyState;
 static const WCHAR gDefaultQuarantineRoot[] =
@@ -14,6 +15,20 @@ static const WCHAR gDefaultQuarantineRoot[] =
 #define PS_POLICY_JSON_PATH_CHARS 128
 #define PS_MAX_JSON_PREDICATE_GROUP 4
 #define PS_MAX_JSON_PREDICATE_COND 4
+
+static ACTION_RESULT PolicyContentFailureResult(
+    _In_ const PS_POLICY_DATA* Policy,
+    _In_ FILE_OPERATION_CHANNEL Channel)
+{
+    ULONG configured;
+    switch (Channel) {
+        case FileChannelVmware: configured = Policy->ContentFailureVmwareAction; break;
+        case FileChannelNetworkShare: configured = Policy->ContentFailureNetworkShareAction; break;
+        case FileChannelRemovable: configured = Policy->ContentFailureRemovableAction; break;
+        default: configured = Policy->ContentFailureLocalAction; break;
+    }
+    return configured == FileActionBlock ? ActionBlocked : ActionLogged;
+}
 
 typedef enum _JSON_PREDICATE_OP {
     JsonPredicateOpEq = 0,
@@ -906,6 +921,8 @@ PolicyEngineFreeSnapshot(
     }
 }
 
+static PCWSTR PolicyProcessBaseName(_In_ PCWSTR ProcessName);
+
 static
 BOOLEAN
 PolicyMatchesProcessName(
@@ -913,6 +930,7 @@ PolicyMatchesProcessName(
     _In_ PCWSTR ProcessName
     )
 {
+    PCWSTR baseName;
     ULONG count;
     ULONG i;
 
@@ -920,15 +938,111 @@ PolicyMatchesProcessName(
         return FALSE;
     }
 
+    baseName = PolicyProcessBaseName(ProcessName);
     count = Policy->BlockedProcCount;
     if (count > PS_MAX_BLOCK_PROC) count = PS_MAX_BLOCK_PROC;
     for (i = 0; i < count; i++) {
-        if (_wcsicmp(ProcessName, Policy->BlockedProcesses[i]) == 0) {
+        if (_wcsicmp(ProcessName, Policy->BlockedProcesses[i]) == 0 ||
+            _wcsicmp(baseName, Policy->BlockedProcesses[i]) == 0) {
             return TRUE;
         }
     }
 
     return FALSE;
+}
+
+static
+PCWSTR
+PolicyProcessBaseName(
+    _In_ PCWSTR ProcessName
+    )
+{
+    PCWSTR cursor;
+    PCWSTR base;
+
+    if (ProcessName == NULL) return NULL;
+    base = ProcessName;
+    for (cursor = ProcessName; *cursor != L'\0'; cursor++) {
+        if (*cursor == L'\\' || *cursor == L'/') base = cursor + 1;
+    }
+    return base;
+}
+
+static
+BOOLEAN
+PolicyMatchesAllowedProcessName(
+    _In_ const PS_POLICY_DATA* Policy,
+    _In_ PCWSTR ProcessName
+    )
+{
+    PCWSTR baseName;
+    ULONG count;
+    ULONG i;
+
+    if (Policy == NULL || ProcessName == NULL) return FALSE;
+    baseName = PolicyProcessBaseName(ProcessName);
+    count = min(Policy->AllowedProcCount, PS_MAX_ALLOW_PROC);
+    for (i = 0; i < count; i++) {
+        if (_wcsicmp(ProcessName, Policy->AllowedProcesses[i]) == 0 ||
+            _wcsicmp(baseName, Policy->AllowedProcesses[i]) == 0) {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+static
+ACTION_RESULT
+PolicyFileActionResult(
+    _In_ const PS_POLICY_DATA* Policy,
+    _In_ DLP_EVENT_TYPE EventType,
+    _In_ FILE_OPERATION_DIRECTION Direction,
+    _In_ FILE_OPERATION_CHANNEL Channel
+    )
+{
+    ULONG configuredAction;
+
+    if (Channel == FileChannelVmware && Direction == FileDirectionInbound) {
+        configuredAction = Policy->VmwareInboundAction;
+    } else {
+        switch (EventType) {
+            case EventFileCreate: configuredAction = Policy->FileCreateAction; break;
+            case EventFileWrite: configuredAction = Policy->FileWriteAction; break;
+            case EventFileRead: configuredAction = Policy->FileReadAction; break;
+            case EventFileDelete: configuredAction = Policy->FileDeleteAction; break;
+            case EventFileRename: configuredAction = Policy->FileRenameAction; break;
+            default: configuredAction = FileActionLog; break;
+        }
+    }
+
+    switch (configuredAction) {
+        case FileActionNone: return ActionAllowed;
+        case FileActionBlock: return ActionBlocked;
+        case FileActionQuarantine: return ActionQuarantined;
+        case FileActionLog:
+        default: return ActionLogged;
+    }
+}
+
+static
+ACTION_RESULT
+PolicyNetActionResult(
+    _In_ const PS_POLICY_DATA* Policy,
+    _In_ DLP_EVENT_TYPE EventType,
+    _In_ UINT16 RemotePort
+    )
+{
+    ULONG configuredAction;
+
+    if (EventType == EventFtpCommand || RemotePort == 21) {
+        configuredAction = Policy->NetFtpAction;
+    } else if (EventType == EventSniCapture || RemotePort == 443) {
+        configuredAction = Policy->NetHttpsAction;
+    } else {
+        configuredAction = Policy->NetHttpAction;
+    }
+    return configuredAction == NetActionNone ? ActionAllowed :
+        configuredAction == NetActionLog ? ActionLogged : ActionBlocked;
 }
 
 NTSTATUS
@@ -948,6 +1062,23 @@ PolicyEngineInitialize(VOID)
     gPolicyState.Policy.FileFilterEnabled = 1;
     gPolicyState.Policy.NetworkFilterEnabled = 1;
     gPolicyState.Policy.AuditEnabled = 1;
+    gPolicyState.Policy.FileCreateAction = FileActionLog;
+    gPolicyState.Policy.FileWriteAction = FileActionLog;
+    gPolicyState.Policy.FileReadAction = FileActionNone;
+    gPolicyState.Policy.FileDeleteAction = FileActionLog;
+    gPolicyState.Policy.FileRenameAction = FileActionLog;
+    gPolicyState.Policy.NetHttpAction = NetActionLog;
+    gPolicyState.Policy.NetHttpsAction = NetActionLog;
+    gPolicyState.Policy.NetFtpAction = NetActionLog;
+    gPolicyState.Policy.VmwareInboundAction = FileActionLog;
+    gPolicyState.Policy.PolicyGeneration = 1;
+    gPolicyState.Policy.ContentBrokerTimeoutSeconds = 5;
+    gPolicyState.Policy.ContentScanTimeoutMs = 30000;
+    gPolicyState.Policy.ContentFailureLocalAction = FileActionLog;
+    gPolicyState.Policy.ContentFailureVmwareAction = FileActionLog;
+    gPolicyState.Policy.ContentFailureNetworkShareAction = FileActionLog;
+    gPolicyState.Policy.ContentFailureRemovableAction = FileActionLog;
+    VerdictCacheInitialize();
     gPolicyState.Quarantine.Enabled = 0;
     RtlStringCchCopyW(
         gPolicyState.Quarantine.RootDirectory,
@@ -1006,9 +1137,28 @@ PolicyEngineSetPolicy(
     }
 
     snapshot = (PPS_POLICY_DATA)Command->PolicyData;
+    if (snapshot->PolicyGeneration == 0 ||
+        snapshot->PolicyGeneration != Command->PolicyGeneration) {
+        return STATUS_REVISION_MISMATCH;
+    }
+    if (snapshot->ContentBrokerTimeoutSeconds == 0 ||
+        snapshot->ContentBrokerTimeoutSeconds > 60 ||
+        snapshot->ContentScanTimeoutMs < 100 ||
+        snapshot->ContentScanTimeoutMs > 60000 ||
+        snapshot->ContentFailureLocalAction > FileActionBlock ||
+        snapshot->ContentFailureVmwareAction > FileActionBlock ||
+        snapshot->ContentFailureNetworkShareAction > FileActionBlock ||
+        snapshot->ContentFailureRemovableAction > FileActionBlock) {
+        return STATUS_INVALID_PARAMETER;
+    }
     KeAcquireSpinLock(&gPolicyState.Lock, &oldIrql);
+    if (snapshot->PolicyGeneration < gPolicyState.Policy.PolicyGeneration) {
+        KeReleaseSpinLock(&gPolicyState.Lock, oldIrql);
+        return STATUS_REVISION_MISMATCH;
+    }
     RtlCopyMemory(&gPolicyState.Policy, Command->PolicyData, sizeof(PS_POLICY_DATA));
     KeReleaseSpinLock(&gPolicyState.Lock, oldIrql);
+    VerdictCacheInvalidateAll();
 
     DLP_LOG(
         DLP_DEBUG_INFO,
@@ -1054,6 +1204,37 @@ PolicyEngineReload(VOID)
 {
     DLP_LOG(DLP_DEBUG_INFO, "Policy reloaded");
     return STATUS_SUCCESS;
+}
+
+NTSTATUS
+PolicyEngineSubmitFileVerdict(
+    _In_ const PS_FILE_VERDICT_SUBMISSION* Submission
+    )
+{
+    KIRQL oldIrql;
+    ULONG generation;
+
+    if (Submission == NULL) return STATUS_INVALID_PARAMETER;
+    KeAcquireSpinLock(&gPolicyState.Lock, &oldIrql);
+    generation = gPolicyState.Policy.PolicyGeneration;
+    KeReleaseSpinLock(&gPolicyState.Lock, oldIrql);
+    if (Submission->PolicyGeneration != generation) return STATUS_REVISION_MISMATCH;
+    return VerdictCacheSubmit(Submission);
+}
+
+NTSTATUS
+PolicyEngineContentHeartbeat(
+    _In_ const PS_CONTENT_HEARTBEAT* Heartbeat
+    )
+{
+    KIRQL oldIrql;
+    ULONG generation;
+    if (Heartbeat == NULL) return STATUS_INVALID_PARAMETER;
+    KeAcquireSpinLock(&gPolicyState.Lock, &oldIrql);
+    generation = gPolicyState.Policy.PolicyGeneration;
+    KeReleaseSpinLock(&gPolicyState.Lock, oldIrql);
+    if (Heartbeat->PolicyGeneration != generation) return STATUS_REVISION_MISMATCH;
+    return VerdictCacheHeartbeat(Heartbeat);
 }
 
 NTSTATUS
@@ -1113,16 +1294,17 @@ PolicyEngineIsProcessBlocked(
 ACTION_RESULT
 PolicyEngineQueryFileAction(
     _In_ ULONG ProcessId,
+    _In_ PCWSTR ProcessName,
     _In_ PCWSTR FileName,
-    _In_ DLP_EVENT_TYPE EventType
+    _In_ DLP_EVENT_TYPE EventType,
+    _In_ FILE_OPERATION_DIRECTION Direction,
+    _In_ FILE_OPERATION_CHANNEL Channel
     )
 {
     ACTION_RESULT action = ActionLogged;
     PPS_POLICY_DATA snapshot;
     ULONG extCount;
     ULONG i;
-
-    UNREFERENCED_PARAMETER(EventType);
 
     if (ProtectShouldBypassDlp(ProcessId)) return ActionAllowed;
 
@@ -1134,16 +1316,146 @@ PolicyEngineQueryFileAction(
         PolicyEngineFreeSnapshot(snapshot);
         return ActionAllowed;
     }
-
+    if (PolicyMatchesAllowedProcessName(snapshot, ProcessName)) {
+        PolicyEngineFreeSnapshot(snapshot);
+        return ActionAllowed;
+    }
+    if (PolicyMatchesProcessName(snapshot, ProcessName)) {
+        PolicyEngineFreeSnapshot(snapshot);
+        return ActionBlocked;
+    }
     extCount = snapshot->BlockedExtCount;
     if (extCount > PS_MAX_BLOCK_EXT) extCount = PS_MAX_BLOCK_EXT;
     for (i = 0; i < extCount; i++) {
         if (EndsWithNoCase(FileName, snapshot->BlockedExtensions[i])) {
-            action = ActionBlocked;
+            if (Direction == FileDirectionOutbound &&
+                snapshot->ContentInspectionEnabled &&
+                !VerdictCacheBrokerAvailable(
+                    snapshot->PolicyGeneration,
+                    snapshot->ContentBrokerTimeoutSeconds)) {
+                action = PolicyContentFailureResult(snapshot, Channel);
+            } else {
+                action = PolicyFileActionResult(snapshot, EventType, Direction, Channel);
+            }
             break;
         }
     }
 
+    PolicyEngineFreeSnapshot(snapshot);
+    return action;
+}
+
+BOOLEAN
+PolicyEngineShouldStageOutbound(
+    _In_ ULONG ProcessId,
+    _In_ PCWSTR ProcessName,
+    _In_ FILE_OPERATION_DIRECTION Direction,
+    _In_ FILE_OPERATION_CHANNEL Channel
+    )
+{
+    PPS_POLICY_DATA snapshot;
+    BOOLEAN shouldStage;
+
+    if (Direction != FileDirectionOutbound ||
+        (Channel != FileChannelNetworkShare && Channel != FileChannelRemovable) ||
+        ProtectShouldBypassDlp(ProcessId)) {
+        return FALSE;
+    }
+
+    snapshot = PolicyEngineAllocateSnapshot();
+    if (snapshot == NULL) return FALSE;
+    shouldStage = snapshot->FileFilterEnabled &&
+        snapshot->ContentInspectionEnabled &&
+        !PolicyMatchesAllowedProcessName(snapshot, ProcessName) &&
+        !PolicyMatchesProcessName(snapshot, ProcessName);
+    PolicyEngineFreeSnapshot(snapshot);
+    return shouldStage;
+}
+
+BOOLEAN
+PolicyEngineShouldInspectVmwareRead(
+    _In_ ULONG ProcessId,
+    _In_ PCWSTR ProcessName,
+    _In_ FILE_OPERATION_DIRECTION Direction,
+    _In_ FILE_OPERATION_CHANNEL Channel
+    )
+{
+    PPS_POLICY_DATA snapshot;
+    BOOLEAN shouldInspect;
+
+    if (Direction != FileDirectionOutbound || Channel != FileChannelVmware ||
+        ProtectShouldBypassDlp(ProcessId)) return FALSE;
+    snapshot = PolicyEngineAllocateSnapshot();
+    if (snapshot == NULL) return FALSE;
+    shouldInspect = snapshot->FileFilterEnabled && snapshot->ContentInspectionEnabled &&
+        !PolicyMatchesAllowedProcessName(snapshot, ProcessName) &&
+        !PolicyMatchesProcessName(snapshot, ProcessName);
+    PolicyEngineFreeSnapshot(snapshot);
+    return shouldInspect;
+}
+
+BOOLEAN
+PolicyEngineTryGetFileVerdict(
+    _In_ PCWSTR FileName,
+    _In_ ULONG FileSize,
+    _In_ ULONG FileSizeHigh,
+    _In_ ULONG LastWriteTimeLow,
+    _In_ ULONG LastWriteTimeHigh,
+    _Out_ ACTION_RESULT* Action
+    )
+{
+    PPS_POLICY_DATA snapshot;
+    BOOLEAN found;
+    if (FileName == NULL || Action == NULL) return FALSE;
+    snapshot = PolicyEngineAllocateSnapshot();
+    if (snapshot == NULL) return FALSE;
+    found = VerdictCacheQuery(FileName, snapshot->PolicyGeneration, FileSize,
+        FileSizeHigh, LastWriteTimeLow, LastWriteTimeHigh, Action);
+    PolicyEngineFreeSnapshot(snapshot);
+    return found;
+}
+
+ACTION_RESULT
+PolicyEngineWaitForFileVerdict(
+    _In_ PCWSTR FileName,
+    _In_ FILE_OPERATION_CHANNEL Channel,
+    _In_ ULONG FileSize,
+    _In_ ULONG FileSizeHigh,
+    _In_ ULONG LastWriteTimeLow,
+    _In_ ULONG LastWriteTimeHigh,
+    _In_ ULONG TimeoutMs
+    )
+{
+    PPS_POLICY_DATA snapshot;
+    ACTION_RESULT failureAction;
+    ACTION_RESULT verdict;
+    ULONG generation;
+    ULONG heartbeatTimeout;
+    ULONG scanTimeout;
+
+    snapshot = PolicyEngineAllocateSnapshot();
+    if (snapshot == NULL) return ActionBlocked;
+    generation = snapshot->PolicyGeneration;
+    heartbeatTimeout = snapshot->ContentBrokerTimeoutSeconds;
+    scanTimeout = snapshot->ContentScanTimeoutMs;
+    failureAction = PolicyContentFailureResult(snapshot, Channel);
+    PolicyEngineFreeSnapshot(snapshot);
+    if (!VerdictCacheBrokerAvailable(generation, heartbeatTimeout)) return failureAction;
+    if (TimeoutMs != 0 && TimeoutMs < scanTimeout) scanTimeout = TimeoutMs;
+    if (VerdictCacheWait(FileName, generation, FileSize, FileSizeHigh,
+            LastWriteTimeLow, LastWriteTimeHigh, scanTimeout, &verdict)) return verdict;
+    return failureAction;
+}
+
+ACTION_RESULT
+PolicyEngineGetContentFailureAction(
+    _In_ FILE_OPERATION_CHANNEL Channel
+    )
+{
+    PPS_POLICY_DATA snapshot = PolicyEngineAllocateSnapshot();
+    ACTION_RESULT action;
+    if (snapshot == NULL) return ActionBlocked;
+    action = PolicyContentFailureResult(snapshot, Channel);
     PolicyEngineFreeSnapshot(snapshot);
     return action;
 }
@@ -1182,6 +1494,18 @@ PolicyEngineQueryNetAction(
     if (!snapshot->NetworkFilterEnabled) {
         PolicyEngineFreeSnapshot(snapshot);
         return ActionAllowed;
+    }
+
+    processName[0] = L'\0';
+    if (ProcessId != 0 && KeGetCurrentIrql() <= APC_LEVEL) {
+        ProcessTrackerGetProcessNameById(
+            (HANDLE)(ULONG_PTR)ProcessId,
+            processName,
+            ARRAYSIZE(processName));
+        if (PolicyMatchesAllowedProcessName(snapshot, processName)) {
+            PolicyEngineFreeSnapshot(snapshot);
+            return ActionAllowed;
+        }
     }
 
     portCount = snapshot->BlockedPortCount;
@@ -1375,16 +1699,11 @@ PolicyEngineQueryNetAction(
         }
     }
 
-    if (action != ActionBlocked && ProcessId != 0 &&
-        KeGetCurrentIrql() <= APC_LEVEL) {
-        processName[0] = L'\0';
-        if (ProcessTrackerGetProcessNameById(
-                (HANDLE)(ULONG_PTR)ProcessId,
-                processName,
-                ARRAYSIZE(processName)) > 0 &&
-            PolicyMatchesProcessName(snapshot, processName)) {
-            action = ActionBlocked;
-        }
+    if (action == ActionBlocked) {
+        action = PolicyNetActionResult(snapshot, EventType, RemotePort);
+    }
+    if (processName[0] != L'\0' && PolicyMatchesProcessName(snapshot, processName)) {
+        action = ActionBlocked;
     }
 
     PolicyEngineFreeSnapshot(snapshot);

@@ -1,6 +1,6 @@
 {
   "name": "personal-safer-native",
-  "version": "1.0.0",
+  "version": "1.0.0-1",
   "description": "PersonalSafer C++ N-API 原生模块",
   "main": "index.js",
   "napiVersion": "6",

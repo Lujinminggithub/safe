@@ -68,6 +68,16 @@ HandleSetPolicyIrp(
 );
 
 NTSTATUS
+HandleSubmitFileVerdictIrp(
+    _In_ PIRP Irp
+);
+
+NTSTATUS
+HandleContentHeartbeatIrp(
+    _In_ PIRP Irp
+);
+
+NTSTATUS
 HandleGetPolicyIrp(
     _In_ PIRP Irp
 );

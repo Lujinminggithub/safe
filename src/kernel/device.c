@@ -21,7 +21,7 @@ static BOOLEAN gDeviceSymLinkCreated = FALSE;
 static const GUID gPersonalSaferDeviceClass =
     { 0x8ea63c1e, 0x6337, 0x49d9, { 0xa3, 0x94, 0x4f, 0x8d, 0xc5, 0xe8, 0x1f, 0x31 } };
 static UNICODE_STRING gDeviceSddl = RTL_CONSTANT_STRING(
-    L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GR;;;AU)");
+    L"D:P(A;;GA;;;SY)(A;;GR;;;BA)(A;;GR;;;AU)");
 
 static
 VOID
@@ -274,6 +274,14 @@ DeviceDispatchDeviceControl(
             status = HandleProtectControlIrp(Irp);
             break;
 
+        case IOCTL_PS_SUBMIT_FILE_VERDICT:
+            status = HandleSubmitFileVerdictIrp(Irp);
+            break;
+
+        case IOCTL_PS_CONTENT_HEARTBEAT:
+            status = HandleContentHeartbeatIrp(Irp);
+            break;
+
         case IOCTL_PS_HEARTBEAT:
             Irp->IoStatus.Status = STATUS_SUCCESS;
             Irp->IoStatus.Information = 0;
@@ -418,9 +426,48 @@ HandleSetPolicyIrp(
         return STATUS_BUFFER_TOO_SMALL;
     }
 
+    if (policyCmd->Magic != PS_POLICY_PROTOCOL_MAGIC ||
+        policyCmd->ProtocolMajor != PS_POLICY_PROTOCOL_MAJOR ||
+        policyCmd->ProtocolMinor > PS_POLICY_PROTOCOL_MINOR ||
+        policyCmd->CommandId != CMD_SET_POLICY ||
+        policyCmd->PolicyGeneration == 0) {
+        Irp->IoStatus.Information = 0;
+        return STATUS_REVISION_MISMATCH;
+    }
+
     status = PolicyEngineSetPolicy(policyCmd);
     Irp->IoStatus.Information = 0;
     return status;
+}
+
+NTSTATUS
+HandleSubmitFileVerdictIrp(
+    _In_ PIRP Irp
+    )
+{
+    PIO_STACK_LOCATION stack = IoGetCurrentIrpStackLocation(Irp);
+    Irp->IoStatus.Information = 0;
+    if (stack->Parameters.DeviceIoControl.InputBufferLength !=
+        sizeof(PS_FILE_VERDICT_SUBMISSION)) {
+        return STATUS_INFO_LENGTH_MISMATCH;
+    }
+    return PolicyEngineSubmitFileVerdict(
+        (PPS_FILE_VERDICT_SUBMISSION)Irp->AssociatedIrp.SystemBuffer);
+}
+
+NTSTATUS
+HandleContentHeartbeatIrp(
+    _In_ PIRP Irp
+    )
+{
+    PIO_STACK_LOCATION stack = IoGetCurrentIrpStackLocation(Irp);
+    Irp->IoStatus.Information = 0;
+    if (stack->Parameters.DeviceIoControl.InputBufferLength !=
+        sizeof(PS_CONTENT_HEARTBEAT)) {
+        return STATUS_INFO_LENGTH_MISMATCH;
+    }
+    return PolicyEngineContentHeartbeat(
+        (PPS_CONTENT_HEARTBEAT)Irp->AssociatedIrp.SystemBuffer);
 }
 
 NTSTATUS
@@ -441,6 +488,9 @@ HandleGetPolicyIrp(
     }
 
     RtlZeroMemory(policyCmd, sizeof(POLICY_COMMAND));
+    policyCmd->Magic = PS_POLICY_PROTOCOL_MAGIC;
+    policyCmd->ProtocolMajor = PS_POLICY_PROTOCOL_MAJOR;
+    policyCmd->ProtocolMinor = PS_POLICY_PROTOCOL_MINOR;
     policyCmd->CommandId = CMD_GET_POLICY;
     status = PolicyEngineGetPolicy(
         policyCmd->PolicyData,
@@ -450,6 +500,7 @@ HandleGetPolicyIrp(
         Irp->IoStatus.Information = 0;
         return status;
     }
+    policyCmd->PolicyGeneration = ((PPS_POLICY_DATA)policyCmd->PolicyData)->PolicyGeneration;
 
     Irp->IoStatus.Information = sizeof(POLICY_COMMAND);
     return STATUS_SUCCESS;

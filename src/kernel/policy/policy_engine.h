@@ -57,6 +57,16 @@ PolicyEngineGetPolicy(
 );
 
 NTSTATUS
+PolicyEngineSubmitFileVerdict(
+    _In_ const PS_FILE_VERDICT_SUBMISSION* Submission
+);
+
+NTSTATUS
+PolicyEngineContentHeartbeat(
+    _In_ const PS_CONTENT_HEARTBEAT* Heartbeat
+);
+
+NTSTATUS
 PolicyEngineReload(VOID);
 
 NTSTATUS
@@ -72,9 +82,54 @@ PolicyEngineGetQuarantineSettings(
 ACTION_RESULT
 PolicyEngineQueryFileAction(
     _In_ ULONG ProcessId,
+    _In_ PCWSTR ProcessName,
     _In_ PCWSTR FileName,
-    _In_ DLP_EVENT_TYPE EventType
+    _In_ DLP_EVENT_TYPE EventType,
+    _In_ FILE_OPERATION_DIRECTION Direction,
+    _In_ FILE_OPERATION_CHANNEL Channel
 );
+
+BOOLEAN
+PolicyEngineShouldStageOutbound(
+    _In_ ULONG ProcessId,
+    _In_ PCWSTR ProcessName,
+    _In_ FILE_OPERATION_DIRECTION Direction,
+    _In_ FILE_OPERATION_CHANNEL Channel
+);
+
+BOOLEAN
+PolicyEngineShouldInspectVmwareRead(
+    _In_ ULONG ProcessId,
+    _In_ PCWSTR ProcessName,
+    _In_ FILE_OPERATION_DIRECTION Direction,
+    _In_ FILE_OPERATION_CHANNEL Channel
+);
+
+BOOLEAN
+PolicyEngineTryGetFileVerdict(
+    _In_ PCWSTR FileName,
+    _In_ ULONG FileSize,
+    _In_ ULONG FileSizeHigh,
+    _In_ ULONG LastWriteTimeLow,
+    _In_ ULONG LastWriteTimeHigh,
+    _Out_ ACTION_RESULT* Action
+);
+
+ACTION_RESULT
+PolicyEngineWaitForFileVerdict(
+    _In_ PCWSTR FileName,
+    _In_ FILE_OPERATION_CHANNEL Channel,
+    _In_ ULONG FileSize,
+    _In_ ULONG FileSizeHigh,
+    _In_ ULONG LastWriteTimeLow,
+    _In_ ULONG LastWriteTimeHigh,
+    _In_ ULONG TimeoutMs
+    );
+
+ACTION_RESULT
+PolicyEngineGetContentFailureAction(
+    _In_ FILE_OPERATION_CHANNEL Channel
+    );
 
 ACTION_RESULT
 PolicyEngineQueryNetAction(

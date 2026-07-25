@@ -1,6 +1,8 @@
 {
   "appId": "com.personalsafer.app",
   "productName": "PersonalSafer",
+  "buildVersion": "1.0.0.1",
+  "artifactName": "PersonalSafer Setup 1.0.0.1.${ext}",
   "directories": {
     "output": "../../dist"
   },
@@ -22,19 +24,28 @@
       "filter": ["PersonalSafer.sys", "PersonalSafer.inf", "PersonalSafer-Test.cer"]
     },
     {
-      "from": "public/tray-icon.png",
-      "to": "assets/tray-icon.png"
+      "from": "broker",
+      "to": "broker",
+      "filter": ["PersonalSaferBroker.exe"]
     },
     {
-      "from": "public/app-icon.png",
-      "to": "assets/app-icon.png"
+      "from": "scan-runtime",
+      "to": "scan-runtime"
+    },
+    {
+      "from": "ocr",
+      "to": "ocr",
+      "filter": ["*.traineddata.gz"]
+    },
+    {
+      "from": "pdf-runtime",
+      "to": "pdf-runtime"
     }
   ],
   "win": {
     "target": "nsis",
-    "icon": "build/icon.ico",
     "requestedExecutionLevel": "requireAdministrator",
-    "signAndEditExecutable": false
+    "signAndEditExecutable": true
   },
   "nsis": {
     "oneClick": false,

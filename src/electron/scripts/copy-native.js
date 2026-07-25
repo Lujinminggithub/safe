@@ -10,7 +10,9 @@ const path = require('path')
 
 // ---- N-API 原生模块 ----
 const nativeSrc = path.join(__dirname, '..', '..', 'native', 'build', 'Release', 'personal_safer.node')
+const brokerSrc = path.join(__dirname, '..', '..', 'native', 'build', 'Release', 'PersonalSaferBroker.exe')
 const nativeDestDir = path.join(__dirname, '..', 'native')
+const brokerDestDir = path.join(__dirname, '..', 'broker')
 
 if (fs.existsSync(nativeSrc)) {
   fs.mkdirSync(nativeDestDir, { recursive: true })
@@ -22,6 +24,14 @@ if (fs.existsSync(nativeSrc)) {
 }
 
 // ---- 内核驱动 (.sys/.inf) ----
+if (fs.existsSync(brokerSrc)) {
+  fs.mkdirSync(brokerDestDir, { recursive: true })
+  fs.copyFileSync(brokerSrc, path.join(brokerDestDir, 'PersonalSaferBroker.exe'))
+  console.log('[copy-native] SYSTEM broker service host:', path.join(brokerDestDir, 'PersonalSaferBroker.exe'))
+} else {
+  console.warn('[copy-native] SYSTEM broker service host not found:', brokerSrc)
+}
+
 const canonicalDriverDir = path.join(__dirname, '..', '..', '..', 'build', 'kernel', 'x64', 'Release')
 const legacyDriverDir = path.join(__dirname, '..', '..', 'kernel', 'x64', 'Release')
 const driverSrcDir = fs.existsSync(path.join(canonicalDriverDir, 'PersonalSafer.sys'))
@@ -55,3 +65,48 @@ if (driverBuilt) {
   console.warn('[copy-native] 未找到内核驱动，跳过:', driverSrcDir)
   console.warn('[copy-native] 如需随包携带驱动，请先运行: build_kernel.cmd')
 }
+
+// ---- Content scanning runtime (offline OCR) ----
+const electronRoot = path.join(__dirname, '..')
+const dependencyRoot = path.join(electronRoot, 'node_modules')
+const scanRuntimeRoot = path.join(electronRoot, 'scan-runtime', 'node_modules')
+const ocrRoot = path.join(electronRoot, 'ocr')
+for (const packageName of [
+  'tesseract.js',
+  'tesseract.js-core',
+  'wasm-feature-detect',
+  'bmp-js',
+  'is-url',
+  'regenerator-runtime',
+  'node-fetch',
+  'whatwg-url',
+  'webidl-conversions',
+  'tr46',
+  'zlibjs',
+  'idb-keyval',
+]) {
+  const source = path.join(dependencyRoot, packageName)
+  const destination = path.join(scanRuntimeRoot, packageName)
+  if (!fs.existsSync(source)) throw new Error(`[copy-native] missing OCR runtime dependency: ${source}`)
+  fs.rmSync(destination, { recursive: true, force: true })
+  fs.mkdirSync(path.dirname(destination), { recursive: true })
+  fs.cpSync(source, destination, { recursive: true })
+}
+fs.mkdirSync(ocrRoot, { recursive: true })
+for (const language of ['eng', 'chi_sim']) {
+  const source = path.join(dependencyRoot, '@tesseract.js-data', language, '4.0.0_best_int', `${language}.traineddata.gz`)
+  if (!fs.existsSync(source)) throw new Error(`[copy-native] missing OCR language model: ${source}`)
+  fs.copyFileSync(source, path.join(ocrRoot, `${language}.traineddata.gz`))
+}
+const sevenZipSource = path.join(dependencyRoot, '7zip-bin', 'win', 'x64', '7za.exe')
+const toolsRoot = path.join(electronRoot, 'scan-runtime', 'tools')
+if (!fs.existsSync(sevenZipSource)) throw new Error(`[copy-native] missing 7-Zip runtime: ${sevenZipSource}`)
+fs.mkdirSync(toolsRoot, { recursive: true })
+fs.copyFileSync(sevenZipSource, path.join(toolsRoot, '7za.exe'))
+const pdfFontSource = path.join(dependencyRoot, 'pdfjs-dist', 'standard_fonts')
+const pdfFontDestination = path.join(electronRoot, 'pdf-runtime', 'standard_fonts')
+if (!fs.existsSync(pdfFontSource)) throw new Error(`[copy-native] missing PDF standard fonts: ${pdfFontSource}`)
+fs.rmSync(pdfFontDestination, { recursive: true, force: true })
+fs.mkdirSync(path.dirname(pdfFontDestination), { recursive: true })
+fs.cpSync(pdfFontSource, pdfFontDestination, { recursive: true })
+console.log('[copy-native] offline OCR runtime:', path.join(electronRoot, 'scan-runtime'))

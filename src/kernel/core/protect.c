@@ -203,12 +203,9 @@ ProtectRegistryCallback(_In_ PVOID Context, _In_opt_ PVOID Argument1, _In_opt_ P
 {
     REG_NOTIFY_CLASS notifyClass = (REG_NOTIFY_CLASS)(ULONG_PTR)Argument1;
     PVOID keyObject = NULL;
-    ULONG processId = HandleToULong(PsGetCurrentProcessId());
 
     UNREFERENCED_PARAMETER(Context);
-    if (!ProtectShouldEnforce() || Argument2 == NULL || ProtectIsProcessProtected(processId)) {
-        return STATUS_SUCCESS;
-    }
+    if (!ProtectShouldEnforce() || Argument2 == NULL) return STATUS_SUCCESS;
 
     switch (notifyClass) {
         case RegNtPreDeleteKey:
@@ -312,7 +309,6 @@ Cleanup:
 static OB_PREOP_CALLBACK_STATUS
 ProtectProcessPreOperation(_In_ PVOID RegistrationContext, _Inout_ POB_PRE_OPERATION_INFORMATION Info)
 {
-    ULONG currentPid;
     ULONG targetPid;
     ACCESS_MASK* desiredAccess;
 
@@ -321,10 +317,8 @@ ProtectProcessPreOperation(_In_ PVOID RegistrationContext, _Inout_ POB_PRE_OPERA
         return OB_PREOP_SUCCESS;
     }
 
-    currentPid = HandleToULong(PsGetCurrentProcessId());
     targetPid = HandleToULong(PsGetProcessId((PEPROCESS)Info->Object));
-    if (targetPid == currentPid || ProtectIsProcessProtected(currentPid) ||
-        !ProtectIsProcessProtected(targetPid)) {
+    if (targetPid == HandleToULong(PsGetCurrentProcessId()) || !ProtectIsProcessProtected(targetPid)) {
         return OB_PREOP_SUCCESS;
     }
 
@@ -588,6 +582,9 @@ ProtectControl(_In_ const PS_PROTECT_CONTROL* Control)
     ULONG i;
     UCHAR difference = 0;
     KIRQL oldIrql;
+    ULONG callerPid;
+    LARGE_INTEGER now;
+    LARGE_INTEGER dueTime;
 
     PAGED_CODE();
     if (Control == NULL || Control->Version != PS_PROTECT_VERSION) return STATUS_INVALID_PARAMETER;
@@ -595,6 +592,26 @@ ProtectControl(_In_ const PS_PROTECT_CONTROL* Control)
         difference |= Control->Token[i] ^ gProtectControlToken[i];
     }
     if (difference != 0) return STATUS_ACCESS_DENIED;
+
+    callerPid = HandleToULong(PsGetCurrentProcessId());
+    if (Control->Action == PS_PROTECT_CONTROL_UNLOCK ||
+        Control->Action == PS_PROTECT_CONTROL_RELOCK) {
+        if (!gProtect.BootstrapComplete || !ProtectIsProcessProtected(callerPid)) {
+            return STATUS_ACCESS_DENIED;
+        }
+        if (Control->Action == PS_PROTECT_CONTROL_RELOCK) {
+            ProtectRelock();
+            return STATUS_SUCCESS;
+        }
+        KeQuerySystemTime(&now);
+        InterlockedExchange64(
+            &gProtect.UnlockExpire,
+            now.QuadPart + 120LL * 10000000LL);
+        InterlockedExchange(&gProtect.Mode, PS_PROTECT_MODE_UNLOCKED);
+        dueTime.QuadPart = -120LL * 10000000LL;
+        KeSetTimer(&gProtect.RelockTimer, dueTime, &gProtect.RelockDpc);
+        return STATUS_SUCCESS;
+    }
 
     if (Control->Action != PS_PROTECT_CONTROL_INITIALIZE || Control->ProcessId == 0 ||
         Control->InstallDirectory[0] != L'\\' || Control->ProcessImage[0] != L'\\' ||

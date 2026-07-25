@@ -27,7 +27,6 @@ export type LocalProxyConfig = {
   enabled?: boolean
   installSystemProxy?: boolean
   mitmEnabled?: boolean
-  transparentRedirect?: boolean
   host?: string
   port?: number
 }
@@ -112,7 +111,6 @@ const state: ProxyState = {
     enabled: false,
     installSystemProxy: false,
     mitmEnabled: true,
-    transparentRedirect: false,
     host: '127.0.0.1',
     port: 8899,
   },
@@ -1518,25 +1516,20 @@ function createHttpsMitmServer(): tls.Server {
   )
 }
 
-function syncKernelRedirectConfig(enabled: boolean): boolean {
+function syncKernelRedirectConfig(enabled: boolean): void {
   const addon = getAddon()
   if (!addon || !isAddonLoaded() || !addon.dlp?.kernel_comm?.setRedirectConfig) {
-    return !enabled
+    return
   }
 
-  const applied = !!addon.dlp.kernel_comm.setRedirectConfig({
+  addon.dlp.kernel_comm.setRedirectConfig({
     enabled,
     proxyProcessId: process.pid,
     proxyPort: state.config.port,
     addressFamily: getAddressFamily(state.config.host),
     proxyAddress: state.config.host,
   })
-  if (!applied) {
-    console.warn(`[TransparentProxy] kernel redirect ${enabled ? 'enable' : 'disable'} failed`)
-    return false
-  }
   console.log(`[TransparentProxy] kernel redirect ${enabled ? 'enabled' : 'disabled'} endpoint=${state.config.host}:${state.config.port} pid=${process.pid}`)
-  return true
 }
 
 function dispatchIncomingSocket(socket: net.Socket): void {
@@ -1656,8 +1649,6 @@ export async function startLocalProxy(config?: LocalProxyConfig): Promise<Record
     port: config?.port || state.config.port,
     mitmEnabled: config?.mitmEnabled ?? state.config.mitmEnabled,
     installSystemProxy: config?.installSystemProxy ?? state.config.installSystemProxy,
-    // Transparent interception is fail-safe and must be opted into on every start.
-    transparentRedirect: config?.transparentRedirect === true,
     enabled: true,
   }
 
@@ -1671,10 +1662,7 @@ export async function startLocalProxy(config?: LocalProxyConfig): Promise<Record
   })
 
   state.running = true
-  if (!syncKernelRedirectConfig(state.config.transparentRedirect)) {
-    await stopLocalProxy()
-    throw new Error('kernel transparent redirect configuration failed')
-  }
+  syncKernelRedirectConfig(true)
   if (state.config.installSystemProxy) {
     enableSystemProxy()
   }
@@ -1696,8 +1684,6 @@ export async function startLocalProxy(config?: LocalProxyConfig): Promise<Record
 }
 
 export async function stopLocalProxy(): Promise<Record<string, unknown>> {
-  // Clear stale in-kernel redirect state even if this process did not start the proxy.
-  syncKernelRedirectConfig(false)
   if (!state.running) {
     return getLocalProxyStatus()
   }
@@ -1705,6 +1691,8 @@ export async function stopLocalProxy(): Promise<Record<string, unknown>> {
   if (state.config.installSystemProxy) {
     disableSystemProxy()
   }
+  syncKernelRedirectConfig(false)
+
   await Promise.all([
     new Promise<void>((resolve) => state.frontServer?.close(() => resolve()) ?? resolve()),
     new Promise<void>((resolve) => state.httpServer?.close(() => resolve()) ?? resolve()),

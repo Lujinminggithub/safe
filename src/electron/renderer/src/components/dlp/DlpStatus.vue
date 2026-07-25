@@ -5,6 +5,7 @@ import { useDlp } from '@/composables/useDlp'
 
 type RuleKey =
   | 'fileExtensions'
+  | 'processWhitelist'
   | 'blockedDomains'
   | 'blockedUrls'
   | 'blockedFtpCommands'
@@ -22,12 +23,19 @@ const { init } = useDlp()
 const saving = ref(false)
 const saveMessage = ref('')
 const portDraft = ref('')
+const contentKeywordDraft = ref('')
+const contentRegexDraft = ref('')
+const dictionaryDraft = reactive({ name: '', terms: '', minMatches: 1 })
+const edmDraft = reactive({ id: '', fields: '', minFieldMatches: 2 })
+const idmHashDraft = ref('')
+const labelDraft = reactive({ name: '', level: 1, patterns: '', minMatches: 1 })
 const quarantineEntries = ref<any[]>([])
 const quarantineSearch = ref('')
 const quarantineBusyId = ref<number | null>(null)
 let quarantineTimer: ReturnType<typeof setInterval> | null = null
 const drafts = reactive<Record<RuleKey, string>>({
   fileExtensions: '',
+  processWhitelist: '',
   blockedDomains: '',
   blockedUrls: '',
   blockedFtpCommands: '',
@@ -42,6 +50,7 @@ const drafts = reactive<Record<RuleKey, string>>({
 })
 
 const ruleGroups: ReadonlyArray<{ key: RuleKey; label: string; placeholder: string }> = [
+  { key: 'processWhitelist', label: 'Process whitelist', placeholder: 'trusted.exe' },
   { key: 'fileExtensions', label: '受控文件扩展名', placeholder: '.docx' },
   { key: 'blockedDomains', label: '阻断域名', placeholder: 'example.com' },
   { key: 'blockedUrls', label: '阻断 URL', placeholder: '/private' },
@@ -55,6 +64,36 @@ const ruleGroups: ReadonlyArray<{ key: RuleKey; label: string; placeholder: stri
   { key: 'blockedJsonPaths', label: 'JSON Path', placeholder: 'users[*].password' },
   { key: 'blockedJsonValues', label: 'JSON Value', placeholder: 'secret' }
 ]
+
+const fileActionOptions = [
+  { value: 'none', label: 'Allow' },
+  { value: 'log', label: 'Audit only' },
+  { value: 'block', label: 'Block' },
+  { value: 'quarantine', label: 'Quarantine' }
+]
+const networkActionOptions = [
+  { value: 'none', label: 'Allow' },
+  { value: 'log', label: 'Audit only' },
+  { value: 'block', label: 'Block' }
+]
+const fileActionRows = [
+  { key: 'create', label: 'Create' },
+  { key: 'write', label: 'Write' },
+  { key: 'read', label: 'Read' },
+  { key: 'delete', label: 'Delete' },
+  { key: 'rename', label: 'Rename' },
+  { key: 'vmwareInbound', label: 'VMware inbound' }
+]
+const networkActionRows = [
+  { key: 'http', label: 'HTTP' },
+  { key: 'https', label: 'HTTPS' },
+  { key: 'ftp', label: 'FTP' }
+]
+const contentFailureChannels = [
+  { key: 'vmware', label: 'VMware outbound' },
+  { key: 'networkShare', label: 'Network share' },
+  { key: 'removable', label: 'Removable media' },
+] as const
 
 const filteredQuarantineEntries = computed(() => {
   const search = quarantineSearch.value.trim().toLowerCase()
@@ -144,6 +183,61 @@ function removePort(index: number) {
   store.policy.blockedPorts = store.policy.blockedPorts.filter((_item, itemIndex) => itemIndex !== index)
 }
 
+function addContentRule(kind: 'keywords' | 'regexPatterns', draft: string) {
+  const value = draft.trim()
+  if (!value || store.policy.fileContentInspection[kind].includes(value)) return
+  store.policy.fileContentInspection[kind] = [...store.policy.fileContentInspection[kind], value]
+  if (kind === 'keywords') contentKeywordDraft.value = ''
+  else contentRegexDraft.value = ''
+}
+
+function removeContentRule(kind: 'keywords' | 'regexPatterns', index: number) {
+  store.policy.fileContentInspection[kind] = store.policy.fileContentInspection[kind]
+    .filter((_item, itemIndex) => itemIndex !== index)
+}
+
+function ruleId(prefix: string, value: string) {
+  const normalized = value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+  return `${prefix}-${normalized || Date.now()}`.slice(0, 64)
+}
+
+function addDictionary() {
+  const name = dictionaryDraft.name.trim()
+  const terms = dictionaryDraft.terms.split(',').map((item) => item.trim()).filter(Boolean)
+  if (!name || terms.length === 0) return
+  store.policy.fileContentInspection.dictionaries.push({
+    id: ruleId('dictionary', name), name, terms, minMatches: Math.max(1, Number(dictionaryDraft.minMatches) || 1),
+  })
+  Object.assign(dictionaryDraft, { name: '', terms: '', minMatches: 1 })
+}
+
+function addEdmRecord() {
+  const fields = edmDraft.fields.split(',').map((item) => item.trim()).filter(Boolean)
+  if (!edmDraft.id.trim() || fields.length === 0) return
+  store.policy.fileContentInspection.edmRecords.push({
+    id: edmDraft.id.trim(), fields, minFieldMatches: Math.min(fields.length, Math.max(1, Number(edmDraft.minFieldMatches) || 1)),
+  })
+  Object.assign(edmDraft, { id: '', fields: '', minFieldMatches: 2 })
+}
+
+function addIdmHash() {
+  const hash = idmHashDraft.value.trim().toLowerCase()
+  if (!/^[a-f0-9]{64}$/.test(hash) || store.policy.fileContentInspection.idmHashes.includes(hash)) return
+  store.policy.fileContentInspection.idmHashes.push(hash)
+  idmHashDraft.value = ''
+}
+
+function addLabel() {
+  const name = labelDraft.name.trim()
+  const patterns = labelDraft.patterns.split(',').map((item) => item.trim()).filter(Boolean)
+  if (!name || patterns.length === 0) return
+  store.policy.fileContentInspection.labels.push({
+    id: ruleId('label', name), name, level: Math.min(10, Math.max(1, Number(labelDraft.level) || 1)),
+    patterns, minMatches: Math.max(1, Number(labelDraft.minMatches) || 1),
+  })
+  Object.assign(labelDraft, { name: '', level: 1, patterns: '', minMatches: 1 })
+}
+
 async function savePolicy() {
   saving.value = true
   saveMessage.value = ''
@@ -221,6 +315,136 @@ async function savePolicy() {
           <input v-model="store.policy.auditEnabled" type="checkbox">
           <span>审计日志</span>
         </label>
+      </div>
+
+      <div class="action-policy-grid">
+        <div class="action-policy-group">
+          <div class="action-policy-title">File actions</div>
+          <label v-for="item in fileActionRows" :key="item.key" class="action-policy-row">
+            <span>{{ item.label }}</span>
+            <select v-model="store.policy.fileActions[item.key]">
+              <option v-for="option in fileActionOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
+            </select>
+          </label>
+        </div>
+        <div class="action-policy-group">
+          <div class="action-policy-title">Network actions</div>
+          <label v-for="item in networkActionRows" :key="item.key" class="action-policy-row">
+            <span>{{ item.label }}</span>
+            <select v-model="store.policy.networkActions[item.key]">
+              <option v-for="option in networkActionOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
+            </select>
+          </label>
+        </div>
+      </div>
+
+      <div class="content-policy">
+        <label class="switch-row">
+          <input v-model="store.policy.fileContentInspection.enabled" type="checkbox">
+          <span>File content inspection</span>
+        </label>
+        <label class="content-control">
+          <span>Broker timeout (s)</span>
+          <input v-model.number="store.policy.fileContentInspection.brokerTimeoutSeconds" type="number" min="1" max="60">
+        </label>
+        <label class="content-control">
+          <span>Match action</span>
+          <select v-model="store.policy.fileContentInspection.matchAction">
+            <option value="log">Audit only</option>
+            <option value="block">Block</option>
+            <option value="quarantine">Quarantine</option>
+          </select>
+        </label>
+        <label class="content-control">
+          <span>Timeout (ms)</span>
+          <input v-model.number="store.policy.fileContentInspection.timeoutMs" type="number" min="100" max="60000">
+        </label>
+        <label class="switch-row compact">
+          <input v-model="store.policy.fileContentInspection.ocr.enabled" type="checkbox">
+          <span>OCR (English / Simplified Chinese)</span>
+        </label>
+        <label class="content-control">
+          <span>OCR confidence</span>
+          <input v-model.number="store.policy.fileContentInspection.ocr.minConfidence" type="number" min="0" max="100">
+        </label>
+      </div>
+
+      <div class="content-channel-policy">
+        <label class="content-control"><span>Source limit (MiB)</span><input :value="Math.round(store.policy.fileContentInspection.limits.maxSourceBytes / 1048576)" type="number" min="1" max="128" @input="store.policy.fileContentInspection.limits.maxSourceBytes = Number(($event.target as HTMLInputElement).value) * 1048576"></label>
+        <label class="content-control"><span>Expanded limit (MiB)</span><input :value="Math.round(store.policy.fileContentInspection.limits.maxExpandedBytes / 1048576)" type="number" min="1" max="256" @input="store.policy.fileContentInspection.limits.maxExpandedBytes = Number(($event.target as HTMLInputElement).value) * 1048576"></label>
+        <label class="content-control"><span>Archive entries</span><input v-model.number="store.policy.fileContentInspection.limits.maxArchiveEntries" type="number" min="1" max="4096"></label>
+        <label class="content-control"><span>PDF pages</span><input v-model.number="store.policy.fileContentInspection.limits.maxPdfPages" type="number" min="1" max="1000"></label>
+      </div>
+
+      <div class="content-channel-policy">
+        <label v-for="item in contentFailureChannels" :key="item.key" class="content-control">
+          <span>{{ item.label }} failure</span>
+          <select v-model="store.policy.fileContentInspection.failureModeByChannel[item.key]">
+            <option value="log">Audit only</option>
+            <option value="block">Block</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="rules content-rules">
+        <div class="rule-row">
+          <div class="rule-label">Dictionaries</div>
+          <div class="rule-editor">
+            <div class="rule-tags"><span v-for="(item, index) in store.policy.fileContentInspection.dictionaries" :key="item.id" class="rule-tag">{{ item.name }} ({{ item.terms.length }})<button title="Delete" @click="store.policy.fileContentInspection.dictionaries.splice(index, 1)">x</button></span></div>
+            <div class="rule-input"><input v-model="dictionaryDraft.name" placeholder="Financial"><input v-model="dictionaryDraft.terms" placeholder="account,card,customer"><input v-model.number="dictionaryDraft.minMatches" type="number" min="1"><button @click="addDictionary">Add</button></div>
+          </div>
+        </div>
+        <div class="rule-row">
+          <div class="rule-label">EDM records</div>
+          <div class="rule-editor">
+            <div class="rule-tags"><span v-for="(item, index) in store.policy.fileContentInspection.edmRecords" :key="item.id" class="rule-tag">{{ item.id }} ({{ item.fields.length }})<button title="Delete" @click="store.policy.fileContentInspection.edmRecords.splice(index, 1)">x</button></span></div>
+            <div class="rule-input"><input v-model="edmDraft.id" placeholder="customer-001"><input v-model="edmDraft.fields" placeholder="name,id,email"><input v-model.number="edmDraft.minFieldMatches" type="number" min="1"><button @click="addEdmRecord">Add</button></div>
+          </div>
+        </div>
+        <div class="rule-row">
+          <div class="rule-label">IDM SHA-256</div>
+          <div class="rule-editor"><div class="rule-tags"><span v-for="(item, index) in store.policy.fileContentInspection.idmHashes" :key="item" class="rule-tag">{{ item.slice(0, 12) }}...<button title="Delete" @click="store.policy.fileContentInspection.idmHashes.splice(index, 1)">x</button></span></div><div class="rule-input"><input v-model="idmHashDraft" placeholder="64-character SHA-256"><button @click="addIdmHash">Add</button></div></div>
+        </div>
+        <div class="rule-row">
+          <div class="rule-label">Classification labels</div>
+          <div class="rule-editor">
+            <div class="rule-tags"><span v-for="(item, index) in store.policy.fileContentInspection.labels" :key="item.id" class="rule-tag">L{{ item.level }} {{ item.name }}<button title="Delete" @click="store.policy.fileContentInspection.labels.splice(index, 1)">x</button></span></div>
+            <div class="rule-input"><input v-model="labelDraft.name" placeholder="Restricted"><input v-model.number="labelDraft.level" type="number" min="1" max="10"><input v-model="labelDraft.patterns" placeholder="confidential,internal only"><button @click="addLabel">Add</button></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="rules content-rules">
+        <div class="rule-row">
+          <div class="rule-label">Content keywords</div>
+          <div class="rule-editor">
+            <div class="rule-tags">
+              <span v-for="(item, index) in store.policy.fileContentInspection.keywords" :key="`content-keyword-${index}`" class="rule-tag">
+                {{ item }}
+                <button title="Delete" @click="removeContentRule('keywords', index)">x</button>
+              </span>
+            </div>
+            <div class="rule-input">
+              <input v-model="contentKeywordDraft" placeholder="confidential" @keyup.enter="addContentRule('keywords', contentKeywordDraft)">
+              <button :disabled="!contentKeywordDraft.trim()" @click="addContentRule('keywords', contentKeywordDraft)">Add</button>
+            </div>
+          </div>
+        </div>
+        <div class="rule-row">
+          <div class="rule-label">Content regex</div>
+          <div class="rule-editor">
+            <div class="rule-tags">
+              <span v-for="(item, index) in store.policy.fileContentInspection.regexPatterns" :key="`content-regex-${index}`" class="rule-tag">
+                {{ item }}
+                <button title="Delete" @click="removeContentRule('regexPatterns', index)">x</button>
+              </span>
+            </div>
+            <div class="rule-input">
+              <input v-model="contentRegexDraft" placeholder="SECRET-[0-9]+" @keyup.enter="addContentRule('regexPatterns', contentRegexDraft)">
+              <button :disabled="!contentRegexDraft.trim()" @click="addContentRule('regexPatterns', contentRegexDraft)">Add</button>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div class="rules">
@@ -328,7 +552,18 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .switch-row.compact { grid-template-columns: auto 1fr; }
 .switch-row input { accent-color: #37a9c8; }
 .switch-row select { height: 30px; border: 1px solid #34445d; background: #101725; color: #dbe5ef; padding: 0 8px; }
+.action-policy-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-bottom: 1px solid #29354a; }
+.action-policy-group { padding: 14px 18px; border-right: 1px solid #29354a; }
+.action-policy-group:last-child { border-right: 0; }
+.action-policy-title { margin-bottom: 8px; color: #8f9caf; font-size: 12px; }
+.action-policy-row { min-height: 36px; display: grid; grid-template-columns: minmax(0, 1fr) 128px; align-items: center; gap: 12px; font-size: 13px; }
+.action-policy-row select { height: 30px; border: 1px solid #34445d; background: #101725; color: #dbe5ef; padding: 0 8px; }
 .rules { display: flex; flex-direction: column; }
+.content-policy { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-bottom: 1px solid #29354a; }
+.content-channel-policy { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-bottom: 1px solid #29354a; }
+.content-control { min-height: 58px; display: grid; grid-template-columns: 1fr; align-content: center; gap: 4px; padding: 0 16px; border-left: 1px solid #29354a; color: #a8b5c7; font-size: 12px; }
+.content-control select, .content-control input { height: 30px; box-sizing: border-box; border: 1px solid #34445d; background: #101725; color: #dbe5ef; padding: 0 8px; }
+.content-rules { border-bottom: 1px solid #29354a; }
 .rule-row { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 16px; padding: 14px 18px; border-bottom: 1px solid #222e40; }
 .rule-row:last-child { border-bottom: 0; }
 .rule-label { padding-top: 7px; color: #a8b5c7; font-size: 13px; }
@@ -360,7 +595,10 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .catalog-status.missing { border-color: #78434a; color: #ef9da5; }
 .catalog-empty { padding: 28px !important; text-align: center !important; color: #718096 !important; }
 @media (max-width: 760px) {
-  .status-grid, .switch-grid { grid-template-columns: 1fr; }
+  .status-grid, .switch-grid, .action-policy-grid { grid-template-columns: 1fr; }
+  .content-policy { grid-template-columns: 1fr; }
+  .content-channel-policy { grid-template-columns: 1fr; }
+  .action-policy-group { border-right: 0; border-bottom: 1px solid #29354a; }
   .status-card, .switch-row { border-right: 0; border-bottom: 1px solid #29354a; }
   .status-card:last-child, .switch-row:last-child { border-bottom: 0; }
   .rule-row { grid-template-columns: 1fr; gap: 6px; }

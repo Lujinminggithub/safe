@@ -8,6 +8,49 @@
 #include <cwchar>
 #include <string>
 
+static ULONG
+PolicyActionValue(
+    const Napi::Object& object,
+    const char* name,
+    ULONG defaultValue
+    )
+{
+    if (!object.Has(name)) return defaultValue;
+    Napi::Value value = object.Get(name);
+    if (value.IsNumber()) return value.As<Napi::Number>().Uint32Value();
+    if (!value.IsString()) return defaultValue;
+    std::string action = value.As<Napi::String>().Utf8Value();
+    if (action == "none" || action == "allow") return 0;
+    if (action == "log" || action == "audit") return 1;
+    if (action == "block") return 2;
+    if (action == "quarantine" || action == "redirect") return 3;
+    return defaultValue;
+}
+
+static const char*
+FileActionName(ULONG action)
+{
+    switch (action) {
+        case 0: return "none";
+        case 2: return "block";
+        case 3: return "quarantine";
+        case 1:
+        default: return "log";
+    }
+}
+
+static const char*
+NetActionName(ULONG action)
+{
+    switch (action) {
+        case 0: return "none";
+        case 2: return "block";
+        case 3: return "redirect";
+        case 1:
+        default: return "log";
+    }
+}
+
 static const wchar_t* kDevicePath = L"\\\\.\\PersonalSafer";
 
 static ULONG
@@ -66,11 +109,11 @@ AppendWStringArray(
 }
 
 static HANDLE
-OpenPolicyDevice()
+OpenPolicyDevice(DWORD desiredAccess)
 {
     return CreateFileW(
         kDevicePath,
-        GENERIC_READ | GENERIC_WRITE,
+        desiredAccess,
         FILE_SHARE_READ | FILE_SHARE_WRITE,
         NULL,
         OPEN_EXISTING,
@@ -89,6 +132,7 @@ GetPolicy(const Napi::CallbackInfo& info)
     Napi::Object policy;
     Napi::Array blockedExtensions;
     Napi::Array processBlacklist;
+    Napi::Array processWhitelist;
     Napi::Array blockedPorts;
     Napi::Array blockedDomains;
     Napi::Array blockedUrls;
@@ -103,9 +147,12 @@ GetPolicy(const Napi::CallbackInfo& info)
     Napi::Array blockedJsonValues;
 
     ZeroMemory(&cmd, sizeof(cmd));
+    cmd.Magic = PS_POLICY_PROTOCOL_MAGIC;
+    cmd.ProtocolMajor = PS_POLICY_PROTOCOL_MAJOR;
+    cmd.ProtocolMinor = PS_POLICY_PROTOCOL_MINOR;
     cmd.CommandId = CMD_GET_POLICY;
 
-    h = OpenPolicyDevice();
+    h = OpenPolicyDevice(GENERIC_READ);
     if (h == INVALID_HANDLE_VALUE) {
         return env.Null();
     }
@@ -121,7 +168,12 @@ GetPolicy(const Napi::CallbackInfo& info)
         NULL);
     CloseHandle(h);
 
-    if (!ok || bytesReturned < sizeof(POLICY_COMMAND) || cmd.PolicySize < sizeof(PS_POLICY_DATA)) {
+    if (!ok || bytesReturned < sizeof(POLICY_COMMAND) ||
+        cmd.Magic != PS_POLICY_PROTOCOL_MAGIC ||
+        cmd.ProtocolMajor != PS_POLICY_PROTOCOL_MAJOR ||
+        cmd.ProtocolMinor > PS_POLICY_PROTOCOL_MINOR ||
+        cmd.PolicyGeneration == 0 ||
+        cmd.PolicySize < sizeof(PS_POLICY_DATA)) {
         return env.Null();
     }
 
@@ -129,6 +181,7 @@ GetPolicy(const Napi::CallbackInfo& info)
     policy = Napi::Object::New(env);
     blockedExtensions = Napi::Array::New(env);
     processBlacklist = Napi::Array::New(env);
+    processWhitelist = Napi::Array::New(env);
     blockedPorts = Napi::Array::New(env);
     blockedDomains = Napi::Array::New(env);
     blockedUrls = Napi::Array::New(env);
@@ -145,9 +198,31 @@ GetPolicy(const Napi::CallbackInfo& info)
     policy.Set("fileFilterEnabled", Napi::Boolean::New(env, pol->FileFilterEnabled != 0));
     policy.Set("networkFilterEnabled", Napi::Boolean::New(env, pol->NetworkFilterEnabled != 0));
     policy.Set("auditEnabled", Napi::Boolean::New(env, pol->AuditEnabled != 0));
-    policy.Set("fileActions", Napi::Object::New(env));
-    policy.Set("networkActions", Napi::Object::New(env));
-    policy.Set("processWhitelist", Napi::Array::New(env));
+    policy.Set("policyGeneration", Napi::Number::New(env, pol->PolicyGeneration));
+    Napi::Object contentInspection = Napi::Object::New(env);
+    Napi::Object failureModes = Napi::Object::New(env);
+    contentInspection.Set("enabled", Napi::Boolean::New(env, pol->ContentInspectionEnabled != 0));
+    contentInspection.Set("brokerTimeoutSeconds", Napi::Number::New(env, pol->ContentBrokerTimeoutSeconds));
+    contentInspection.Set("timeoutMs", Napi::Number::New(env, pol->ContentScanTimeoutMs));
+    failureModes.Set("local", FileActionName(pol->ContentFailureLocalAction));
+    failureModes.Set("vmware", FileActionName(pol->ContentFailureVmwareAction));
+    failureModes.Set("networkShare", FileActionName(pol->ContentFailureNetworkShareAction));
+    failureModes.Set("removable", FileActionName(pol->ContentFailureRemovableAction));
+    contentInspection.Set("failureModeByChannel", failureModes);
+    policy.Set("fileContentInspection", contentInspection);
+    Napi::Object fileActions = Napi::Object::New(env);
+    fileActions.Set("create", FileActionName(pol->FileCreateAction));
+    fileActions.Set("write", FileActionName(pol->FileWriteAction));
+    fileActions.Set("read", FileActionName(pol->FileReadAction));
+    fileActions.Set("delete", FileActionName(pol->FileDeleteAction));
+    fileActions.Set("rename", FileActionName(pol->FileRenameAction));
+    fileActions.Set("vmwareInbound", FileActionName(pol->VmwareInboundAction));
+    Napi::Object networkActions = Napi::Object::New(env);
+    networkActions.Set("http", NetActionName(pol->NetHttpAction));
+    networkActions.Set("https", NetActionName(pol->NetHttpsAction));
+    networkActions.Set("ftp", NetActionName(pol->NetFtpAction));
+    policy.Set("fileActions", fileActions);
+    policy.Set("networkActions", networkActions);
 
     AppendWStringArray(
         env,
@@ -162,6 +237,13 @@ GetPolicy(const Napi::CallbackInfo& info)
         &pol->BlockedProcesses[0][0],
         pol->BlockedProcCount,
         PS_MAX_BLOCK_PROC,
+        PS_PROC_LEN);
+    AppendWStringArray(
+        env,
+        processWhitelist,
+        &pol->AllowedProcesses[0][0],
+        pol->AllowedProcCount,
+        PS_MAX_ALLOW_PROC,
         PS_PROC_LEN);
     AppendWStringArray(
         env,
@@ -248,6 +330,7 @@ GetPolicy(const Napi::CallbackInfo& info)
     policy.Set("blockedExtensions", blockedExtensions);
     policy.Set("fileExtensions", blockedExtensions);
     policy.Set("processBlacklist", processBlacklist);
+    policy.Set("processWhitelist", processWhitelist);
     policy.Set("blockedPorts", blockedPorts);
     policy.Set("blockedDomains", blockedDomains);
     policy.Set("blockedUrls", blockedUrls);
@@ -281,12 +364,66 @@ SetPolicy(const Napi::CallbackInfo& info)
     p = info[0].As<Napi::Object>();
 
     ZeroMemory(&pol, sizeof(pol));
+    pol.PolicyGeneration = p.Has("policyGeneration")
+        ? p.Get("policyGeneration").ToNumber().Uint32Value()
+        : 1;
+    if (pol.PolicyGeneration == 0) {
+        return Napi::Boolean::New(env, false);
+    }
     pol.FileFilterEnabled =
         (p.Has("fileFilterEnabled") && p.Get("fileFilterEnabled").ToBoolean().Value()) ? 1 : 0;
     pol.NetworkFilterEnabled =
         (p.Has("networkFilterEnabled") && p.Get("networkFilterEnabled").ToBoolean().Value()) ? 1 : 0;
     pol.AuditEnabled =
         (p.Has("auditEnabled") && p.Get("auditEnabled").ToBoolean().Value()) ? 1 : 0;
+    pol.ContentBrokerTimeoutSeconds = 5;
+    pol.ContentScanTimeoutMs = 30000;
+    pol.ContentFailureLocalAction = 1;
+    pol.ContentFailureVmwareAction = 1;
+    pol.ContentFailureNetworkShareAction = 1;
+    pol.ContentFailureRemovableAction = 1;
+    if (p.Has("fileContentInspection") && p.Get("fileContentInspection").IsObject()) {
+        Napi::Object content = p.Get("fileContentInspection").As<Napi::Object>();
+        pol.ContentInspectionEnabled = content.Has("enabled") && content.Get("enabled").ToBoolean().Value();
+        if (content.Has("brokerTimeoutSeconds")) {
+            pol.ContentBrokerTimeoutSeconds = content.Get("brokerTimeoutSeconds").ToNumber().Uint32Value();
+        }
+        if (content.Has("timeoutMs")) {
+            pol.ContentScanTimeoutMs = content.Get("timeoutMs").ToNumber().Uint32Value();
+        }
+        if (content.Has("failureModeByChannel") && content.Get("failureModeByChannel").IsObject()) {
+            Napi::Object modes = content.Get("failureModeByChannel").As<Napi::Object>();
+            pol.ContentFailureLocalAction = PolicyActionValue(modes, "local", 1);
+            pol.ContentFailureVmwareAction = PolicyActionValue(modes, "vmware", 1);
+            pol.ContentFailureNetworkShareAction = PolicyActionValue(modes, "networkShare", 1);
+            pol.ContentFailureRemovableAction = PolicyActionValue(modes, "removable", 1);
+        }
+    }
+    if (p.Has("fileActions") && p.Get("fileActions").IsObject()) {
+        Napi::Object actions = p.Get("fileActions").As<Napi::Object>();
+        pol.FileCreateAction = PolicyActionValue(actions, "create", 1);
+        pol.FileWriteAction = PolicyActionValue(actions, "write", 1);
+        pol.FileReadAction = PolicyActionValue(actions, "read", 0);
+        pol.FileDeleteAction = PolicyActionValue(actions, "delete", 1);
+        pol.FileRenameAction = PolicyActionValue(actions, "rename", 1);
+        pol.VmwareInboundAction = PolicyActionValue(actions, "vmwareInbound", 1);
+    } else {
+        pol.FileCreateAction = 1;
+        pol.FileWriteAction = 1;
+        pol.FileDeleteAction = 1;
+        pol.FileRenameAction = 1;
+        pol.VmwareInboundAction = 1;
+    }
+    if (p.Has("networkActions") && p.Get("networkActions").IsObject()) {
+        Napi::Object actions = p.Get("networkActions").As<Napi::Object>();
+        pol.NetHttpAction = PolicyActionValue(actions, "http", 1);
+        pol.NetHttpsAction = PolicyActionValue(actions, "https", 1);
+        pol.NetFtpAction = PolicyActionValue(actions, "ftp", 1);
+    } else {
+        pol.NetHttpAction = 1;
+        pol.NetHttpsAction = 1;
+        pol.NetFtpAction = 1;
+    }
 
     if (p.Has("blockedExtensions") && p.Get("blockedExtensions").IsArray()) {
         pol.BlockedExtCount = FillWStringArray(
@@ -301,6 +438,14 @@ SetPolicy(const Napi::CallbackInfo& info)
             p.Get("processBlacklist").As<Napi::Array>(),
             &pol.BlockedProcesses[0][0],
             PS_MAX_BLOCK_PROC,
+            PS_PROC_LEN);
+    }
+
+    if (p.Has("processWhitelist") && p.Get("processWhitelist").IsArray()) {
+        pol.AllowedProcCount = FillWStringArray(
+            p.Get("processWhitelist").As<Napi::Array>(),
+            &pol.AllowedProcesses[0][0],
+            PS_MAX_ALLOW_PROC,
             PS_PROC_LEN);
     }
 
@@ -406,11 +551,15 @@ SetPolicy(const Napi::CallbackInfo& info)
     }
 
     ZeroMemory(&cmd, sizeof(cmd));
+    cmd.Magic = PS_POLICY_PROTOCOL_MAGIC;
+    cmd.ProtocolMajor = PS_POLICY_PROTOCOL_MAJOR;
+    cmd.ProtocolMinor = PS_POLICY_PROTOCOL_MINOR;
     cmd.CommandId = CMD_SET_POLICY;
     cmd.PolicySize = sizeof(PS_POLICY_DATA);
+    cmd.PolicyGeneration = pol.PolicyGeneration;
     memcpy(cmd.PolicyData, &pol, sizeof(PS_POLICY_DATA));
 
-    h = OpenPolicyDevice();
+    h = OpenPolicyDevice(GENERIC_WRITE);
     if (h == INVALID_HANDLE_VALUE) {
         return Napi::Boolean::New(env, false);
     }

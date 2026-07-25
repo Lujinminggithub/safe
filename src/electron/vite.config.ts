@@ -6,17 +6,20 @@ import { resolve } from 'path'
 
 export default defineConfig({
   root: 'renderer',
-  publicDir: resolve(__dirname, 'public'),
   plugins: [
     vue(),
     electron([
       {
-        entry: '../main/index.ts',
+        entry: {
+          index: '../main/index.ts',
+          content_scan_worker: '../main/workers/content_scan_worker.ts',
+          pdf_worker: '../node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs',
+        },
         vite: {
           build: {
             outDir: '../dist-electron/main',
             rollupOptions: {
-              external: ['electron']
+              external: ['electron', 'canvas', 'path2d']
             }
           }
         }

@@ -7,24 +7,21 @@ import { flushEventPersistence, initializeEventPersistence, startEventPolling, s
 import { startDeliveryWorker, stopDeliveryWorker } from './modules/delivery_worker'
 import { parseDeliverySelfCheckArgs, runInstalledDeliverySelfCheck } from './modules/delivery_self_check'
 import { initLogger } from './modules/logger'
-import { stopLocalProxy, updateLocalProxyPolicy } from './modules/local_proxy'
+import { startLocalProxy, stopLocalProxy, updateLocalProxyPolicy } from './modules/local_proxy'
 import { applyPolicyToKernel, getPersistedPolicy, initializePolicyStore } from './modules/policy_store'
 import { flushQuarantineCatalog, initializeQuarantineCatalog } from './modules/quarantine_catalog'
 import { getAddon, isAddonLoaded } from './modules/native_loader'
 import { parseSelfCheckArgs, runInstalledProxySelfCheck } from './modules/proxy_self_check'
 import { parseProtectionMaintenanceArgs, runProtectionMaintenance } from './modules/protection_maintenance'
+import { isSystemBrokerMode, startSystemBroker, stopSystemBroker } from './modules/system_broker'
+import { requestBroker } from './modules/broker_client'
 import { createTray, setMainWindow } from './tray'
 import { createMainWindow } from './window'
-
-// Endpoint clients frequently run in VMs or through remote display adapters.
-// Software compositing avoids Chromium GPU-process loops that present as a
-// blank window with a continuously flickering pointer.
-app.disableHardwareAcceleration()
-app.commandLine.appendSwitch('disable-gpu-compositing')
 
 const selfCheckArgs = parseSelfCheckArgs()
 const deliverySelfCheckArgs = parseDeliverySelfCheckArgs()
 const protectionMaintenanceArgs = parseProtectionMaintenanceArgs()
+const systemBrokerMode = isSystemBrokerMode()
 
 function installDriverCert(): void {
   try {
@@ -58,42 +55,28 @@ async function autoLoadDriver(): Promise<void> {
       return
     }
 
-    installDriverCert()
-    const sysPath = join(process.resourcesPath, 'driver', 'PersonalSafer.sys')
-    const result = addon.dlp.driver_loader.load(sysPath)
+    const result = await requestBroker('driver.load')
     if (result?.success) {
       const connected = !!addon.dlp.kernel_comm?.connect?.()
       if (!connected) {
         console.error('[AutoLoad] driver is loaded but the device connection failed')
-        if (!result.alreadyRunning) {
-          addon.dlp.driver_loader?.unload?.()
-        }
         return
       }
-      const policyResult = applyPolicyToKernel(addon, getPersistedPolicy())
-      if (!policyResult.success) {
-        console.error('[AutoLoad] persisted policy restore failed:', policyResult.error)
-        addon.dlp.kernel_comm?.disconnect?.()
-        if (!result.alreadyRunning) {
-          addon.dlp.driver_loader?.unload?.()
-        }
-        return
-      }
-      updateLocalProxyPolicy(policyResult.policy)
-      // Network DLP uses the kernel HTTP/SNI classifiers by default. Clear any
-      // redirect left behind by a previous crashed proxy process.
-      await stopLocalProxy()
+      updateLocalProxyPolicy(result.policy || getPersistedPolicy())
       startEventPolling()
+      try {
+        await startLocalProxy({ enabled: true, installSystemProxy: false, mitmEnabled: true })
+      } catch (error: any) {
+        console.warn('[AutoLoad] local proxy start failed:', error?.message || error)
+      }
       console.log(`[AutoLoad] driver loaded${result.alreadyRunning ? ' (already running)' : ''}`)
-    } else {
-      console.warn('[AutoLoad] driver load failed:', result?.error)
-    }
+    } else console.warn('[AutoLoad] driver load failed:', result?.error)
   } catch (error: any) {
     console.warn('[AutoLoad] driver autoload failed:', error?.message || error)
   }
 }
 
-const gotTheLock = (selfCheckArgs.enabled || deliverySelfCheckArgs.enabled || protectionMaintenanceArgs.enabled)
+const gotTheLock = (selfCheckArgs.enabled || deliverySelfCheckArgs.enabled || protectionMaintenanceArgs.enabled || systemBrokerMode)
   ? true
   : app.requestSingleInstanceLock()
 if (!gotTheLock) {
@@ -137,6 +120,7 @@ app.on('before-quit', () => {
   }
   void stopDeliveryWorker()
   void stopLocalProxy()
+  if (systemBrokerMode) void stopSystemBroker()
 })
 
 if (gotTheLock) {
@@ -161,6 +145,14 @@ if (gotTheLock) {
     initializePolicyStore()
     initializeQuarantineCatalog()
     initializeEventPersistence()
+
+    if (systemBrokerMode) {
+      void startSystemBroker().catch((error) => {
+        console.error('[SystemBroker] fatal startup error:', error)
+        app.exit(1)
+      })
+      return
+    }
 
     if (selfCheckArgs.enabled) {
       void runInstalledProxySelfCheck(selfCheckArgs.outDir).then((exitCode) => {
@@ -210,6 +202,7 @@ if (gotTheLock) {
 }
 
 app.on('window-all-closed', () => {
+  if (systemBrokerMode) return
   if (process.platform !== 'darwin') {
     app.quit()
   }

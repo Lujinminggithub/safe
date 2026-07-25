@@ -67,7 +67,10 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <Inf Include="inf\PersonalSafer.inf" />
+    <Inf Include="inf\PersonalSafer.inf">
+      <SpecifyDriverVerDirectiveDate>false</SpecifyDriverVerDirectiveDate>
+      <SpecifyDriverVerDirectiveVersion>false</SpecifyDriverVerDirectiveVersion>
+    </Inf>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="device.c" />
@@ -83,6 +86,7 @@
     <ClCompile Include="network\sni_capture.c" />
     <ClCompile Include="network\net_event.c" />
     <ClCompile Include="policy\policy_engine.c" />
+    <ClCompile Include="policy\verdict_cache.c" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="device.h" />
@@ -99,6 +103,7 @@
     <ClInclude Include="network\net_event.h" />
     <ClInclude Include="comm\pipe_manager.h" />
     <ClInclude Include="policy\policy_engine.h" />
+    <ClInclude Include="policy\verdict_cache.h" />
     <ClInclude Include="common\shared_types.h" />
     <ClInclude Include="common\shared_events.h" />
   </ItemGroup>

@@ -30,46 +30,25 @@ let refreshTimer: ReturnType<typeof setInterval> | null = null
 
 const defaultPalette = ['#00d4ff', '#4ade80', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899']
 
-function getSeriesColor(index: number): string {
-  const palette = props.colorPalette?.length ? props.colorPalette : defaultPalette
-  const color = palette[index % palette.length]
-  return /^#[0-9a-f]{3}([0-9a-f]{3})?$/i.test(color) ? color : defaultPalette[index % defaultPalette.length]
-}
-
-function withAlpha(color: string, alpha: string): string {
-  if (/^#[0-9a-f]{6}$/i.test(color)) return `${color}${alpha}`
-  if (/^#[0-9a-f]{3}$/i.test(color)) {
-    const [r, g, b] = color.slice(1).split('')
-    return `#${r}${r}${g}${g}${b}${b}${alpha}`
-  }
-  return color
-}
-
-function buildSeries() {
-  return props.seriesName.map((name, index) => {
-    const color = getSeriesColor(index)
-    return {
-      name,
-      type: 'line',
-      data: props.data[index] || [],
-      smooth: true,
-      symbol: 'none',
-      lineStyle: { width: 2, color },
-      itemStyle: { color },
-      areaStyle: {
-        color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-          { offset: 0, color: withAlpha(color, '66') },
-          { offset: 1, color: withAlpha(color, '08') },
-        ]),
-      },
-      emphasis: { focus: 'series' },
-    }
-  })
-}
-
 function initChart() {
   if (!chartRef.value) return
   chart = echarts.init(chartRef.value, undefined, { renderer: 'canvas' })
+
+  const series = props.seriesName.map((name, i) => ({
+    name,
+    type: 'line',
+    data: props.data[i] || [],
+    smooth: true,
+    symbol: 'none',
+    lineStyle: { width: 2 },
+    areaStyle: {
+      color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+        { offset: 0, color: props.colorPalette?.[i] || defaultPalette[i] + '66' },
+        { offset: 1, color: (props.colorPalette?.[i] || defaultPalette[i]) + '08' }
+      ])
+    },
+    emphasis: { focus: 'series' }
+  }))
 
   chart.setOption({
     tooltip: {
@@ -117,7 +96,7 @@ function initChart() {
       },
       splitLine: { lineStyle: { color: '#1a2744' } }
     },
-    series: buildSeries(),
+    series,
     animation: true,
     animationDuration: 300,
     animationEasing: 'cubicOut'
@@ -128,9 +107,24 @@ function updateChartData() {
   if (!chart || props.data.length === 0) return
 
   const labels = props.data[0]?.map((_, i) => i.toString()) || []
+  const series = props.seriesName.map((name, i) => ({
+    name,
+    type: 'line',
+    data: props.data[i] || [],
+    smooth: true,
+    symbol: 'none',
+    lineStyle: { width: 2 },
+    areaStyle: {
+      color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+        { offset: 0, color: (props.colorPalette?.[i] || defaultPalette[i]) + '66' },
+        { offset: 1, color: (props.colorPalette?.[i] || defaultPalette[i]) + '08' }
+      ])
+    }
+  }))
+
   chart.setOption({
-    xAxis: { data: labels.slice(-props.maxDataPoints) },
-    series: buildSeries(),
+    xAxis: { data: labels.slice(-props.maxDataPoints || 60) },
+    series
   })
 }
 

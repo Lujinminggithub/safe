@@ -12,6 +12,7 @@ import {
 } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { getAddon, isAddonLoaded } from './native_loader'
+import { requestBroker } from './broker_client'
 
 export interface QuarantineCatalogEntry {
   id: number
@@ -171,16 +172,20 @@ function getPresentEntry(id: number): QuarantineCatalogEntry {
   return entry
 }
 
-function setMaintenanceMode(enabled: boolean): void {
+async function setMaintenanceMode(enabled: boolean): Promise<void> {
+  if (app.isPackaged) {
+    await requestBroker(enabled ? 'protection.unlock' : 'protection.relock', { ttlSeconds: 120 }, 15_000)
+    return
+  }
   const addon = getAddon()
   if (!addon || !isAddonLoaded() || !addon.dlp.kernel_comm?.setProtectionMaintenanceMode?.(enabled)) {
     throw new Error(enabled ? 'cannot enter protected maintenance mode' : 'cannot relock protection')
   }
 }
 
-export function restoreQuarantineEntry(id: number): QuarantineCatalogEntry {
+export async function restoreQuarantineEntry(id: number): Promise<QuarantineCatalogEntry> {
   const entry = getPresentEntry(id)
-  setMaintenanceMode(true)
+  await setMaintenanceMode(true)
   try {
     mkdirSync(dirname(entry.originalPath), { recursive: true })
     copyFileSync(entry.quarantinePath, entry.originalPath)
@@ -195,13 +200,13 @@ export function restoreQuarantineEntry(id: number): QuarantineCatalogEntry {
     persistEntry(updated)
     return updated
   } finally {
-    setMaintenanceMode(false)
+    await setMaintenanceMode(false)
   }
 }
 
-export function purgeQuarantineEntry(id: number): QuarantineCatalogEntry {
+export async function purgeQuarantineEntry(id: number): Promise<QuarantineCatalogEntry> {
   const entry = getPresentEntry(id)
-  setMaintenanceMode(true)
+  await setMaintenanceMode(true)
   try {
     unlinkSync(entry.quarantinePath)
     const updated: QuarantineCatalogEntry = {
@@ -214,7 +219,7 @@ export function purgeQuarantineEntry(id: number): QuarantineCatalogEntry {
     persistEntry(updated)
     return updated
   } finally {
-    setMaintenanceMode(false)
+    await setMaintenanceMode(false)
   }
 }
 

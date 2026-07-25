@@ -82,6 +82,7 @@ export function getDefaultPolicy() {
       read: 'none',
       delete: 'log',
       rename: 'log',
+      vmwareInbound: 'log',
     },
     networkActions: {
       http: 'log',
@@ -103,6 +104,38 @@ export function getDefaultPolicy() {
     blockedJsonPaths: [],
     blockedJsonValues: [],
     fileExtensions: ['.exe', '.dll', '.docx', '.xlsx', '.pdf', '.zip'],
+    fileContentInspection: {
+      enabled: true,
+      maxBytes: 8 * 1024 * 1024,
+      timeoutMs: 30_000,
+      verdictTtlSeconds: 300,
+      failureMode: 'closed',
+      failureModeByChannel: {
+        local: 'log',
+        vmware: 'block',
+        networkShare: 'block',
+        removable: 'block',
+      },
+      brokerTimeoutSeconds: 5,
+      matchAction: 'block',
+      keywords: [],
+      regexPatterns: [],
+      limits: {
+        maxSourceBytes: 32 * 1024 * 1024,
+        maxExpandedBytes: 64 * 1024 * 1024,
+        maxExtractedTextChars: 2 * 1024 * 1024,
+        maxArchiveEntries: 256,
+        maxArchiveDepth: 2,
+        maxCompressionRatio: 100,
+        maxPdfPages: 50,
+        maxImageBytes: 16 * 1024 * 1024,
+      },
+      ocr: { enabled: true, languages: ['eng', 'chi_sim'], minConfidence: 50 },
+      dictionaries: [],
+      edmRecords: [],
+      idmHashes: [],
+      labels: [],
+    },
   }
 }
 

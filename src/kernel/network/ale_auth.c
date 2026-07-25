@@ -6,7 +6,6 @@
 #include "classification.h"
 #include "net_event.h"
 #include "wfp_callout.h"
-#include "../core/protect.h"
 #include "../filter/process_tracker.h"
 #include "../policy/policy_engine.h"
 #include "../common/shared_events.h"
@@ -232,11 +231,6 @@ ClassifyConnectionV4(
         processId = (ULONG)InMetaValues->processId;
     }
 
-    if (ProtectShouldBypassDlp(processId)) {
-        ClassifyOut->actionType = FWP_ACTION_PERMIT;
-        return;
-    }
-
     if (TryClassifyFtpDataChannelV4(InFixedValues, InMetaValues, ClassifyOut, EventType)) {
         return;
     }
@@ -300,11 +294,6 @@ ClassifyConnectionV6(
     if (InMetaValues != NULL &&
         FWPS_IS_METADATA_FIELD_PRESENT(InMetaValues, FWPS_METADATA_FIELD_PROCESS_ID)) {
         processId = (ULONG)InMetaValues->processId;
-    }
-
-    if (ProtectShouldBypassDlp(processId)) {
-        ClassifyOut->actionType = FWP_ACTION_PERMIT;
-        return;
     }
 
     if (TryClassifyFtpDataChannelV6(InFixedValues, InMetaValues, ClassifyOut, EventType)) {
@@ -518,8 +507,7 @@ RedirectConnectCommon(
         FWPS_IS_METADATA_FIELD_PRESENT(InMetaValues, FWPS_METADATA_FIELD_PROCESS_ID)) {
         processId = (ULONG)InMetaValues->processId;
     }
-    if (processId == 0 || processId == settings.ProxyProcessId ||
-        ProtectShouldBypassDlp(processId)) {
+    if (processId == 0 || processId == settings.ProxyProcessId) {
         ClassifyOut->actionType = FWP_ACTION_PERMIT;
         return;
     }

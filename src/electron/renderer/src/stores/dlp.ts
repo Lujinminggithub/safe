@@ -9,6 +9,7 @@ export interface DlpStatus {
 }
 
 export interface DlpPolicy {
+  policyGeneration?: number
   fileFilterEnabled: boolean
   networkFilterEnabled: boolean
   auditEnabled: boolean
@@ -29,6 +30,33 @@ export interface DlpPolicy {
   blockedJsonPaths: string[]
   blockedJsonValues: string[]
   fileExtensions: string[]
+  fileContentInspection: {
+    enabled: boolean
+    maxBytes: number
+    timeoutMs: number
+    verdictTtlSeconds: number
+    failureMode: 'open' | 'closed'
+    failureModeByChannel: Record<'local' | 'vmware' | 'networkShare' | 'removable', 'log' | 'block'>
+    brokerTimeoutSeconds: number
+    matchAction: 'log' | 'block' | 'quarantine'
+    keywords: string[]
+    regexPatterns: string[]
+    limits: {
+      maxSourceBytes: number
+      maxExpandedBytes: number
+      maxExtractedTextChars: number
+      maxArchiveEntries: number
+      maxArchiveDepth: number
+      maxCompressionRatio: number
+      maxPdfPages: number
+      maxImageBytes: number
+    }
+    ocr: { enabled: boolean; languages: string[]; minConfidence: number }
+    dictionaries: Array<{ id: string; name: string; terms: string[]; minMatches: number }>
+    edmRecords: Array<{ id: string; fields: string[]; minFieldMatches: number }>
+    idmHashes: string[]
+    labels: Array<{ id: string; name: string; level: number; patterns: string[]; minMatches: number }>
+  }
 }
 
 export const useDlpStore = defineStore('dlp', () => {
@@ -42,7 +70,7 @@ export const useDlpStore = defineStore('dlp', () => {
     fileFilterEnabled: true,
     networkFilterEnabled: true,
     auditEnabled: true,
-    fileActions: { create: 'log', write: 'log', read: 'none', delete: 'log', rename: 'log' },
+    fileActions: { create: 'log', write: 'log', read: 'none', delete: 'log', rename: 'log', vmwareInbound: 'log' },
     networkActions: { http: 'log', https: 'log', ftp: 'log' },
     processWhitelist: [],
     processBlacklist: [],
@@ -58,7 +86,39 @@ export const useDlpStore = defineStore('dlp', () => {
     blockedJsonKeys: [],
     blockedJsonPaths: [],
     blockedJsonValues: [],
-    fileExtensions: ['.exe', '.dll', '.docx', '.xlsx', '.pdf', '.zip']
+    fileExtensions: ['.exe', '.dll', '.docx', '.xlsx', '.pdf', '.zip'],
+    fileContentInspection: {
+      enabled: true,
+      maxBytes: 8388608,
+      timeoutMs: 30000,
+      verdictTtlSeconds: 300,
+      failureMode: 'closed',
+      failureModeByChannel: {
+        local: 'log',
+        vmware: 'block',
+        networkShare: 'block',
+        removable: 'block',
+      },
+      brokerTimeoutSeconds: 5,
+      matchAction: 'block',
+      keywords: [],
+      regexPatterns: [],
+      limits: {
+        maxSourceBytes: 33554432,
+        maxExpandedBytes: 67108864,
+        maxExtractedTextChars: 2097152,
+        maxArchiveEntries: 256,
+        maxArchiveDepth: 2,
+        maxCompressionRatio: 100,
+        maxPdfPages: 50,
+        maxImageBytes: 16777216,
+      },
+      ocr: { enabled: true, languages: ['eng', 'chi_sim'], minConfidence: 50 },
+      dictionaries: [],
+      edmRecords: [],
+      idmHashes: [],
+      labels: [],
+    },
   })
   const loading = ref(false)
   const operationPending = ref(false)
@@ -101,6 +161,29 @@ export const useDlpStore = defineStore('dlp', () => {
       ...loaded,
       fileActions: { ...policy.value.fileActions, ...(loaded.fileActions || {}) },
       networkActions: { ...policy.value.networkActions, ...(loaded.networkActions || {}) },
+      fileContentInspection: {
+        ...policy.value.fileContentInspection,
+        ...(loaded.fileContentInspection || {}),
+        keywords: Array.isArray(loaded.fileContentInspection?.keywords) ? loaded.fileContentInspection.keywords : [],
+        regexPatterns: Array.isArray(loaded.fileContentInspection?.regexPatterns) ? loaded.fileContentInspection.regexPatterns : [],
+        limits: {
+          ...policy.value.fileContentInspection.limits,
+          ...(loaded.fileContentInspection?.limits || {}),
+        },
+        ocr: {
+          ...policy.value.fileContentInspection.ocr,
+          ...(loaded.fileContentInspection?.ocr || {}),
+          languages: Array.isArray(loaded.fileContentInspection?.ocr?.languages) ? loaded.fileContentInspection.ocr.languages : ['eng', 'chi_sim'],
+        },
+        dictionaries: Array.isArray(loaded.fileContentInspection?.dictionaries) ? loaded.fileContentInspection.dictionaries : [],
+        edmRecords: Array.isArray(loaded.fileContentInspection?.edmRecords) ? loaded.fileContentInspection.edmRecords : [],
+        idmHashes: Array.isArray(loaded.fileContentInspection?.idmHashes) ? loaded.fileContentInspection.idmHashes : [],
+        labels: Array.isArray(loaded.fileContentInspection?.labels) ? loaded.fileContentInspection.labels : [],
+        failureModeByChannel: {
+          ...policy.value.fileContentInspection.failureModeByChannel,
+          ...(loaded.fileContentInspection?.failureModeByChannel || {}),
+        },
+      },
       processWhitelist: Array.isArray(loaded.processWhitelist) ? loaded.processWhitelist : [],
       processBlacklist: Array.isArray(loaded.processBlacklist) ? loaded.processBlacklist : [],
       blockedPorts: Array.isArray(loaded.blockedPorts) ? loaded.blockedPorts : [],
@@ -178,6 +261,12 @@ export const useDlpStore = defineStore('dlp', () => {
       blockedJsonPaths: [...newPolicy.blockedJsonPaths],
       blockedJsonValues: [...newPolicy.blockedJsonValues],
       fileExtensions: [...newPolicy.fileExtensions],
+      fileContentInspection: {
+        ...newPolicy.fileContentInspection,
+        keywords: [...newPolicy.fileContentInspection.keywords],
+        regexPatterns: [...newPolicy.fileContentInspection.regexPatterns],
+        failureModeByChannel: { ...newPolicy.fileContentInspection.failureModeByChannel },
+      },
     }
     const result = await window.saferAPI.dlp.setPolicy(policyDto)
     if (result?.success) {

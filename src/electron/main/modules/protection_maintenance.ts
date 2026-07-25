@@ -2,6 +2,7 @@ import { app } from 'electron'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { getAddon, isAddonLoaded } from './native_loader'
+import { requestBroker } from './broker_client'
 
 export interface ProtectionMaintenanceArgs {
   enabled: boolean
@@ -46,6 +47,17 @@ export async function runProtectionMaintenance(args: ProtectionMaintenanceArgs):
   }
 
   try {
+    if (app.isPackaged) {
+      const method = args.action === 'status'
+        ? 'protection.status'
+        : args.action === 'unlock'
+          ? 'protection.unlock'
+          : 'protection.relock'
+      summary.state = await requestBroker(method, { ttlSeconds: 120 }, 15_000)
+      summary.success = true
+      writeResult(args.outDir, 'protection-maintenance-summary.json', summary)
+      return 0
+    }
     const addon = getAddon()
     if (!addon || !isAddonLoaded()) throw new Error('native addon not loaded')
     if (!addon.dlp.driver_loader.isLoaded()) {

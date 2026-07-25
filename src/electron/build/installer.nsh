@@ -2,6 +2,7 @@
 !include "x64.nsh"
 
 !define PS_SERVICE_NAME "PersonalSafer"
+!define PS_BROKER_SERVICE_NAME "PersonalSaferBroker"
 !define PS_SERVICE_KEY "SYSTEM\CurrentControlSet\Services\PersonalSafer"
 !define PS_INSTANCE_NAME "PersonalSafer Instance"
 !define PS_ALTITUDE "379950"
@@ -36,6 +37,9 @@ ps_unlock_missing:
   !insertmacro PS_ABORT_DRIVER_STOP "The driver is loaded but the maintenance executable is missing. Restart Windows and retry."
 
 ps_stop_process:
+  ; Stop the SCM wrapper first so its recovery policy cannot restart the broker
+  ; while the driver image and service registration are being replaced.
+  nsExec::ExecToLog /TIMEOUT=15000 '"$SYSDIR\sc.exe" stop ${PS_BROKER_SERVICE_NAME}'
   nsExec::ExecToLog /TIMEOUT=10000 '"$SYSDIR\taskkill.exe" /F /T /IM PersonalSafer.exe'
   nsExec::ExecToStack /TIMEOUT=20000 '"$SYSDIR\fltmc.exe" unload ${PS_SERVICE_NAME}'
   Pop $0
@@ -50,6 +54,7 @@ ps_filter_absent:
   nsExec::ExecToLog /TIMEOUT=10000 '"$SYSDIR\sc.exe" stop ${PS_SERVICE_NAME}'
 
 ps_stop_process_only:
+  nsExec::ExecToLog /TIMEOUT=15000 '"$SYSDIR\sc.exe" stop ${PS_BROKER_SERVICE_NAME}'
   nsExec::ExecToLog /TIMEOUT=10000 '"$SYSDIR\taskkill.exe" /F /T /IM PersonalSafer.exe'
 !macroend
 
@@ -128,6 +133,41 @@ ps_driver_registry_failed:
   Abort
 
 ps_driver_install_complete:
+  IfFileExists "$INSTDIR\resources\broker\PersonalSaferBroker.exe" 0 ps_broker_failed
+  ; The broker loads and unloads the minifilter itself. Do not declare an SCM
+  ; dependency on the driver or SCM can reject a maintenance unload.
+  nsExec::ExecToStack /TIMEOUT=15000 '"$SYSDIR\sc.exe" create ${PS_BROKER_SERVICE_NAME} binPath= "\"$INSTDIR\resources\broker\PersonalSaferBroker.exe\"" start= delayed-auto obj= LocalSystem DisplayName= "PersonalSafer SYSTEM Broker"'
+  Pop $0
+  Pop $1
+  StrCmp $0 "0" ps_broker_created
+  nsExec::ExecToStack /TIMEOUT=15000 '"$SYSDIR\sc.exe" config ${PS_BROKER_SERVICE_NAME} binPath= "\"$INSTDIR\resources\broker\PersonalSaferBroker.exe\"" start= delayed-auto obj= LocalSystem depend= / DisplayName= "PersonalSafer SYSTEM Broker"'
+  Pop $0
+  Pop $1
+  StrCmp $0 "0" ps_broker_created ps_broker_failed
+
+ps_broker_created:
+  nsExec::ExecToLog /TIMEOUT=10000 '"$SYSDIR\sc.exe" description ${PS_BROKER_SERVICE_NAME} "Privileged PersonalSafer driver control and policy broker"'
+  nsExec::ExecToLog /TIMEOUT=10000 '"$SYSDIR\sc.exe" failure ${PS_BROKER_SERVICE_NAME} reset= 86400 actions= restart/5000/restart/15000/restart/60000'
+  nsExec::ExecToStack /TIMEOUT=20000 '"$SYSDIR\sc.exe" start ${PS_BROKER_SERVICE_NAME}'
+  Pop $0
+  Pop $1
+  StrCmp $0 "0" ps_broker_started
+  StrCmp $0 "1056" ps_broker_started ps_broker_failed
+
+ps_broker_failed:
+  !insertmacro PS_RESTORE_SYSTEM_CONTEXT
+  MessageBox MB_ICONSTOP|MB_OK "The PersonalSafer SYSTEM broker service could not be installed or started."
+  Abort
+
+ps_broker_started:
+  ; A successful StartService call only means SCM accepted the request. Require
+  ; the privileged RPC endpoint to be connectable before completing install.
+  nsExec::ExecToStack /TIMEOUT=35000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$$p = [System.IO.Pipes.NamedPipeClientStream]::new('.', 'PersonalSafer\Control', [System.IO.Pipes.PipeDirection]::InOut); try { $$p.Connect(30000); if ($$p.IsConnected) { exit 0 }; exit 1 } catch { exit 1 } finally { $$p.Dispose() }"'
+  Pop $0
+  Pop $1
+  StrCmp $0 "0" ps_broker_ready ps_broker_failed
+
+ps_broker_ready:
   !insertmacro PS_RESTORE_SYSTEM_CONTEXT
 !macroend
 
@@ -137,6 +177,8 @@ ps_driver_install_complete:
 
 !macro customUnInstall
   !insertmacro PS_SET_NATIVE_SYSTEM_CONTEXT
+  nsExec::ExecToLog /TIMEOUT=15000 '"$SYSDIR\sc.exe" stop ${PS_BROKER_SERVICE_NAME}'
+  nsExec::ExecToLog /TIMEOUT=15000 '"$SYSDIR\sc.exe" delete ${PS_BROKER_SERVICE_NAME}'
   DeleteRegKey HKLM "${PS_SERVICE_KEY}"
   Delete /REBOOTOK "$SYSDIR\drivers\PersonalSafer.sys"
   !insertmacro PS_RESTORE_SYSTEM_CONTEXT

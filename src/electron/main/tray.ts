@@ -1,6 +1,5 @@
-import { Tray, Menu, nativeImage, app, BrowserWindow, dialog } from 'electron'
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { Tray, Menu, nativeImage, app, BrowserWindow, dialog, shell } from 'electron'
+import { join } from 'path'
 
 let tray: Tray | null = null
 let mainWindow: BrowserWindow | null = null
@@ -10,12 +9,14 @@ export function setMainWindow(win: BrowserWindow): void {
 }
 
 export function createTray(window: BrowserWindow): void {
-  if (tray && !tray.isDestroyed()) {
-    tray.setImage(loadTrayIcon())
-    return
+  // 安全加载托盘图标：nativeImage.createFromPath 对不存在的路径返回空 image
+  // 而不会抛错；空则退化为占位图标，避免 new Tray(坏路径) 在 Windows 下崩溃。
+  let trayIcon = nativeImage.createFromPath(join(__dirname, '..', 'public', 'icon.png'))
+  if (trayIcon.isEmpty()) {
+    trayIcon = nativeImage.createEmpty()
   }
 
-  const trayIcon = loadTrayIcon()
+  // 创建托盘图标
   tray = new Tray(trayIcon)
   tray.setToolTip('PersonalSafer - 个人PC安全管理')
 
@@ -67,7 +68,7 @@ export function createTray(window: BrowserWindow): void {
           type: 'info',
           title: '关于',
           message: 'PersonalSafer',
-          detail: '个人PC安全管理客户端 v1.0.0\n\n© 2026 PersonalSafer Team'
+          detail: '个人PC安全管理客户端 v1.0.0.1\n\n© 2026 PersonalSafer Team'
         })
       }
     },
@@ -106,22 +107,6 @@ export function createTray(window: BrowserWindow): void {
       window.hide()
     }
   })
-}
-
-function loadTrayIcon(): Electron.NativeImage {
-  const candidates = app.isPackaged
-    ? [join(process.resourcesPath, 'assets', 'tray-icon.png')]
-    : [
-        join(app.getAppPath(), 'public', 'tray-icon.png'),
-        join(__dirname, '..', '..', 'public', 'tray-icon.png'),
-      ]
-
-  for (const iconPath of candidates) {
-    if (!existsSync(iconPath)) continue
-    const image = nativeImage.createFromPath(iconPath)
-    if (!image.isEmpty()) return image
-  }
-  throw new Error(`Tray icon is unavailable: ${candidates.join(', ')}`)
 }
 
 // 标记窗口即将退出（通过托盘菜单的"退出"选项）

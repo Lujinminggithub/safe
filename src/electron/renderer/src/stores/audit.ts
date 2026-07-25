@@ -29,18 +29,26 @@ export const useAuditStore = defineStore('audit', () => {
     blockedEvents: 0,
   })
   const loading = ref(false)
+  const available = ref(true)
+  const sourceError = ref<string | null>(null)
 
   async function loadLogs(filters?: { limit?: number; type?: string }, silent = false) {
     if (!silent) loading.value = true
     try {
-      logs.value = await window.saferAPI.audit.getLogs(filters)
+      const result = await window.saferAPI.audit.getLogs(filters)
+      available.value = result.available
+      sourceError.value = result.error
+      logs.value = result.logs
     } finally {
       if (!silent) loading.value = false
     }
   }
 
   async function loadStats() {
-    stats.value = await window.saferAPI.audit.getStats()
+    const result = await window.saferAPI.audit.getStats()
+    available.value = result.available
+    sourceError.value = result.error
+    if (result.stats) stats.value = result.stats
   }
 
   async function clearLogs() {
@@ -79,6 +87,8 @@ export const useAuditStore = defineStore('audit', () => {
     logs,
     stats,
     loading,
+    available,
+    sourceError,
     loadLogs,
     loadStats,
     clearLogs,

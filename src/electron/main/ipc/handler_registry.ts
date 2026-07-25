@@ -57,17 +57,17 @@ import {
   getPersistedPolicy,
   getPolicyStoreInfo,
   persistPolicy,
+  preparePolicyUpdate,
   transformNativePolicy,
 } from '../modules/policy_store'
 import {
-  getAuditLogsMock,
-  getAuditStatsMock,
   getCpuMockData,
   getDefaultPolicy,
   getDiskMockData,
   getMemoryMockData,
   getNetworkMockData,
 } from '../modules/mock_data'
+import { requestBroker } from '../modules/broker_client'
 
 declare global {
   interface BrowserWindow {
@@ -138,7 +138,13 @@ export function registerHandlers(): void {
     console.log(`[Monitor] stop: ${moduleName}`)
   })
 
-  ipcMain.handle('dlp:get-status', () => {
+  ipcMain.handle('dlp:get-status', async () => {
+    let brokerError: string | null = null
+    let brokerHealth: any = null
+    if (app.isPackaged) {
+      try { brokerHealth = await requestBroker('health', undefined, 800) }
+      catch (error: any) { brokerError = error?.message || 'SYSTEM_BROKER_UNAVAILABLE' }
+    }
     try {
       const addon = getAddon()
       if (addon && isAddonLoaded()) {
@@ -195,9 +201,11 @@ export function registerHandlers(): void {
             ? `0x${Number(status.lastErrorCode).toString(16).padStart(8, '0')}`
             : driverLoaded && !connected
               ? connectionError || 'DEVICE_CONNECTION_UNAVAILABLE'
-              : null,
+              : brokerError,
           deviceConnected: connected,
           deviceControlAvailable: connectionState?.canControl === true,
+          brokerAvailable: app.isPackaged ? !!brokerHealth : null,
+          brokerHealth,
           localProxyRunning: !!getLocalProxyStatus().running,
         }
       }
@@ -209,13 +217,22 @@ export function registerHandlers(): void {
       driverLoaded: false,
       fileFilterActive: false,
       networkFilterActive: false,
-      lastError: null,
+      lastError: brokerError,
+      brokerAvailable: app.isPackaged ? false : null,
       localProxyRunning: !!getLocalProxyStatus().running,
     }
   })
 
   ipcMain.handle('dlp:load-driver', async () => {
     try {
+      if (app.isPackaged) {
+        const result = await requestBroker('driver.load')
+        const addon = getAddon()
+        const connected = !!addon?.dlp?.kernel_comm?.connect?.()
+        if (connected && !isPolling()) startEventPolling()
+        if (result?.policy) updateLocalProxyPolicy(result.policy)
+        return { success: true, alreadyRunning: !!result?.alreadyRunning }
+      }
       const addon = getAddon()
       if (addon && isAddonLoaded()) {
         const result = addon.dlp.driver_loader.load(getDriverSysPath())
@@ -242,9 +259,14 @@ export function registerHandlers(): void {
             return { success: false, error: `driver loaded but policy restore failed: ${policyResult.error}` }
           }
           updateLocalProxyPolicy(policyResult.policy)
-          await stopLocalProxy()
           startEventPolling()
-          return { success: true, alreadyRunning: !!result.alreadyRunning, warning: null }
+          let proxyWarning: string | null = null
+          try {
+            await startLocalProxy({ enabled: true, installSystemProxy: false, mitmEnabled: true })
+          } catch (error: any) {
+            proxyWarning = error?.message || 'local proxy start failed'
+          }
+          return { success: true, alreadyRunning: !!result.alreadyRunning, warning: proxyWarning }
         }
         return { success: false, error: result?.error || 'driver load failed' }
       }
@@ -260,6 +282,12 @@ export function registerHandlers(): void {
     try {
       const addon = getAddon()
       await stopLocalProxy()
+      if (app.isPackaged) {
+        await stopEventPolling()
+        addon?.dlp?.kernel_comm?.disconnect?.()
+        const result = await requestBroker('driver.unload', { ttlSeconds: 120 }, 20_000)
+        return { success: result?.success !== false }
+      }
       if (addon && isAddonLoaded()) {
         await stopEventPolling()
         addon.dlp.kernel_comm?.disconnect?.()
@@ -270,7 +298,6 @@ export function registerHandlers(): void {
       }
     } catch (error: any) {
       console.warn('[DLP] unload driver failed:', error?.message || error)
-      return { success: false, error: error?.message || 'driver unload failed' }
     }
 
     return { success: false, error: 'native addon not loaded' }
@@ -289,6 +316,7 @@ export function registerHandlers(): void {
             fileActions: persisted.fileActions,
             networkActions: persisted.networkActions,
             processWhitelist: persisted.processWhitelist,
+            fileContentInspection: persisted.fileContentInspection,
           }
           updateLocalProxyPolicy(transformed)
           return transformed
@@ -301,8 +329,28 @@ export function registerHandlers(): void {
     return getPersistedPolicy()
   })
 
-  ipcMain.handle('dlp:set-policy', (_event, policy: any) => {
+  ipcMain.handle('dlp:set-policy', async (_event, policy: any) => {
     try {
+      const candidatePolicy = preparePolicyUpdate(policy)
+      if (app.isPackaged) {
+        const policyResult = await requestBroker('policy.set', { policy: candidatePolicy })
+        const appliedPolicy = persistPolicy({
+          ...candidatePolicy,
+          ...(policyResult?.policy || {}),
+          fileActions: candidatePolicy.fileActions,
+          networkActions: candidatePolicy.networkActions,
+          processWhitelist: candidatePolicy.processWhitelist,
+          fileContentInspection: candidatePolicy.fileContentInspection,
+        })
+        updateLocalProxyPolicy(appliedPolicy)
+        return {
+          success: true,
+          policy: appliedPolicy,
+          warning: (policyResult?.differences || []).length > 0
+            ? `Kernel normalized: ${policyResult.differences.join(', ')}`
+            : null,
+        }
+      }
       const addon = getAddon()
       if (addon && isAddonLoaded() && addon.dlp.policy_manager) {
         let driverLoaded = false
@@ -314,7 +362,7 @@ export function registerHandlers(): void {
         }
 
         if (!driverLoaded) {
-          const pendingPolicy = persistPolicy(policy)
+          const pendingPolicy = persistPolicy(candidatePolicy)
           updateLocalProxyPolicy(pendingPolicy)
           return {
             success: true,
@@ -324,14 +372,15 @@ export function registerHandlers(): void {
           }
         }
 
-        const policyResult = applyPolicyToKernel(addon, policy)
+        const policyResult = applyPolicyToKernel(addon, candidatePolicy)
         if (!policyResult.success) return policyResult
         const appliedPolicy = persistPolicy({
-          ...policy,
+          ...candidatePolicy,
           ...policyResult.policy,
-          fileActions: policy?.fileActions,
-          networkActions: policy?.networkActions,
-          processWhitelist: policy?.processWhitelist,
+          fileActions: candidatePolicy.fileActions,
+          networkActions: candidatePolicy.networkActions,
+          processWhitelist: candidatePolicy.processWhitelist,
+          fileContentInspection: candidatePolicy.fileContentInspection,
         })
         updateLocalProxyPolicy(appliedPolicy)
         return {
@@ -342,7 +391,7 @@ export function registerHandlers(): void {
             : null,
         }
       }
-      const pendingPolicy = persistPolicy(policy)
+      const pendingPolicy = persistPolicy(candidatePolicy)
       updateLocalProxyPolicy(pendingPolicy)
       return {
         success: true,
@@ -358,6 +407,7 @@ export function registerHandlers(): void {
 
   ipcMain.handle('dlp:get-quarantine-config', () => {
     try {
+      if (app.isPackaged) return requestBroker('quarantine.get')
       const addon = getAddon()
       if (addon && isAddonLoaded()) {
         return addon.dlp.kernel_comm?.getQuarantineConfig?.() || null
@@ -368,8 +418,18 @@ export function registerHandlers(): void {
     return null
   })
 
-  ipcMain.handle('dlp:set-quarantine-config', (_event, config: any) => {
+  ipcMain.handle('dlp:set-quarantine-config', async (_event, config: any) => {
     try {
+      if (app.isPackaged) {
+        const rootDirectory = String(config?.rootDirectory || getDefaultQuarantineDirectory())
+        mkdirSync(rootDirectory, { recursive: true })
+        return await requestBroker('quarantine.set', {
+          config: {
+            enabled: config?.enabled !== false,
+            rootDirectory: toKernelNtPath(rootDirectory),
+          },
+        })
+      }
       const addon = getAddon()
       if (addon && isAddonLoaded()) {
         const rootDirectory = String(config?.rootDirectory || getDefaultQuarantineDirectory())
@@ -395,12 +455,12 @@ export function registerHandlers(): void {
   })
 
   ipcMain.handle('dlp:get-quarantine-catalog-info', () => getQuarantineCatalogInfo())
-  ipcMain.handle('dlp:restore-quarantine-entry', (_event, id: number) => {
-    try { return { success: true, entry: restoreQuarantineEntry(Number(id)) } }
+  ipcMain.handle('dlp:restore-quarantine-entry', async (_event, id: number) => {
+    try { return { success: true, entry: await restoreQuarantineEntry(Number(id)) } }
     catch (error: any) { return { success: false, error: error?.message || 'restore failed' } }
   })
-  ipcMain.handle('dlp:purge-quarantine-entry', (_event, id: number) => {
-    try { return { success: true, entry: purgeQuarantineEntry(Number(id)) } }
+  ipcMain.handle('dlp:purge-quarantine-entry', async (_event, id: number) => {
+    try { return { success: true, entry: await purgeQuarantineEntry(Number(id)) } }
     catch (error: any) { return { success: false, error: error?.message || 'purge failed' } }
   })
 
@@ -410,7 +470,7 @@ export function registerHandlers(): void {
 
   ipcMain.handle('audit:get-logs', (_event, filters?: any) => {
     if (isPolling() || getEvents(1).length > 0) {
-      return getEvents(filters?.limit || 200)
+      return { available: true, error: null, logs: getEvents(filters?.limit || 200) }
     }
 
     try {
@@ -418,7 +478,12 @@ export function registerHandlers(): void {
       if (addon && isAddonLoaded()) {
         const limit = filters?.limit || 50
         const result: any[] = []
-        if (addon.audit.file_audit) {
+        const hasFileSource = typeof addon.audit?.file_audit?.queryLogs === 'function'
+        const hasNetSource = typeof addon.audit?.net_audit?.queryLogs === 'function'
+        if (!hasFileSource && !hasNetSource) {
+          return { available: false, error: 'AUDIT_DATA_SOURCE_UNAVAILABLE', logs: [] }
+        }
+        if (hasFileSource) {
           const fileLogs = addon.audit.file_audit.queryLogs({ limit })
           if (fileLogs) {
             for (const log of fileLogs) {
@@ -426,7 +491,7 @@ export function registerHandlers(): void {
             }
           }
         }
-        if (addon.audit.net_audit) {
+        if (hasNetSource) {
           const netLogs = addon.audit.net_audit.queryLogs({ limit })
           if (netLogs) {
             for (const log of netLogs) {
@@ -434,44 +499,53 @@ export function registerHandlers(): void {
             }
           }
         }
-        if (result.length > 0) {
-          return result.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
+        return {
+          available: true,
+          error: null,
+          logs: result.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()),
         }
       }
     } catch (error: any) {
       console.warn('[Audit] get logs failed:', error?.message || error)
+      return { available: false, error: error?.message || 'AUDIT_DATA_SOURCE_UNAVAILABLE', logs: [] }
     }
 
-    return getAuditLogsMock(filters)
+    return { available: false, error: 'AUDIT_DATA_SOURCE_UNAVAILABLE', logs: [] }
   })
 
   ipcMain.handle('audit:get-stats', () => {
     if (isPolling() || getEvents(1).length > 0) {
-      return getStats()
+      return { available: true, error: null, stats: getStats() }
     }
 
     try {
       const addon = getAddon()
       if (addon && isAddonLoaded()) {
+        const hasFileSource = typeof addon.audit?.file_audit?.queryLogs === 'function'
+        const hasNetSource = typeof addon.audit?.net_audit?.queryLogs === 'function'
+        if (!hasFileSource && !hasNetSource) {
+          return { available: false, error: 'AUDIT_DATA_SOURCE_UNAVAILABLE', stats: null }
+        }
         let fileCount = 0
         let netCount = 0
         const fileLogs = addon.audit.file_audit?.queryLogs?.({ limit: 10000 })
         const netLogs = addon.audit.net_audit?.queryLogs?.({ limit: 10000 })
         if (fileLogs) fileCount = fileLogs.length
         if (netLogs) netCount = netLogs.length
-        return {
+        return { available: true, error: null, stats: {
           totalEvents: fileCount + netCount,
           fileEvents: fileCount,
           networkEvents: netCount,
           registryEvents: 0,
           blockedEvents: 0,
-        }
+        } }
       }
     } catch (error: any) {
       console.warn('[Audit] get stats failed:', error?.message || error)
+      return { available: false, error: error?.message || 'AUDIT_DATA_SOURCE_UNAVAILABLE', stats: null }
     }
 
-    return getAuditStatsMock()
+    return { available: false, error: 'AUDIT_DATA_SOURCE_UNAVAILABLE', stats: null }
   })
 
   ipcMain.handle('audit:clear-logs', () => {
@@ -599,7 +673,7 @@ export function registerHandlers(): void {
   })
 
   ipcMain.handle('app:get-info', () => ({
-    version: app.getVersion(),
+    version: '1.0.0.1',
     platform: process.platform,
     arch: process.arch,
     isPackaged: app.isPackaged,

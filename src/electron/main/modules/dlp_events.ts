@@ -2,6 +2,8 @@
  * dlp_events.ts - polling and in-memory buffering of DLP events
  */
 import { getAddon, isAddonLoaded } from './native_loader'
+import { app } from 'electron'
+import { requestBroker } from './broker_client'
 import { gunzipSync, inflateSync } from 'node:zlib'
 import { dirname, join } from 'node:path'
 import { recordQuarantineCatalogEntry } from './quarantine_catalog'
@@ -160,9 +162,13 @@ function recordFileEvent(addon: any, ev: any): void {
   const processName = normalizeProcessName(ev)
   const originalPath = normalizeFilePath(addon, ev.originalFileName || ev.fileName || '')
   const quarantinePath = normalizeFilePath(addon, ev.quarantineFileName || '')
-  const details = quarantinePath
+  const pathDetails = quarantinePath
     ? `${originalPath} | QUARANTINE ${quarantinePath}`
     : originalPath
+  const contextDetails = ev.channel && ev.channel !== 'local'
+    ? ` | CHANNEL ${ev.channel} | DIRECTION ${ev.direction || 'unknown'}`
+    : ''
+  const details = `${pathDetails}${contextDetails}`
   if (isInternalFileDetails(details)) return
 
   mirrorFileAudit(addon, ev, processName, originalPath)
@@ -274,6 +280,16 @@ function drainOnce(): boolean {
   return drained
 }
 
+async function drainBrokerOnce(): Promise<boolean> {
+  const addon = getAddon()
+  const batch = await requestBroker('events.read', undefined, 3_000)
+  const fileEvents = Array.isArray(batch?.fileEvents) ? batch.fileEvents : []
+  const netEvents = Array.isArray(batch?.netEvents) ? batch.netEvents : []
+  for (const event of fileEvents) recordFileEvent(addon, event)
+  for (const event of netEvents) recordNetEvent(addon, event)
+  return fileEvents.length > 0 || netEvents.length > 0
+}
+
 export function recordExternalNetEvent(ev: any): void {
   const addon = getAddon()
   const processName = ev?.processName || 'local_proxy'
@@ -327,21 +343,26 @@ export function startEventPolling(intervalMs: number = 1000): void {
   pollingActive = true
   pollLoopPromise = (async () => {
     while (pollingActive) {
+      let drained = false
       try {
-        const addon = getAddon()
-        const kc = addon?.dlp?.kernel_comm
-        if (addon && isAddonLoaded() && kc && typeof kc.waitForEvents === 'function') {
-          await kc.waitForEvents(intervalMs)
+        if (app.isPackaged) {
+          await new Promise((resolve) => setTimeout(resolve, Math.min(intervalMs, 500)))
+          drained = await drainBrokerOnce()
         } else {
-          await new Promise((resolve) => setTimeout(resolve, intervalMs))
+          const addon = getAddon()
+          const kc = addon?.dlp?.kernel_comm
+          if (addon && isAddonLoaded() && kc && typeof kc.waitForEvents === 'function') {
+            await kc.waitForEvents(intervalMs)
+          } else {
+            await new Promise((resolve) => setTimeout(resolve, intervalMs))
+          }
+          if (pollingActive) drained = drainOnce()
         }
       } catch {
         await new Promise((resolve) => setTimeout(resolve, intervalMs))
       }
 
       if (!pollingActive) break
-      let drained = false
-      try { drained = drainOnce() } catch {}
       if (drained) {
         await new Promise((resolve) => setTimeout(resolve, 10))
       }

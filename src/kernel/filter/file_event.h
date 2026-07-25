@@ -24,7 +24,7 @@ typedef struct _FILE_EVENT_BUFFER {
     volatile ULONG ReadOffset;
     volatile ULONG DroppedEvents;
     ULONG BufferSize;
-    UCHAR Buffer[65536];
+    UCHAR Buffer[1048576];
     KSPIN_LOCK BufferLock;
     KEVENT NotEmptyEvent;
 } FILE_EVENT_BUFFER, *PFILE_EVENT_BUFFER;

@@ -2,7 +2,7 @@
  * native_loader.ts - 原生 N-API 插件加载器
  *
  * 负责动态加载 personal_safer.node 插件，
- * 当插件不可用时回退到 mock 数据。
+ * 插件不可用时返回明确错误，由调用方显示“数据源不可用”。
  */
 
 import { app } from 'electron'
@@ -27,8 +27,6 @@ export interface NativeAddon {
       getConnectionState: () => {
         connected: boolean
         canControl: boolean
-        protectionBootstrapSucceeded: boolean
-        protectionBootstrapErrorCode: number
         lastErrorCode: number
         lastErrorStage: string
         lastError: string
@@ -41,6 +39,14 @@ export interface NativeAddon {
       getProtectionState: () => any
       setProtectionList: (config: { enabled?: boolean; paths?: string[]; processIds?: number[]; processImages?: string[] }) => boolean
       setProtectionMaintenanceMode: (enabled: boolean) => boolean
+      initializeProtection: () => boolean
+      submitFileVerdict: (verdict: {
+        fileName: string
+        policyGeneration: number
+        action: 'allow' | 'log' | 'block' | 'quarantine'
+        ttlSeconds?: number
+      }) => boolean
+      sendContentHeartbeat: (policyGeneration: number) => boolean
       waitForEvents: (timeoutMs?: number) => Promise<any>
       setQuarantineConfig: (config: any) => any
       getQuarantineConfig: () => any
@@ -165,7 +171,7 @@ function loadAddon(): AddonLoadResult {
     return { success: true }
   } catch (err: any) {
     const errorMessage = err?.message || String(err)
-    console.warn('[NativeLoader] 插件加载失败，将使用模拟数据:', errorMessage)
+    console.warn('[NativeLoader] 原生插件加载失败，数据源不可用:', errorMessage)
 
     return {
       success: false,

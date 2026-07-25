@@ -64,6 +64,10 @@ onMounted(() => {
     </div>
 
     <!-- 统计卡片 -->
+    <div v-if="!store.available" class="source-unavailable">
+      Audit data source unavailable: {{ store.sourceError || 'AUDIT_DATA_SOURCE_UNAVAILABLE' }}
+    </div>
+
     <div class="audit-stats">
       <div class="audit-stat-card">
         <div class="stat-num">{{ store.stats.totalEvents }}</div>
@@ -183,6 +187,15 @@ onMounted(() => {
 .clear-btn:hover {
   background: #dc2626;
   color: #fff;
+}
+
+.source-unavailable {
+  padding: 10px 12px;
+  border: 1px solid #b45309;
+  border-radius: 6px;
+  color: #fbbf24;
+  background: #2b2112;
+  font-size: 13px;
 }
 
 .audit-stats {

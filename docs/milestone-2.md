@@ -1,0 +1,59 @@
+# 里程碑 2：内容识别引擎
+
+状态：实现完成，测试虚拟机语料验收待执行
+目标版本：`1.0.0.1`
+
+## 已实现
+
+- 统一异步内容扫描 API，解析工作在独立 Worker 中执行；超时会终止 Worker，不阻塞 Electron 主线程或内核回调。
+- 按 magic number 和容器结构识别真实文件类型，不信任扩展名。
+- ZIP 和 7z 逐项解析，限制源文件大小、条目数、递归深度、总展开量和单项压缩比；拒绝加密包和路径穿越条目。
+- DOCX、XLSX、PPTX 使用 ZIP + XML DOM 提取文本；扩展名伪装不影响识别。
+- PDF.js 提取文本型 PDF，限制最大页数；PDF Worker 随应用一起打包。
+- Tesseract.js OCR 支持英文和简体中文，WASM、Worker 和语言模型离线随包部署，不在运行时下载模型。
+- 检测规则支持关键字、Unicode 正则、字典阈值、EDM 多字段精确数据、IDM 全文件 SHA-256 和分级标签。
+- 扫描结果只记录 SHA-256、真实类型、规则 ID、分类、告警和资源指标，不保存完整提取正文。
+- verdict 缓存键包含策略 generation、规范路径、文件大小和修改时间，文件变化后不会复用旧裁决。
+- broker 审计事件包含内容扫描证据摘要，内核仍只接收动作、generation 和 TTL。
+- 内容检测只参与 `outbound` 裁决。本地写入和入站复制不会因敏感词命中而阻断，也不会进入内容扫描队列。
+- 外发文件通道包括网络共享写入、可移动卷写入和 VMware 工具进程读取本地文件；VMware 入站复制继续默认允许或仅审计。
+
+## 安全边界
+
+- 默认最大源文件 32 MiB、最大展开 64 MiB、最多 256 个归档条目、递归深度 2、压缩比 100、PDF 50 页。
+- OCR 默认关闭；启用后默认使用 `eng+chi_sim`，图片默认限制为 16 MiB。
+- 正则和所有复杂解析均在可终止 Worker 内执行，避免 ReDoS 或畸形文件拖死 broker。
+- 旧版 OLE Office 文件当前只完成真实类型识别并明确返回 `LEGACY_OFFICE_TEXT_EXTRACTION_UNAVAILABLE`，不会伪报已扫描。
+- 图片型 PDF 当前不会自动逐页渲染后 OCR；文本 PDF 与独立图片 OCR 已完成。
+
+## 自动化验证
+
+运行：
+
+```powershell
+node scripts/test-content-scanner.js
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/validate-m2-content-engine.ps1
+```
+
+真实 OCR 可附加图片：
+
+```powershell
+$env:PS_OCR_TEST_IMAGE = 'E:\samples\ocr.png'
+node scripts/test-content-scanner.js
+```
+
+2026-07-24 验证记录：
+
+- Vue TypeScript 与 Electron/Vite production build 通过，独立生成内容 Worker、PDF 主模块和 PDF Worker。
+- TXT 伪装、DOCX、XLSX、PPTX、PDF、ZIP、7z、规则匹配和高压缩比拒绝语料通过。
+- 使用真实中英文截图执行 `eng+chi_sim` OCR 通过。
+- 从发布 `app.asar` 提取原样 Worker，并配合 `win-unpacked/resources` 离线运行时执行全部语料和 OCR 通过。
+- 生产依赖审计中新增扫描依赖无已知漏洞；工程原有 ECharts 5/Vue-ECharts 6 仍有两项 moderate 公告，需单独进行主版本升级回归。
+
+## 待验收
+
+- [ ] 在隔离虚拟机使用恶意/损坏 ZIP、7z、Office、PDF 与超大图片语料跑稳定性测试。
+- [ ] 使用中英文打印体图片统计 OCR 误报、漏报和耗时分位数。
+- [ ] 验证安装版 LocalSystem broker 能从 `resources/scan-runtime` 离线启动 OCR Worker。
+- [ ] 建立包含敏感/非敏感样本的黄金语料库并固化 precision/recall 基线。
+- [ ] 若产品要求旧 `.doc/.xls/.ppt` 和扫描型 PDF，需选择沙箱化转换器并完成许可证与供应链评审。

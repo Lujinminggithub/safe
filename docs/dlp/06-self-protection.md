@@ -139,3 +139,11 @@ Uninstaller.exe:
 - 文件：`src/kernel/filter/fltmgr.c`（前置保护判断）
 - 驱动：`src/kernel/driver.c`（FilterUnload、ObRegisterCallbacks）
 - 用户态：`src/native/src/dlp/`（解锁客户端）、卸载器
+
+## 1.0.0.1 实现更新
+
+- `PersonalSaferBroker` 已作为 LocalSystem SCM 服务落地，桌面客户端通过受限命名管道请求驱动控制、策略、隔离、自保护和事件操作。
+- 设备 ACL 已调整为 SYSTEM 可读写，Administrators 和 Authenticated Users 只读；控制 IOCTL 使用 `FILE_WRITE_ACCESS`，查询/事件 IOCTL 使用 `FILE_READ_ACCESS`。
+- RSA challenge 签名是已配置维护私钥时的首选可信解锁路径；未配置私钥的离线部署仅允许受保护的 SYSTEM broker 使用启动期维护通道。
+- broker 服务不声明对驱动服务的 SCM 依赖，以保证受控卸载可执行；安装升级会先停止 broker，再解锁并卸载过滤器。
+- 仍需按 `docs/m1-vm-validation.md` 在快照虚拟机完成解锁、TTL 回锁、卸载、篡改拒绝和掉电恢复验收。

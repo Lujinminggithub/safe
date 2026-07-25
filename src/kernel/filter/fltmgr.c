@@ -19,6 +19,13 @@ typedef struct _PS_QUARANTINE_MAP_ENTRY {
     WCHAR OriginalPath[512];
     USHORT QuarantinePathLength;
     WCHAR QuarantinePath[512];
+    BOOLEAN OutboundStaging;
+    ULONG ProcessId;
+    USHORT ProcessNameLength;
+    WCHAR ProcessName[260];
+    FILE_OPERATION_DIRECTION Direction;
+    FILE_OPERATION_CHANNEL Channel;
+    LARGE_INTEGER Timestamp;
 } PS_QUARANTINE_MAP_ENTRY, *PPS_QUARANTINE_MAP_ENTRY;
 
 typedef struct _PS_SYNTHETIC_CONTEXT_SCRATCH {
@@ -37,6 +44,11 @@ typedef struct _PS_DIRECTORY_POST_SCRATCH {
     WCHAR QuarantinePath[640];
     FILE_NETWORK_OPEN_INFORMATION NetworkInfo;
 } PS_DIRECTORY_POST_SCRATCH, *PPS_DIRECTORY_POST_SCRATCH;
+
+typedef struct _PS_OUTBOUND_METADATA_SCRATCH {
+    WCHAR StreamPath[640];
+    PS_OUTBOUND_STAGING_METADATA Metadata;
+} PS_OUTBOUND_METADATA_SCRATCH, *PPS_OUTBOUND_METADATA_SCRATCH;
 
 static FAST_MUTEX gQuarantineMapLock;
 static LIST_ENTRY gQuarantineMapList;
@@ -131,6 +143,32 @@ FindQuarantineMapEntryLocked(
 }
 
 static
+PPS_QUARANTINE_MAP_ENTRY
+FindQuarantineMapByTargetLocked(
+    _In_ PCWSTR QuarantinePath
+    )
+{
+    PLIST_ENTRY entry;
+
+    if (QuarantinePath == NULL) return NULL;
+    entry = gQuarantineMapList.Flink;
+    while (entry != &gQuarantineMapList) {
+        PPS_QUARANTINE_MAP_ENTRY mapEntry =
+            CONTAINING_RECORD(entry, PS_QUARANTINE_MAP_ENTRY, ListEntry);
+        PCWSTR mappedName;
+        PCWSTR candidateName;
+        if (_wcsicmp(mapEntry->QuarantinePath, QuarantinePath) == 0) return mapEntry;
+        mappedName = wcsrchr(mapEntry->QuarantinePath, L'\\');
+        candidateName = wcsrchr(QuarantinePath, L'\\');
+        mappedName = mappedName == NULL ? mapEntry->QuarantinePath : mappedName + 1;
+        candidateName = candidateName == NULL ? QuarantinePath : candidateName + 1;
+        if (_wcsicmp(mappedName, candidateName) == 0) return mapEntry;
+        entry = entry->Flink;
+    }
+    return NULL;
+}
+
+static
 VOID
 RegisterQuarantineMapping(
     _In_ PCWSTR OriginalPath,
@@ -166,6 +204,109 @@ RegisterQuarantineMapping(
         entry->UpdateTime = now;
     }
     ExReleaseFastMutex(&gQuarantineMapLock);
+}
+
+static
+VOID
+RegisterOutboundStagingMapping(
+    _In_ const DLP_FILE_EVENT* Event,
+    _In_ PCWSTR StagingPath
+    )
+{
+    PPS_QUARANTINE_MAP_ENTRY entry;
+    LARGE_INTEGER now;
+
+    if (Event == NULL || Event->FileName[0] == L'\0' ||
+        StagingPath == NULL || StagingPath[0] == L'\0') return;
+
+    EnsureQuarantineMapInitialized();
+    ExAcquireFastMutex(&gQuarantineMapLock);
+    entry = (PPS_QUARANTINE_MAP_ENTRY)ExAllocatePool2(
+        POOL_FLAG_NON_PAGED, sizeof(*entry), 'smSP');
+    if (entry != NULL) {
+        RtlZeroMemory(entry, sizeof(*entry));
+        InsertTailList(&gQuarantineMapList, &entry->ListEntry);
+    }
+    if (entry != NULL) {
+        entry->OriginalPathLength = (USHORT)min(
+            wcslen(Event->FileName), ARRAYSIZE(entry->OriginalPath) - 1);
+        entry->QuarantinePathLength = (USHORT)min(
+            wcslen(StagingPath), ARRAYSIZE(entry->QuarantinePath) - 1);
+        entry->ProcessNameLength = min(
+            Event->ProcessNameLength, (USHORT)(ARRAYSIZE(entry->ProcessName) - 1));
+        RtlCopyMemory(entry->OriginalPath, Event->FileName,
+            entry->OriginalPathLength * sizeof(WCHAR));
+        RtlCopyMemory(entry->QuarantinePath, StagingPath,
+            entry->QuarantinePathLength * sizeof(WCHAR));
+        RtlCopyMemory(entry->ProcessName, Event->ProcessName,
+            entry->ProcessNameLength * sizeof(WCHAR));
+        entry->OriginalPath[entry->OriginalPathLength] = L'\0';
+        entry->QuarantinePath[entry->QuarantinePathLength] = L'\0';
+        entry->ProcessName[entry->ProcessNameLength] = L'\0';
+        entry->OutboundStaging = TRUE;
+        entry->ProcessId = Event->ProcessId;
+        entry->Direction = Event->Direction;
+        entry->Channel = Event->Channel;
+        entry->Timestamp = Event->Timestamp;
+        KeQuerySystemTime(&now);
+        entry->UpdateTime = now;
+    }
+    ExReleaseFastMutex(&gQuarantineMapLock);
+}
+
+static
+VOID
+UnregisterOutboundStagingMapping(
+    _In_ PCWSTR StagingPath
+    )
+{
+    PPS_QUARANTINE_MAP_ENTRY entry;
+
+    if (!gQuarantineMapInitialized || StagingPath == NULL) return;
+    ExAcquireFastMutex(&gQuarantineMapLock);
+    entry = FindQuarantineMapByTargetLocked(StagingPath);
+    if (entry != NULL && entry->OutboundStaging) {
+        RemoveEntryList(&entry->ListEntry);
+        ExFreePool(entry);
+    }
+    ExReleaseFastMutex(&gQuarantineMapLock);
+}
+
+static
+BOOLEAN
+BuildOutboundRedirectCompletion(
+    _In_ PCWSTR StagingPath,
+    _Out_ PPS_CREATE_REDIRECT_COMPLETION Completion
+    )
+{
+    PPS_QUARANTINE_MAP_ENTRY entry;
+    BOOLEAN found = FALSE;
+
+    if (!gQuarantineMapInitialized || StagingPath == NULL || Completion == NULL) return FALSE;
+    ExAcquireFastMutex(&gQuarantineMapLock);
+    entry = FindQuarantineMapByTargetLocked(StagingPath);
+    if (entry != NULL && entry->OutboundStaging) {
+        Completion->OutboundStaging = TRUE;
+        Completion->ProcessId = entry->ProcessId;
+        Completion->ProcessNameLength = entry->ProcessNameLength;
+        Completion->Direction = entry->Direction;
+        Completion->Channel = entry->Channel;
+        Completion->Timestamp = entry->Timestamp;
+        Completion->OriginalPathLength = entry->OriginalPathLength;
+        Completion->QuarantinePathLength = entry->QuarantinePathLength;
+        RtlCopyMemory(Completion->ProcessName, entry->ProcessName,
+            entry->ProcessNameLength * sizeof(WCHAR));
+        RtlCopyMemory(Completion->OriginalPath, entry->OriginalPath,
+            entry->OriginalPathLength * sizeof(WCHAR));
+        RtlCopyMemory(Completion->QuarantinePath, entry->QuarantinePath,
+            entry->QuarantinePathLength * sizeof(WCHAR));
+        Completion->ProcessName[Completion->ProcessNameLength] = L'\0';
+        Completion->OriginalPath[Completion->OriginalPathLength] = L'\0';
+        Completion->QuarantinePath[Completion->QuarantinePathLength] = L'\0';
+        found = TRUE;
+    }
+    ExReleaseFastMutex(&gQuarantineMapLock);
+    return found;
 }
 
 static
@@ -211,9 +352,150 @@ FltMgrCleanup(VOID)
 }
 
 static
+PCWSTR
+FileProcessBaseName(
+    _In_ PCWSTR ProcessName
+    )
+{
+    PCWSTR cursor;
+    PCWSTR base = ProcessName;
+
+    if (ProcessName == NULL) return NULL;
+    for (cursor = ProcessName; *cursor != L'\0'; cursor++) {
+        if (*cursor == L'\\' || *cursor == L'/') base = cursor + 1;
+    }
+    return base;
+}
+
+static
+BOOLEAN
+IsVmwareInboundProcess(
+    _In_ PCWSTR ProcessName
+    )
+{
+    PCWSTR base = FileProcessBaseName(ProcessName);
+
+    if (base == NULL) return FALSE;
+    return _wcsicmp(base, L"vmtoolsd.exe") == 0 ||
+        _wcsicmp(base, L"vmwarednd.exe") == 0 ||
+        _wcsicmp(base, L"vmwareuser.exe") == 0 ||
+        _wcsicmp(base, L"vmwaretray.exe") == 0;
+}
+
+static
+BOOLEAN
+IsOperatingSystemReadPath(
+    _In_ PCWSTR FileName
+    )
+{
+    PCWSTR cursor;
+
+    if (FileName == NULL) return FALSE;
+    for (cursor = FileName; *cursor != L'\0'; cursor++) {
+        if (*cursor == L'\\' &&
+            (_wcsnicmp(cursor, L"\\Windows\\", 9) == 0 ||
+             _wcsnicmp(cursor, L"\\Program Files\\", 15) == 0 ||
+             _wcsnicmp(cursor, L"\\Program Files (x86)\\", 21) == 0 ||
+             _wcsnicmp(cursor, L"\\ProgramData\\PersonalSafer\\", 27) == 0 ||
+             _wcsnicmp(cursor, L"\\ProgramData\\VMware\\", 20) == 0 ||
+             _wcsnicmp(cursor, L"\\$Recycle.Bin\\", 14) == 0 ||
+             _wcsnicmp(cursor, L"\\System Volume Information\\", 27) == 0)) {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+static
+BOOLEAN
+IsVmwareInboundStagingPath(
+    _In_ PCWSTR FileName
+    )
+{
+    PCWSTR cursor;
+
+    if (FileName == NULL) return FALSE;
+    for (cursor = FileName; *cursor != L'\0'; cursor++) {
+        if (*cursor == L'\\' &&
+            (_wcsnicmp(cursor, L"\\VMwareDnD\\", 11) == 0 ||
+             _wcsnicmp(cursor, L"\\AppData\\Local\\Temp\\vmware-", 27) == 0)) {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+static
+BOOLEAN
+PopulateFileIdentity(
+    _In_ PCFLT_RELATED_OBJECTS FltObjects,
+    _Inout_ PDLP_FILE_EVENT Event
+    )
+{
+    FILE_NETWORK_OPEN_INFORMATION information;
+    NTSTATUS status;
+
+    RtlZeroMemory(&information, sizeof(information));
+    status = FltQueryInformationFile(
+        FltObjects->Instance,
+        FltObjects->FileObject,
+        &information,
+        sizeof(information),
+        FileNetworkOpenInformation,
+        NULL);
+    if (!NT_SUCCESS(status)) return FALSE;
+    Event->FileSize = information.EndOfFile.LowPart;
+    Event->FileSizeHigh = information.EndOfFile.HighPart;
+    Event->LastWriteTimeLow = information.LastWriteTime.LowPart;
+    Event->LastWriteTimeHigh = information.LastWriteTime.HighPart;
+    return TRUE;
+}
+
+static
+BOOLEAN
+IsCreateMutationIntent(
+    _In_ PFLT_CALLBACK_DATA Data
+    )
+{
+    ACCESS_MASK desiredAccess;
+    UCHAR disposition;
+
+    if (Data->Iopb->Parameters.Create.SecurityContext == NULL) return FALSE;
+    desiredAccess = Data->Iopb->Parameters.Create.SecurityContext->DesiredAccess;
+    disposition = (UCHAR)((Data->Iopb->Parameters.Create.Options >> 24) & 0xff);
+    if (FlagOn(desiredAccess,
+            FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_ATTRIBUTES |
+            FILE_WRITE_EA | DELETE | WRITE_DAC | WRITE_OWNER)) {
+        return TRUE;
+    }
+    return disposition == FILE_CREATE || disposition == FILE_OPEN_IF ||
+        disposition == FILE_OVERWRITE || disposition == FILE_OVERWRITE_IF ||
+        disposition == FILE_SUPERSEDE;
+}
+
+static
+BOOLEAN
+IsRemovableVolume(
+    _In_ PCFLT_RELATED_OBJECTS FltObjects
+    )
+{
+    PDEVICE_OBJECT deviceObject = NULL;
+    NTSTATUS status;
+    BOOLEAN removable = FALSE;
+
+    if (FltObjects == NULL || FltObjects->Volume == NULL) return FALSE;
+    status = FltGetDiskDeviceObject(FltObjects->Volume, &deviceObject);
+    if (!NT_SUCCESS(status) || deviceObject == NULL) return FALSE;
+    removable = FlagOn(deviceObject->Characteristics, FILE_REMOVABLE_MEDIA) ? TRUE : FALSE;
+    ObDereferenceObject(deviceObject);
+    return removable;
+}
+
+static
 BOOLEAN
 BuildFileEvent(
     _Inout_ PFLT_CALLBACK_DATA Data,
+    _In_ PCFLT_RELATED_OBJECTS FltObjects,
     _In_ DLP_EVENT_TYPE EventType,
     _Out_ DLP_FILE_EVENT* Event,
     _Outptr_ PFLT_FILE_NAME_INFORMATION* NameInfoOut
@@ -249,6 +531,14 @@ BuildFileEvent(
         process,
         Event->ProcessName,
         ARRAYSIZE(Event->ProcessName));
+    Event->Direction = FileDirectionLocal;
+    Event->Channel = FileChannelLocal;
+    if (IsVmwareInboundProcess(Event->ProcessName)) {
+        Event->Direction = EventType == EventFileRead
+            ? FileDirectionOutbound
+            : FileDirectionInbound;
+        Event->Channel = FileChannelVmware;
+    }
 
     if (nameInfo->Name.Buffer != NULL && nameInfo->Name.Length > 0) {
         Event->FileNameLength = (USHORT)min(
@@ -259,6 +549,23 @@ BuildFileEvent(
             nameInfo->Name.Buffer,
             Event->FileNameLength * sizeof(WCHAR));
         Event->FileName[Event->FileNameLength] = L'\0';
+    }
+    if (Event->Channel == FileChannelVmware &&
+        EventType == EventFileRead &&
+        IsVmwareInboundStagingPath(Event->FileName)) {
+        Event->Direction = FileDirectionInbound;
+    }
+    if (Event->FileNameLength >= 12 &&
+        _wcsnicmp(Event->FileName, L"\\Device\\Mup\\", 12) == 0) {
+        Event->Channel = FileChannelNetworkShare;
+        Event->Direction = EventType == EventFileRead
+            ? FileDirectionInbound
+            : FileDirectionOutbound;
+    } else if (Event->Channel == FileChannelLocal && IsRemovableVolume(FltObjects)) {
+        Event->Channel = FileChannelRemovable;
+        Event->Direction = EventType == EventFileRead
+            ? FileDirectionInbound
+            : FileDirectionOutbound;
     }
     SetEventOriginalPath(Event, Event->FileName);
     SetEventQuarantinePath(Event, NULL);
@@ -352,81 +659,6 @@ IsCreateDispositionRedirectable(
         default:
             return FALSE;
     }
-}
-
-static
-BOOLEAN
-IsCreateMutationIntent(
-    _In_ PFLT_CALLBACK_DATA Data
-    )
-{
-    ACCESS_MASK desiredAccess;
-
-    if (Data == NULL ||
-        Data->Iopb == NULL ||
-        Data->Iopb->Parameters.Create.SecurityContext == NULL) {
-        return FALSE;
-    }
-
-    desiredAccess = Data->Iopb->Parameters.Create.SecurityContext->DesiredAccess;
-    if (FlagOn(desiredAccess,
-            DELETE | FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_EA |
-            FILE_WRITE_ATTRIBUTES | WRITE_DAC | WRITE_OWNER)) {
-        return TRUE;
-    }
-
-    return IsCreateDispositionRedirectable(Data);
-}
-
-static __forceinline WCHAR
-FoldPathCharacter(
-    _In_ WCHAR Character
-    )
-{
-    return Character >= L'a' && Character <= L'z'
-        ? (WCHAR)(Character - (L'a' - L'A'))
-        : Character;
-}
-
-static
-BOOLEAN
-PathContainsNoCase(
-    _In_z_ PCWSTR Path,
-    _In_z_ PCWSTR Value
-    )
-{
-    SIZE_T pathIndex;
-    SIZE_T valueIndex;
-
-    if (Path == NULL || Value == NULL || Value[0] == L'\0') {
-        return FALSE;
-    }
-
-    for (pathIndex = 0; Path[pathIndex] != L'\0'; ++pathIndex) {
-        for (valueIndex = 0;
-             Value[valueIndex] != L'\0' && Path[pathIndex + valueIndex] != L'\0';
-             ++valueIndex) {
-            if (FoldPathCharacter(Path[pathIndex + valueIndex]) !=
-                FoldPathCharacter(Value[valueIndex])) {
-                break;
-            }
-        }
-        if (Value[valueIndex] == L'\0') {
-            return TRUE;
-        }
-    }
-
-    return FALSE;
-}
-
-static
-BOOLEAN
-IsOperatingSystemFilePath(
-    _In_z_ PCWSTR FileName
-    )
-{
-    return PathContainsNoCase(FileName, L"\\SystemRoot\\") ||
-           PathContainsNoCase(FileName, L"\\Windows\\");
 }
 
 static
@@ -565,6 +797,33 @@ BuildQuarantinePath(
         return FALSE;
     }
 
+    return TRUE;
+}
+
+static
+BOOLEAN
+BuildOutboundStagingPath(
+    _In_ const PS_QUARANTINE_SETTINGS* Settings,
+    _In_ const UNICODE_STRING* FinalComponent,
+    _In_ ULONG ProcessId,
+    _In_ LARGE_INTEGER Timestamp,
+    _Out_writes_(DestinationCch) PWSTR Destination,
+    _In_ SIZE_T DestinationCch
+    )
+{
+    PWSTR fileName;
+    SIZE_T tailLength;
+    const WCHAR prefix[] = L"OutboundStaging\\outbound_";
+
+    if (!BuildQuarantinePath(Settings, FinalComponent, ProcessId, Timestamp,
+            Destination, DestinationCch)) return FALSE;
+    fileName = wcsrchr(Destination, L'\\');
+    fileName = fileName == NULL ? Destination : fileName + 1;
+    tailLength = wcslen(fileName) + 1;
+    if (wcslen(Destination) + ARRAYSIZE(prefix) > DestinationCch) return FALSE;
+    RtlMoveMemory(fileName + ARRAYSIZE(prefix) - 1, fileName,
+        tailLength * sizeof(WCHAR));
+    RtlCopyMemory(fileName, prefix, (ARRAYSIZE(prefix) - 1) * sizeof(WCHAR));
     return TRUE;
 }
 
@@ -907,6 +1166,74 @@ OpenQuarantineTargetForWrite(
 
 static
 NTSTATUS
+PersistOutboundStagingMetadata(
+    _In_ PCFLT_RELATED_OBJECTS FltObjects,
+    _In_ PPS_QUARANTINE_WRITE_CONTEXT Context
+    )
+{
+    PPS_OUTBOUND_METADATA_SCRATCH scratch;
+    OBJECT_ATTRIBUTES objectAttributes;
+    IO_STATUS_BLOCK ioStatus;
+    UNICODE_STRING path;
+    HANDLE handle = NULL;
+    PFILE_OBJECT fileObject = NULL;
+    LARGE_INTEGER offset;
+    ULONG bytesWritten = 0;
+    NTSTATUS status;
+
+    if (FltObjects == NULL || Context == NULL || !Context->OutboundStaging ||
+        KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_PARAMETER;
+    scratch = (PPS_OUTBOUND_METADATA_SCRATCH)ExAllocatePool2(
+        POOL_FLAG_PAGED, sizeof(*scratch), 'mdSP');
+    if (scratch == NULL) return STATUS_INSUFFICIENT_RESOURCES;
+    RtlZeroMemory(scratch, sizeof(*scratch));
+    status = RtlStringCchPrintfW(scratch->StreamPath,
+        ARRAYSIZE(scratch->StreamPath), L"%s%s", Context->QuarantinePath,
+        PS_OUTBOUND_METADATA_STREAM);
+    if (!NT_SUCCESS(status)) goto Exit;
+
+    scratch->Metadata.Magic = PS_OUTBOUND_METADATA_MAGIC;
+    scratch->Metadata.Version = PS_OUTBOUND_METADATA_VERSION;
+    scratch->Metadata.Size = sizeof(scratch->Metadata);
+    scratch->Metadata.ProcessId = Context->ProcessId;
+    scratch->Metadata.Channel = (ULONG)Context->Channel;
+    scratch->Metadata.Timestamp = (ULONGLONG)Context->Timestamp.QuadPart;
+    scratch->Metadata.ProcessNameLength = Context->ProcessNameLength;
+    scratch->Metadata.TargetPathLength = Context->OriginalPathLength;
+    RtlCopyMemory(scratch->Metadata.ProcessName, Context->ProcessName,
+        Context->ProcessNameLength * sizeof(WCHAR));
+    RtlCopyMemory(scratch->Metadata.TargetPath, Context->OriginalPath,
+        Context->OriginalPathLength * sizeof(WCHAR));
+
+    RtlInitUnicodeString(&path, scratch->StreamPath);
+    InitializeObjectAttributes(&objectAttributes, &path,
+        OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
+    status = FltCreateFileEx(gFilterHandle, FltObjects->Instance, &handle,
+        &fileObject, FILE_GENERIC_WRITE | SYNCHRONIZE, &objectAttributes,
+        &ioStatus, NULL, FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM,
+        FILE_SHARE_READ | FILE_SHARE_DELETE, FILE_OVERWRITE_IF,
+        FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0, 0);
+    if (!NT_SUCCESS(status)) goto Exit;
+
+    offset.QuadPart = 0;
+    status = FltWriteFile(FltObjects->Instance, fileObject, &offset,
+        sizeof(scratch->Metadata), &scratch->Metadata,
+        FLTFL_IO_OPERATION_DO_NOT_UPDATE_BYTE_OFFSET, &bytesWritten,
+        NULL, NULL);
+    if (NT_SUCCESS(status) && bytesWritten != sizeof(scratch->Metadata)) {
+        status = STATUS_DISK_FULL;
+    }
+    if (NT_SUCCESS(status)) status = FltFlushBuffers(FltObjects->Instance, fileObject);
+
+Exit:
+    if (handle != NULL) FltClose(handle);
+    if (fileObject != NULL) ObDereferenceObject(fileObject);
+    ExFreePool(scratch);
+    return status;
+}
+
+static
+NTSTATUS
 EnsureSyntheticWriteContextWithScratch(
     _Inout_ PFLT_CALLBACK_DATA Data,
     _In_ PCFLT_RELATED_OBJECTS FltObjects,
@@ -1135,6 +1462,89 @@ TryRedirectToQuarantine(
         Data, NameInfo, Event, CompletionContextOut, scratch);
     ExFreePool(scratch);
     return redirected;
+}
+
+static
+BOOLEAN
+TryStageOutboundCreate(
+    _Inout_ PFLT_CALLBACK_DATA Data,
+    _In_ const PFLT_FILE_NAME_INFORMATION NameInfo,
+    _Inout_ DLP_FILE_EVENT* Event
+    )
+{
+    PPS_CREATE_REDIRECT_SCRATCH scratch;
+    NTSTATUS status;
+    BOOLEAN staged = FALSE;
+
+    if (Data == NULL || NameInfo == NULL || Event == NULL ||
+        FlagOn(Data->Iopb->Parameters.Create.Options, FILE_DIRECTORY_FILE)) return FALSE;
+
+    scratch = (PPS_CREATE_REDIRECT_SCRATCH)ExAllocatePool2(
+        POOL_FLAG_PAGED, sizeof(*scratch), 'sOsP');
+    if (scratch == NULL) return FALSE;
+    RtlZeroMemory(scratch, sizeof(*scratch));
+    status = PolicyEngineGetQuarantineSettings(&scratch->Settings);
+    if (!NT_SUCCESS(status) || !scratch->Settings.Enabled ||
+        !BuildOutboundStagingPath(&scratch->Settings, &NameInfo->FinalComponent,
+            Event->ProcessId, Event->Timestamp, scratch->QuarantinePath,
+            ARRAYSIZE(scratch->QuarantinePath))) {
+        ExFreePool(scratch);
+        return FALSE;
+    }
+
+    status = IoReplaceFileObjectName(Data->Iopb->TargetFileObject,
+        scratch->QuarantinePath,
+        (USHORT)(wcslen(scratch->QuarantinePath) * sizeof(WCHAR)));
+    if (NT_SUCCESS(status)) {
+        RegisterOutboundStagingMapping(Event, scratch->QuarantinePath);
+        SetEventOriginalPath(Event, Event->FileName);
+        SetEventQuarantinePath(Event, scratch->QuarantinePath);
+        Event->ActionResult = ActionQuarantined;
+        Data->IoStatus.Status = STATUS_REPARSE;
+        Data->IoStatus.Information = IO_REPARSE;
+        staged = TRUE;
+    }
+    ExFreePool(scratch);
+    return staged;
+}
+
+static
+BOOLEAN
+TryBindOutboundStagingCreate(
+    _Inout_ PFLT_CALLBACK_DATA Data,
+    _Outptr_opt_result_maybenull_ PVOID* CompletionContext
+    )
+{
+    PFLT_FILE_NAME_INFORMATION nameInfo = NULL;
+    PPS_CREATE_REDIRECT_COMPLETION completion = NULL;
+    NTSTATUS status;
+    BOOLEAN found = FALSE;
+
+    if (CompletionContext == NULL || KeGetCurrentIrql() != PASSIVE_LEVEL) return FALSE;
+    *CompletionContext = NULL;
+    status = FltGetFileNameInformation(Data,
+        FLT_FILE_NAME_NORMALIZED | FLT_FILE_NAME_QUERY_DEFAULT, &nameInfo);
+    if (!NT_SUCCESS(status) || nameInfo == NULL) return FALSE;
+    FltParseFileNameInformation(nameInfo);
+    completion = (PPS_CREATE_REDIRECT_COMPLETION)ExAllocatePool2(
+        POOL_FLAG_PAGED, sizeof(*completion), 'bcSP');
+    if (completion != NULL && nameInfo->Name.Buffer != NULL) {
+        USHORT length;
+        RtlZeroMemory(completion, sizeof(*completion));
+        length = min(nameInfo->Name.Length / sizeof(WCHAR),
+            ARRAYSIZE(completion->QuarantinePath) - 1);
+        RtlCopyMemory(completion->QuarantinePath, nameInfo->Name.Buffer,
+            length * sizeof(WCHAR));
+        completion->QuarantinePath[length] = L'\0';
+        found = BuildOutboundRedirectCompletion(completion->QuarantinePath, completion);
+    }
+    FltReleaseFileNameInformation(nameInfo);
+    if (!found) {
+        if (completion != NULL) ExFreePool(completion);
+        return FALSE;
+    }
+    *CompletionContext = completion;
+    return TRUE;
 }
 
 static
@@ -1622,22 +2032,7 @@ HandleClassifiedFileOperation(
         return FLT_PREOP_SUCCESS_NO_CALLBACK;
     }
 
-    if (!BuildFileEvent(Data, EventType, event, &nameInfo)) {
-        FileEventFree(event);
-        return FLT_PREOP_SUCCESS_NO_CALLBACK;
-    }
-
-    /* Image loaders open DLL/EXE files with a read/execute-only FILE_OPEN.  A
-       blocked extension must never turn that normal load into STATUS_ACCESS_DENIED. */
-    if (EventType == EventFileCreate && !IsCreateMutationIntent(Data)) {
-        if (IsOperatingSystemFilePath(event->FileName)) {
-            FltReleaseFileNameInformation(nameInfo);
-            FileEventFree(event);
-            return FLT_PREOP_SUCCESS_NO_CALLBACK;
-        }
-        event->ActionResult = ActionLogged;
-        FileEventEnqueue(event);
-        FltReleaseFileNameInformation(nameInfo);
+    if (!BuildFileEvent(Data, FltObjects, EventType, event, &nameInfo)) {
         FileEventFree(event);
         return FLT_PREOP_SUCCESS_NO_CALLBACK;
     }
@@ -1680,10 +2075,26 @@ HandleClassifiedFileOperation(
 
     action = ProtectIsMaintenanceProcess(event->ProcessId)
         ? ActionAllowed
-        : PolicyEngineQueryFileAction(event->ProcessId, event->FileName, EventType);
+        : PolicyEngineQueryFileAction(
+            event->ProcessId,
+            event->ProcessName,
+            event->FileName,
+            EventType,
+            event->Direction,
+            event->Channel);
     event->ActionResult = action;
 
-    if (action == ActionBlocked &&
+    if (EventType == EventFileCreate && action != ActionBlocked &&
+        PolicyEngineShouldStageOutbound(event->ProcessId, event->ProcessName,
+            event->Direction, event->Channel) &&
+        TryStageOutboundCreate(Data, nameInfo, event)) {
+        FileEventEnqueue(event);
+        FltReleaseFileNameInformation(nameInfo);
+        FileEventFree(event);
+        return FLT_PREOP_COMPLETE;
+    }
+
+    if (action == ActionQuarantined &&
         AllowQuarantineRedirect &&
         TryRedirectToQuarantine(Data, nameInfo, event, &redirectCompletion)) {
         if (CompletionContext != NULL) {
@@ -1695,7 +2106,7 @@ HandleClassifiedFileOperation(
         return redirectCompletion != NULL ? FLT_PREOP_SUCCESS_WITH_CALLBACK : FLT_PREOP_SUCCESS_NO_CALLBACK;
     }
 
-    if (action == ActionBlocked && EventType == EventFileWrite) {
+    if (action == ActionQuarantined && EventType == EventFileWrite) {
         status = EnsureSyntheticWriteContext(Data, FltObjects, nameInfo, event, &writeContext);
         if (NT_SUCCESS(status) && writeContext != NULL) {
             preopStatus = PerformSyntheticQuarantineWrite(Data, FltObjects, writeContext, event);
@@ -1711,7 +2122,7 @@ HandleClassifiedFileOperation(
     FltReleaseFileNameInformation(nameInfo);
     FileEventFree(event);
 
-    if (action == ActionBlocked) {
+    if (action == ActionBlocked || action == ActionQuarantined) {
         Data->IoStatus.Status = STATUS_ACCESS_DENIED;
         Data->IoStatus.Information = 0;
         return FLT_PREOP_COMPLETE;
@@ -1755,6 +2166,14 @@ PostCreate(
             context->RedirectedByCreate = TRUE;
             context->MappingRegistered = TRUE;
             context->AppendWritesToEnd = redirectCompletion->AppendWritesToEnd;
+            context->OutboundStaging = redirectCompletion->OutboundStaging;
+            context->ProcessId = redirectCompletion->ProcessId;
+            context->ProcessNameLength = min(
+                redirectCompletion->ProcessNameLength,
+                (USHORT)(ARRAYSIZE(context->ProcessName) - 1));
+            context->Direction = redirectCompletion->Direction;
+            context->Channel = redirectCompletion->Channel;
+            context->Timestamp = redirectCompletion->Timestamp;
             context->OriginalPathLength = min(
                 redirectCompletion->OriginalPathLength,
                 (USHORT)(ARRAYSIZE(context->OriginalPath) - 1));
@@ -1767,14 +2186,34 @@ PostCreate(
                 context->OriginalPathLength * sizeof(WCHAR));
             context->OriginalPath[context->OriginalPathLength] = L'\0';
             RtlCopyMemory(
+                context->ProcessName,
+                redirectCompletion->ProcessName,
+                context->ProcessNameLength * sizeof(WCHAR));
+            context->ProcessName[context->ProcessNameLength] = L'\0';
+            RtlCopyMemory(
                 context->QuarantinePath,
                 redirectCompletion->QuarantinePath,
                 context->QuarantinePathLength * sizeof(WCHAR));
             context->QuarantinePath[context->QuarantinePathLength] = L'\0';
 
+            if (context->OutboundStaging) {
+                status = PersistOutboundStagingMetadata(FltObjects, context);
+                if (!NT_SUCCESS(status)) {
+                    UnregisterOutboundStagingMapping(context->QuarantinePath);
+                    FltReleaseContext(context);
+                    context = NULL;
+                    FltCancelFileOpen(FltObjects->Instance, FltObjects->FileObject);
+                    Data->IoStatus.Status = status;
+                    Data->IoStatus.Information = 0;
+                    goto PostCreateExit;
+                }
+            }
+
             context->QuarantineFileObject = FltObjects->FileObject;
             ObReferenceObject(context->QuarantineFileObject);
-            RegisterQuarantineMapping(context->OriginalPath, context->QuarantinePath);
+            if (!context->OutboundStaging) {
+                RegisterQuarantineMapping(context->OriginalPath, context->QuarantinePath);
+            }
 
             status = FltSetStreamHandleContext(
                 FltObjects->Instance,
@@ -1789,6 +2228,7 @@ PostCreate(
         }
     }
 
+PostCreateExit:
     ExFreePool(redirectCompletion);
     return FLT_POSTOP_FINISHED_PROCESSING;
 }
@@ -1804,6 +2244,7 @@ PreRead(
     PFLT_FILE_NAME_INFORMATION nameInfo = NULL;
     PPS_QUARANTINE_WRITE_CONTEXT writeContext = NULL;
     NTSTATUS status;
+    ACTION_RESULT action;
     FLT_PREOP_CALLBACK_STATUS preopStatus;
 
     UNREFERENCED_PARAMETER(CompletionContext);
@@ -1820,12 +2261,12 @@ PreRead(
         return FLT_PREOP_SUCCESS_NO_CALLBACK;
     }
 
-    if (!BuildFileEvent(Data, EventFileRead, event, &nameInfo)) {
+    if (!BuildFileEvent(Data, FltObjects, EventFileRead, event, &nameInfo)) {
         FileEventFree(event);
         return FLT_PREOP_SUCCESS_NO_CALLBACK;
     }
 
-    if (IsOperatingSystemFilePath(event->FileName)) {
+    if (IsOperatingSystemReadPath(event->FileName)) {
         FltReleaseFileNameInformation(nameInfo);
         FileEventFree(event);
         return FLT_PREOP_SUCCESS_NO_CALLBACK;
@@ -1841,9 +2282,69 @@ PreRead(
         return preopStatus;
     }
 
+    if (PolicyEngineShouldInspectVmwareRead(
+            event->ProcessId,
+            event->ProcessName,
+            event->Direction,
+            event->Channel)) {
+        if (!PopulateFileIdentity(FltObjects, event)) {
+            action = PolicyEngineGetContentFailureAction(event->Channel);
+            event->ActionResult = action;
+            FileEventEnqueue(event);
+        } else if (!PolicyEngineTryGetFileVerdict(
+                event->FileName,
+                event->FileSize,
+                event->FileSizeHigh,
+                event->LastWriteTimeLow,
+                event->LastWriteTimeHigh,
+                &action)) {
+            /* Publish the request before waiting so the broker can scan this file. */
+            event->ActionResult = ActionLogged;
+            status = FileEventEnqueue(event);
+            if (NT_SUCCESS(status)) {
+                action = PolicyEngineWaitForFileVerdict(
+                    event->FileName,
+                    event->Channel,
+                    event->FileSize,
+                    event->FileSizeHigh,
+                    event->LastWriteTimeLow,
+                    event->LastWriteTimeHigh,
+                    30000);
+            } else {
+                action = ActionBlocked;
+            }
+        } else {
+            event->ActionResult = action;
+            FileEventEnqueue(event);
+        }
+        FltReleaseFileNameInformation(nameInfo);
+        FileEventFree(event);
+        if (action == ActionBlocked || action == ActionQuarantined) {
+            Data->IoStatus.Status = STATUS_ACCESS_DENIED;
+            Data->IoStatus.Information = 0;
+            return FLT_PREOP_COMPLETE;
+        }
+        return FLT_PREOP_SUCCESS_NO_CALLBACK;
+    }
+
+    action = ProtectIsMaintenanceProcess(event->ProcessId)
+        ? ActionAllowed
+        : PolicyEngineQueryFileAction(
+            event->ProcessId,
+            event->ProcessName,
+            event->FileName,
+            EventFileRead,
+            event->Direction,
+            event->Channel);
+    event->ActionResult = action;
     FileEventEnqueue(event);
     FltReleaseFileNameInformation(nameInfo);
     FileEventFree(event);
+    if (action == ActionBlocked || action == ActionQuarantined) {
+        Data->IoStatus.Status = STATUS_ACCESS_DENIED;
+        Data->IoStatus.Information = 0;
+        return FLT_PREOP_COMPLETE;
+    }
     return FLT_PREOP_SUCCESS_NO_CALLBACK;
 }
 
@@ -1854,7 +2355,6 @@ PreCreate(
     _Flt_CompletionContext_Outptr_ PVOID* CompletionContext
     )
 {
-    UNREFERENCED_PARAMETER(CompletionContext);
     PAGED_CODE();
 
     if (Data->RequestorMode != UserMode ||
@@ -1863,7 +2363,76 @@ PreCreate(
     }
     if (ShouldBypassFileOperation(Data)) return FLT_PREOP_SUCCESS_NO_CALLBACK;
 
+    if (!IsCreateMutationIntent(Data)) return FLT_PREOP_SUCCESS_NO_CALLBACK;
+
+    if (TryBindOutboundStagingCreate(Data, CompletionContext)) {
+        return FLT_PREOP_SUCCESS_WITH_CALLBACK;
+    }
+
     return HandleClassifiedFileOperation(Data, FltObjects, EventFileCreate, TRUE, CompletionContext);
+}
+
+FLT_PREOP_CALLBACK_STATUS
+PreCleanup(
+    _Inout_ PFLT_CALLBACK_DATA Data,
+    _In_ PCFLT_RELATED_OBJECTS FltObjects,
+    _Flt_CompletionContext_Outptr_ PVOID* CompletionContext
+    )
+{
+    PPS_QUARANTINE_WRITE_CONTEXT context = NULL;
+    PDLP_FILE_EVENT event = NULL;
+    FILE_STANDARD_INFORMATION standardInfo;
+    NTSTATUS status;
+
+    UNREFERENCED_PARAMETER(Data);
+    UNREFERENCED_PARAMETER(CompletionContext);
+    PAGED_CODE();
+
+    status = FltGetStreamHandleContext(
+        FltObjects->Instance, FltObjects->FileObject, &context);
+    if (!NT_SUCCESS(status) || context == NULL) return FLT_PREOP_SUCCESS_NO_CALLBACK;
+    if (!context->OutboundStaging ||
+        InterlockedCompareExchange(&context->CompletionEventQueued, 1, 0) != 0) {
+        FltReleaseContext(context);
+        return FLT_PREOP_SUCCESS_NO_CALLBACK;
+    }
+
+    FltFlushBuffers(FltObjects->Instance, FltObjects->FileObject);
+    event = FileEventAllocate();
+    if (event != NULL) {
+        RtlZeroMemory(event, sizeof(*event));
+        event->EventType = EventFileOutboundReady;
+        event->ProcessId = context->ProcessId;
+        event->ProcessNameLength = context->ProcessNameLength;
+        event->Direction = context->Direction;
+        event->Channel = context->Channel;
+        event->ActionResult = ActionQuarantined;
+        KeQuerySystemTime(&event->Timestamp);
+        RtlCopyMemory(event->ProcessName, context->ProcessName,
+            context->ProcessNameLength * sizeof(WCHAR));
+        event->ProcessName[event->ProcessNameLength] = L'\0';
+        event->FileNameLength = context->OriginalPathLength;
+        RtlCopyMemory(event->FileName, context->OriginalPath,
+            context->OriginalPathLength * sizeof(WCHAR));
+        event->FileName[event->FileNameLength] = L'\0';
+        SetEventOriginalPath(event, context->OriginalPath);
+        SetEventQuarantinePath(event, context->QuarantinePath);
+        RtlZeroMemory(&standardInfo, sizeof(standardInfo));
+        if (NT_SUCCESS(FltQueryInformationFile(FltObjects->Instance,
+                FltObjects->FileObject, &standardInfo, sizeof(standardInfo),
+                FileStandardInformation, NULL))) {
+            event->FileSize = standardInfo.EndOfFile.QuadPart > MAXULONG
+                ? MAXULONG : (ULONG)standardInfo.EndOfFile.QuadPart;
+        }
+        status = FileEventEnqueue(event);
+        if (NT_SUCCESS(status)) {
+            UnregisterOutboundStagingMapping(context->QuarantinePath);
+            context->MappingRegistered = FALSE;
+        }
+        FileEventFree(event);
+    }
+    FltReleaseContext(context);
+    return FLT_PREOP_SUCCESS_NO_CALLBACK;
 }
 
 FLT_PREOP_CALLBACK_STATUS
@@ -1906,7 +2475,6 @@ PreQueryInformation(
     if (Data->RequestorMode != UserMode) {
         return FLT_PREOP_SUCCESS_NO_CALLBACK;
     }
-    if (ShouldBypassFileOperation(Data)) return FLT_PREOP_SUCCESS_NO_CALLBACK;
 
     status = FltGetStreamHandleContext(FltObjects->Instance, FltObjects->FileObject, &writeContext);
     if (!NT_SUCCESS(status) || writeContext == NULL) {

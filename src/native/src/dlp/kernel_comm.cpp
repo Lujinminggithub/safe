@@ -4,6 +4,7 @@
  */
 
 #include "kernel_comm.h"
+#include "outbound_delivery.h"
 #include "ps_shared.h"
 #include "../common/utils.h"
 #include <winsock2.h>
@@ -36,6 +37,7 @@ static const char* EventTypeToStr(DLP_EVENT_TYPE t) {
         case EventFtpCommand:   return "ftp_command";
         case EventRegistryChange: return "registry_change";
         case EventSniCapture:   return "sni_capture";
+        case EventFileOutboundReady: return "file_outbound_ready";
         default: return "unknown";
     }
 }
@@ -47,6 +49,25 @@ static const char* ActionToStr(ACTION_RESULT a) {
         case ActionLogged:  return "logged";
         case ActionQuarantined: return "quarantined";
         default: return "logged";
+    }
+}
+
+static const char* FileDirectionToStr(FILE_OPERATION_DIRECTION direction) {
+    switch (direction) {
+        case FileDirectionLocal: return "local";
+        case FileDirectionInbound: return "inbound";
+        case FileDirectionOutbound: return "outbound";
+        default: return "unknown";
+    }
+}
+
+static const char* FileChannelToStr(FILE_OPERATION_CHANNEL channel) {
+    switch (channel) {
+        case FileChannelLocal: return "local";
+        case FileChannelVmware: return "vmware";
+        case FileChannelNetworkShare: return "network_share";
+        case FileChannelRemovable: return "removable";
+        default: return "unknown";
     }
 }
 
@@ -321,7 +342,12 @@ static Napi::Object BuildFileEventObject(Napi::Env env, const DLP_FILE_EVENT& ev
     o.Set("rawOriginalFileName", WideStringToNapi(env, rawOriginalFileName));
     o.Set("rawQuarantineFileName", WideStringToNapi(env, rawQuarantineFileName));
     o.Set("fileSize", Napi::Number::New(env, ev.FileSize));
+    o.Set("fileSizeHigh", Napi::Number::New(env, ev.FileSizeHigh));
+    o.Set("lastWriteTimeLow", Napi::Number::New(env, ev.LastWriteTimeLow));
+    o.Set("lastWriteTimeHigh", Napi::Number::New(env, ev.LastWriteTimeHigh));
     o.Set("action", Napi::String::New(env, ActionToStr(ev.ActionResult)));
+    o.Set("direction", Napi::String::New(env, FileDirectionToStr(ev.Direction)));
+    o.Set("channel", Napi::String::New(env, FileChannelToStr(ev.Channel)));
     o.Set("timestamp", Napi::Number::New(env, static_cast<double>(ev.Timestamp.QuadPart)));
     o.Set("timestampMs", Napi::Number::New(env, KernelTimeToUnixMillis(ev.Timestamp)));
     return o;
@@ -493,8 +519,6 @@ Napi::Value ConnectToDevice(const Napi::CallbackInfo& info) {
         g_commState.deviceHandle = INVALID_HANDLE_VALUE;
         g_commState.isConnected = false;
         g_commState.canControl = false;
-        g_commState.protectionBootstrapSucceeded = false;
-        g_commState.protectionBootstrapErrorCode = ERROR_SUCCESS;
     }
 
     g_commState.deviceHandle = CreateFileW(
@@ -533,15 +557,6 @@ Napi::Value ConnectToDevice(const Napi::CallbackInfo& info) {
     }
 
     g_commState.isConnected = true;
-    g_commState.protectionBootstrapSucceeded = false;
-    g_commState.protectionBootstrapErrorCode = ERROR_SUCCESS;
-    if (g_commState.canControl) {
-        if (SendProtectControl(g_commState.deviceHandle, PS_PROTECT_CONTROL_INITIALIZE)) {
-            g_commState.protectionBootstrapSucceeded = true;
-        } else {
-            g_commState.protectionBootstrapErrorCode = GetLastError();
-        }
-    }
     g_commState.lastErrorCode = ERROR_SUCCESS;
     g_commState.lastErrorStage.clear();
     g_commState.lastError.clear();
@@ -552,10 +567,6 @@ Napi::Value GetConnectionState(const Napi::CallbackInfo& info) {
     Napi::Object state = Napi::Object::New(info.Env());
     state.Set("connected", Napi::Boolean::New(info.Env(), g_commState.isConnected));
     state.Set("canControl", Napi::Boolean::New(info.Env(), g_commState.canControl));
-    state.Set("protectionBootstrapSucceeded", Napi::Boolean::New(
-        info.Env(), g_commState.protectionBootstrapSucceeded));
-    state.Set("protectionBootstrapErrorCode", Napi::Number::New(
-        info.Env(), g_commState.protectionBootstrapErrorCode));
     state.Set("lastErrorCode", Napi::Number::New(info.Env(), g_commState.lastErrorCode));
     state.Set("lastErrorStage", Napi::String::New(info.Env(), g_commState.lastErrorStage));
     state.Set("lastError", Napi::String::New(info.Env(), g_commState.lastError));
@@ -581,8 +592,6 @@ Napi::Value DisconnectFromDevice(const Napi::CallbackInfo& info) {
     }
     g_commState.isConnected = false;
     g_commState.canControl = false;
-    g_commState.protectionBootstrapSucceeded = false;
-    g_commState.protectionBootstrapErrorCode = ERROR_SUCCESS;
     g_commState.isPipeConnected = false;
 
     return Napi::Boolean::New(env, true);
@@ -751,6 +760,99 @@ Napi::Value SetProtectionMaintenanceMode(const Napi::CallbackInfo& info) {
         ? PS_PROTECT_CONTROL_UNLOCK
         : PS_PROTECT_CONTROL_RELOCK;
     return Napi::Boolean::New(env, SendProtectControl(g_commState.deviceHandle, action));
+}
+
+Napi::Value SubmitFileVerdict(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    PS_FILE_VERDICT_SUBMISSION submission = {};
+    DWORD bytesReturned = 0;
+    if (!g_commState.isConnected || !g_commState.canControl ||
+        info.Length() < 1 || !info[0].IsObject()) {
+        return Napi::Boolean::New(env, false);
+    }
+
+    Napi::Object input = info[0].As<Napi::Object>();
+    if (!input.Has("fileName") || !input.Get("fileName").IsString() ||
+        !input.Has("policyGeneration") || !input.Get("policyGeneration").IsNumber() ||
+        !input.Has("fileSize") || !input.Get("fileSize").IsNumber() ||
+        !input.Has("fileSizeHigh") || !input.Get("fileSizeHigh").IsNumber() ||
+        !input.Has("lastWriteTimeLow") || !input.Get("lastWriteTimeLow").IsNumber() ||
+        !input.Has("lastWriteTimeHigh") || !input.Get("lastWriteTimeHigh").IsNumber()) {
+        return Napi::Boolean::New(env, false);
+    }
+    std::u16string fileName = input.Get("fileName").As<Napi::String>().Utf16Value();
+    std::wstring kernelPath = ToKernelDevicePath(
+        std::wstring(reinterpret_cast<const wchar_t*>(fileName.data()), fileName.size()));
+    if (kernelPath.empty() || kernelPath.size() >= PS_FILE_VERDICT_PATH_LEN) {
+        return Napi::Boolean::New(env, false);
+    }
+
+    std::string action = input.Has("action")
+        ? input.Get("action").ToString().Utf8Value()
+        : "log";
+    submission.Action = action == "allow" ? ActionAllowed
+        : action == "block" ? ActionBlocked
+        : action == "quarantine" ? ActionQuarantined
+        : ActionLogged;
+    submission.Magic = PS_POLICY_PROTOCOL_MAGIC;
+    submission.ProtocolMajor = PS_POLICY_PROTOCOL_MAJOR;
+    submission.ProtocolMinor = PS_POLICY_PROTOCOL_MINOR;
+    submission.PolicyGeneration = input.Get("policyGeneration").ToNumber().Uint32Value();
+    submission.TtlSeconds = input.Has("ttlSeconds")
+        ? input.Get("ttlSeconds").ToNumber().Uint32Value()
+        : 300;
+    submission.FileSize = input.Get("fileSize").ToNumber().Uint32Value();
+    submission.FileSizeHigh = input.Get("fileSizeHigh").ToNumber().Uint32Value();
+    submission.LastWriteTimeLow = input.Get("lastWriteTimeLow").ToNumber().Uint32Value();
+    submission.LastWriteTimeHigh = input.Get("lastWriteTimeHigh").ToNumber().Uint32Value();
+    wmemcpy(submission.FileName, kernelPath.c_str(), kernelPath.size());
+    submission.FileName[kernelPath.size()] = L'\0';
+
+    BOOL ok = DeviceIoControl(
+        g_commState.deviceHandle,
+        IOCTL_PS_SUBMIT_FILE_VERDICT,
+        &submission,
+        sizeof(submission),
+        nullptr,
+        0,
+        &bytesReturned,
+        nullptr);
+    SecureZeroMemory(&submission, sizeof(submission));
+    return Napi::Boolean::New(env, ok != FALSE);
+}
+
+Napi::Value SendContentHeartbeat(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    PS_CONTENT_HEARTBEAT heartbeat = {};
+    DWORD bytesReturned = 0;
+    if (!g_commState.isConnected || !g_commState.canControl ||
+        info.Length() < 1 || !info[0].IsNumber()) {
+        return Napi::Boolean::New(env, false);
+    }
+    heartbeat.Magic = PS_POLICY_PROTOCOL_MAGIC;
+    heartbeat.ProtocolMajor = PS_POLICY_PROTOCOL_MAJOR;
+    heartbeat.ProtocolMinor = PS_POLICY_PROTOCOL_MINOR;
+    heartbeat.PolicyGeneration = info[0].ToNumber().Uint32Value();
+    BOOL ok = DeviceIoControl(
+        g_commState.deviceHandle,
+        IOCTL_PS_CONTENT_HEARTBEAT,
+        &heartbeat,
+        sizeof(heartbeat),
+        nullptr,
+        0,
+        &bytesReturned,
+        nullptr);
+    return Napi::Boolean::New(env, ok != FALSE);
+}
+
+Napi::Value InitializeProtection(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    if (!g_commState.isConnected || !g_commState.canControl) {
+        return Napi::Boolean::New(env, false);
+    }
+    return Napi::Boolean::New(
+        env,
+        SendProtectControl(g_commState.deviceHandle, PS_PROTECT_CONTROL_INITIALIZE));
 }
 
 Napi::Value QueryProtectionState(const Napi::CallbackInfo& info) {
@@ -1143,7 +1245,12 @@ Napi::Value ReadFileEvent(const Napi::CallbackInfo& info) {
         o.Set("rawQuarantineFileName", WideStringToNapi(env, rawQuarantineFileName));
     }
     o.Set("fileSize", Napi::Number::New(env, ev.FileSize));
+    o.Set("fileSizeHigh", Napi::Number::New(env, ev.FileSizeHigh));
+    o.Set("lastWriteTimeLow", Napi::Number::New(env, ev.LastWriteTimeLow));
+    o.Set("lastWriteTimeHigh", Napi::Number::New(env, ev.LastWriteTimeHigh));
     o.Set("action", Napi::String::New(env, ActionToStr(ev.ActionResult)));
+    o.Set("direction", Napi::String::New(env, FileDirectionToStr(ev.Direction)));
+    o.Set("channel", Napi::String::New(env, FileChannelToStr(ev.Channel)));
     o.Set("timestamp", Napi::Number::New(env,
         static_cast<double>(ev.Timestamp.QuadPart)));
     o.Set("timestampMs", Napi::Number::New(env, KernelTimeToUnixMillis(ev.Timestamp)));
@@ -1197,7 +1304,12 @@ Napi::Value ReadFileEventsBatch(const Napi::CallbackInfo& info) {
         o.Set("rawOriginalFileName", WideStringToNapi(env, rawOriginalFileName));
         o.Set("rawQuarantineFileName", WideStringToNapi(env, rawQuarantineFileName));
         o.Set("fileSize", Napi::Number::New(env, ev.FileSize));
+        o.Set("fileSizeHigh", Napi::Number::New(env, ev.FileSizeHigh));
+        o.Set("lastWriteTimeLow", Napi::Number::New(env, ev.LastWriteTimeLow));
+        o.Set("lastWriteTimeHigh", Napi::Number::New(env, ev.LastWriteTimeHigh));
         o.Set("action", Napi::String::New(env, ActionToStr(ev.ActionResult)));
+        o.Set("direction", Napi::String::New(env, FileDirectionToStr(ev.Direction)));
+        o.Set("channel", Napi::String::New(env, FileChannelToStr(ev.Channel)));
         o.Set("timestamp", Napi::Number::New(env, static_cast<double>(ev.Timestamp.QuadPart)));
         o.Set("timestampMs", Napi::Number::New(env, KernelTimeToUnixMillis(ev.Timestamp)));
         events.Set(i, o);
@@ -1365,6 +1477,9 @@ Napi::Object InitKernelCommAddon(Napi::Env env, Napi::Object exports) {
     exports.Set("getProtectionState", Napi::Function::New(env, QueryProtectionState));
     exports.Set("setProtectionList", Napi::Function::New(env, SetProtectionList));
     exports.Set("setProtectionMaintenanceMode", Napi::Function::New(env, SetProtectionMaintenanceMode));
+    exports.Set("initializeProtection", Napi::Function::New(env, InitializeProtection));
+    exports.Set("submitFileVerdict", Napi::Function::New(env, SubmitFileVerdict));
+    exports.Set("sendContentHeartbeat", Napi::Function::New(env, SendContentHeartbeat));
     exports.Set("waitForEvents", Napi::Function::New(env, WaitForEvents));
     exports.Set("setQuarantineConfig", Napi::Function::New(env, SetQuarantineConfig));
     exports.Set("getQuarantineConfig", Napi::Function::New(env, GetQuarantineConfig));
@@ -1372,6 +1487,7 @@ Napi::Object InitKernelCommAddon(Napi::Env env, Napi::Object exports) {
     exports.Set("queryRedirectDestination", Napi::Function::New(env, QueryRedirectDestination));
     exports.Set("lookupConnectionProcess", Napi::Function::New(env, LookupConnectionProcess));
     exports.Set("normalizeFilePath", Napi::Function::New(env, NormalizeFilePathForJs));
+    exports.Set("deliverOutboundFile", Napi::Function::New(env, DeliverOutboundFile));
     exports.Set("readFileEvent", Napi::Function::New(env, ReadFileEvent));
     exports.Set("readFileEventsBatch", Napi::Function::New(env, ReadFileEventsBatch));
     exports.Set("readNetEvent", Napi::Function::New(env, ReadNetEvent));

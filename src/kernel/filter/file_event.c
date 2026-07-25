@@ -13,6 +13,19 @@ static BOOLEAN gFileEventLookasideInitialized;
 
 #define FILE_EVENT_SLOT_SIZE (sizeof(DLP_FILE_EVENT))
 #define FILE_EVENT_POOL_TAG 'EvtF'
+#define FILE_EVENT_OUTBOUND_RESERVE_SLOTS 32UL
+
+static
+ULONG
+FileEventGetFreeSlotsLocked(VOID)
+{
+    ULONG usedBytes = gEventBuffer.WriteOffset >= gEventBuffer.ReadOffset
+        ? gEventBuffer.WriteOffset - gEventBuffer.ReadOffset
+        : gEventBuffer.BufferSize - gEventBuffer.ReadOffset + gEventBuffer.WriteOffset;
+    ULONG totalSlots = gEventBuffer.BufferSize / FILE_EVENT_SLOT_SIZE;
+    ULONG usedSlots = usedBytes / FILE_EVENT_SLOT_SIZE;
+    return totalSlots > usedSlots ? totalSlots - usedSlots - 1 : 0;
+}
 
 NTSTATUS
 FileEventInitialize(VOID)
@@ -81,15 +94,24 @@ FileEventEnqueue(
     KIRQL oldIrql;
     ULONG writePos;
     ULONG bytesToWrite;
+    BOOLEAN isRequiredEvent;
 
     if (Event == NULL) {
         return STATUS_INVALID_PARAMETER;
     }
-    if (!PolicyEngineIsAuditEnabled()) return STATUS_SUCCESS;
+    isRequiredEvent = Event->EventType == EventFileOutboundReady ||
+        (Event->EventType == EventFileRead &&
+         Event->Direction == FileDirectionOutbound &&
+         Event->Channel == FileChannelVmware);
+    if (!PolicyEngineIsAuditEnabled() && !isRequiredEvent) {
+        return STATUS_SUCCESS;
+    }
     if (ProtectShouldBypassDlp(Event->ProcessId)) return STATUS_SUCCESS;
 
     KeAcquireSpinLock(&gEventBuffer.BufferLock, &oldIrql);
-    if (FileEventIsBufferFull()) {
+    if (FileEventIsBufferFull() ||
+        (!isRequiredEvent &&
+         FileEventGetFreeSlotsLocked() <= FILE_EVENT_OUTBOUND_RESERVE_SLOTS)) {
         InterlockedIncrement((volatile LONG*)&gEventBuffer.DroppedEvents);
         KeReleaseSpinLock(&gEventBuffer.BufferLock, oldIrql);
         return STATUS_BUFFER_OVERFLOW;

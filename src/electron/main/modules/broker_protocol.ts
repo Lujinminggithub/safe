@@ -1,0 +1,34 @@
+export const BROKER_PIPE_PATH = '\\\\.\\pipe\\PersonalSafer\\Control'
+export const BROKER_PROTOCOL_VERSION = 1
+export const BROKER_REQUEST_TIMEOUT_MS = 10_000
+
+export type BrokerMethod =
+  | 'health'
+  | 'driver.load'
+  | 'driver.unload'
+  | 'driver.status'
+  | 'policy.get'
+  | 'policy.set'
+  | 'quarantine.get'
+  | 'quarantine.set'
+  | 'protection.status'
+  | 'protection.unlock'
+  | 'protection.relock'
+  | 'events.read'
+  | 'file.submitVerdict'
+  | 'service.shutdown'
+
+export interface BrokerRequest {
+  version: number
+  id: string
+  method: BrokerMethod
+  params?: any
+}
+
+export interface BrokerResponse {
+  version: number
+  id: string
+  success: boolean
+  result?: any
+  error?: string
+}

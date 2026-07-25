@@ -18,7 +18,8 @@ typedef enum _DLP_EVENT_TYPE {
     EventHttpResponse,
     EventFtpCommand,
     EventRegistryChange,
-    EventSniCapture
+    EventSniCapture,
+    EventFileOutboundReady
 } DLP_EVENT_TYPE;
 
 typedef enum _ACTION_RESULT {
@@ -27,6 +28,21 @@ typedef enum _ACTION_RESULT {
     ActionLogged,
     ActionQuarantined
 } ACTION_RESULT;
+
+typedef enum _FILE_OPERATION_DIRECTION {
+    FileDirectionUnknown = 0,
+    FileDirectionLocal,
+    FileDirectionInbound,
+    FileDirectionOutbound
+} FILE_OPERATION_DIRECTION;
+
+typedef enum _FILE_OPERATION_CHANNEL {
+    FileChannelUnknown = 0,
+    FileChannelLocal,
+    FileChannelVmware,
+    FileChannelNetworkShare,
+    FileChannelRemovable
+} FILE_OPERATION_CHANNEL;
 
 typedef struct _DLP_FILE_EVENT {
     DLP_EVENT_TYPE EventType;
@@ -41,8 +57,12 @@ typedef struct _DLP_FILE_EVENT {
     USHORT QuarantineFileNameLength;
     WCHAR QuarantineFileName[512];
     ULONG FileSize;
+    ULONG FileSizeHigh;
+    ULONG LastWriteTimeLow;
+    ULONG LastWriteTimeHigh;
     ACTION_RESULT ActionResult;
-    ULONG Reserved;
+    FILE_OPERATION_DIRECTION Direction;
+    FILE_OPERATION_CHANNEL Channel;
 } DLP_FILE_EVENT, *PDLP_FILE_EVENT;
 
 typedef struct _DLP_NET_EVENT {
@@ -96,10 +116,17 @@ typedef struct _PS_EVENT_WAIT_REQUEST {
 } PS_EVENT_WAIT_REQUEST, *PPS_EVENT_WAIT_REQUEST;
 
 #define PS_POLICY_DATA_CAPACITY 16384
+#define PS_POLICY_PROTOCOL_MAGIC 0x4C505350UL
+#define PS_POLICY_PROTOCOL_MAJOR 1
+#define PS_POLICY_PROTOCOL_MINOR 0
 
 typedef struct _POLICY_COMMAND {
+    ULONG Magic;
+    USHORT ProtocolMajor;
+    USHORT ProtocolMinor;
     ULONG CommandId;
     ULONG PolicySize;
+    ULONG PolicyGeneration;
     UCHAR PolicyData[PS_POLICY_DATA_CAPACITY];
 } POLICY_COMMAND, *PPOLICY_COMMAND;
 
@@ -205,6 +232,7 @@ typedef struct _PS_PROTECT_STATUS {
 
 #define PS_MAX_BLOCK_EXT    16
 #define PS_MAX_BLOCK_PROC   16
+#define PS_MAX_ALLOW_PROC   16
 #define PS_MAX_BLOCK_PORT   32
 #define PS_MAX_BLOCK_DOMAIN 8
 #define PS_MAX_BLOCK_URL    4
@@ -262,9 +290,52 @@ typedef struct _PS_POLICY_DATA {
     WCHAR  BlockedJsonPaths[PS_MAX_BLOCK_JSON_PATH][PS_JSON_PATH_LEN];
     ULONG  BlockedJsonValueCount;
     WCHAR  BlockedJsonValues[PS_MAX_BLOCK_JSON_VALUE][PS_JSON_VALUE_LEN];
+    ULONG  FileCreateAction;
+    ULONG  FileWriteAction;
+    ULONG  FileReadAction;
+    ULONG  FileDeleteAction;
+    ULONG  FileRenameAction;
+    ULONG  NetHttpAction;
+    ULONG  NetHttpsAction;
+    ULONG  NetFtpAction;
+    ULONG  VmwareInboundAction;
+    ULONG  AllowedProcCount;
+    WCHAR  AllowedProcesses[PS_MAX_ALLOW_PROC][PS_PROC_LEN];
+    ULONG  PolicyGeneration;
+    ULONG  ContentInspectionEnabled;
+    ULONG  ContentFailureLocalAction;
+    ULONG  ContentFailureVmwareAction;
+    ULONG  ContentFailureNetworkShareAction;
+    ULONG  ContentFailureRemovableAction;
+    ULONG  ContentBrokerTimeoutSeconds;
+    ULONG  ContentScanTimeoutMs;
 } PS_POLICY_DATA, *PPS_POLICY_DATA;
 
 C_ASSERT(sizeof(PS_POLICY_DATA) <= PS_POLICY_DATA_CAPACITY);
+
+#define PS_FILE_VERDICT_PATH_LEN 512
+#define PS_FILE_VERDICT_MAX_TTL_SECONDS 3600UL
+
+typedef struct _PS_FILE_VERDICT_SUBMISSION {
+    ULONG Magic;
+    USHORT ProtocolMajor;
+    USHORT ProtocolMinor;
+    ULONG PolicyGeneration;
+    ULONG Action;
+    ULONG TtlSeconds;
+    ULONG FileSize;
+    ULONG FileSizeHigh;
+    ULONG LastWriteTimeLow;
+    ULONG LastWriteTimeHigh;
+    WCHAR FileName[PS_FILE_VERDICT_PATH_LEN];
+} PS_FILE_VERDICT_SUBMISSION, *PPS_FILE_VERDICT_SUBMISSION;
+
+typedef struct _PS_CONTENT_HEARTBEAT {
+    ULONG Magic;
+    USHORT ProtocolMajor;
+    USHORT ProtocolMinor;
+    ULONG PolicyGeneration;
+} PS_CONTENT_HEARTBEAT, *PPS_CONTENT_HEARTBEAT;
 
 typedef struct _DRIVER_STATUS {
     BOOLEAN DriverLoaded;

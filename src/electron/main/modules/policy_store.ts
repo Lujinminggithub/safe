@@ -8,6 +8,7 @@ type RuleLimit = { maxItems: number; maxChars: number; label: string }
 const STRING_RULE_LIMITS: Record<string, RuleLimit> = {
   fileExtensions: { maxItems: 16, maxChars: 15, label: '文件扩展名' },
   processBlacklist: { maxItems: 16, maxChars: 63, label: '进程黑名单' },
+  processWhitelist: { maxItems: 16, maxChars: 63, label: 'Process whitelist' },
   blockedDomains: { maxItems: 8, maxChars: 63, label: '域名规则' },
   blockedUrls: { maxItems: 4, maxChars: 47, label: 'URL 规则' },
   blockedFtpCommands: { maxItems: 8, maxChars: 15, label: 'FTP 命令规则' },
@@ -40,16 +41,93 @@ function stringArray(value: unknown): string[] {
 export function normalizePolicy(policy: any): any {
   const defaults = getDefaultPolicy()
   const source = policy && typeof policy === 'object' ? policy : {}
+  const contentSource = source.fileContentInspection || defaults.fileContentInspection
+  const defaultContentFailureAction = contentSource?.failureMode === 'closed'
+    ? 'block'
+    : 'log'
+  const contentFailureAction = (channel: string) =>
+    contentSource?.failureModeByChannel?.[channel] === 'block'
+      ? 'block'
+      : contentSource?.failureModeByChannel?.[channel] === 'log'
+        ? 'log'
+        : defaultContentFailureAction
+  const configuredOcrLanguages = contentSource?.ocr?.languages
+  const ocrLanguages = (configuredOcrLanguages === undefined
+    ? ['eng', 'chi_sim']
+    : stringArray(configuredOcrLanguages))
+    .filter((value) => ['eng', 'chi_sim'].includes(value)).slice(0, 2)
   const normalized: any = {
+    policyGeneration: Number.isInteger(Number(source.policyGeneration)) && Number(source.policyGeneration) > 0
+      ? Number(source.policyGeneration)
+      : 1,
     fileFilterEnabled: source.fileFilterEnabled !== false,
     networkFilterEnabled: source.networkFilterEnabled !== false,
     auditEnabled: source.auditEnabled !== false,
     fileActions: { ...defaults.fileActions, ...(source.fileActions || {}) },
     networkActions: { ...defaults.networkActions, ...(source.networkActions || {}) },
-    processWhitelist: stringArray(source.processWhitelist),
     blockedPorts: Array.isArray(source.blockedPorts)
       ? source.blockedPorts.map((value: unknown) => Number(value)).filter(Number.isFinite)
       : [],
+    fileContentInspection: {
+      enabled: contentSource?.enabled !== false,
+      maxBytes: Math.min(Math.max(Number(contentSource?.maxBytes) || 8 * 1024 * 1024, 4096), 8 * 1024 * 1024),
+      timeoutMs: Math.min(Math.max(Number(contentSource?.timeoutMs) || 30_000, 100), 60_000),
+      verdictTtlSeconds: Math.min(Math.max(Number(contentSource?.verdictTtlSeconds) || 300, 1), 3600),
+      failureMode: contentSource?.failureMode === 'open' ? 'open' : 'closed',
+      failureModeByChannel: {
+        local: contentFailureAction('local'),
+        vmware: contentFailureAction('vmware'),
+        networkShare: contentFailureAction('networkShare'),
+        removable: contentFailureAction('removable'),
+      },
+      brokerTimeoutSeconds: Math.min(Math.max(Number(contentSource?.brokerTimeoutSeconds) || 5, 1), 60),
+      matchAction: ['log', 'block', 'quarantine'].includes(contentSource?.matchAction)
+        ? contentSource.matchAction
+        : 'block',
+      keywords: stringArray(contentSource?.keywords).slice(0, 64),
+      regexPatterns: stringArray(contentSource?.regexPatterns).slice(0, 32),
+      limits: {
+        maxSourceBytes: Math.min(Math.max(Number(contentSource?.limits?.maxSourceBytes) || 32 * 1024 * 1024, 4096), 128 * 1024 * 1024),
+        maxExpandedBytes: Math.min(Math.max(Number(contentSource?.limits?.maxExpandedBytes) || 64 * 1024 * 1024, 4096), 256 * 1024 * 1024),
+        maxExtractedTextChars: Math.min(Math.max(Number(contentSource?.limits?.maxExtractedTextChars) || 2 * 1024 * 1024, 4096), 16 * 1024 * 1024),
+        maxArchiveEntries: Math.min(Math.max(Number(contentSource?.limits?.maxArchiveEntries) || 256, 1), 4096),
+        maxArchiveDepth: Math.min(Math.max(Number(contentSource?.limits?.maxArchiveDepth) || 2, 0), 5),
+        maxCompressionRatio: Math.min(Math.max(Number(contentSource?.limits?.maxCompressionRatio) || 100, 1), 1000),
+        maxPdfPages: Math.min(Math.max(Number(contentSource?.limits?.maxPdfPages) || 50, 1), 1000),
+        maxImageBytes: Math.min(Math.max(Number(contentSource?.limits?.maxImageBytes) || 16 * 1024 * 1024, 4096), 64 * 1024 * 1024),
+      },
+      ocr: {
+        enabled: contentSource?.ocr?.enabled !== false,
+        languages: ocrLanguages,
+        minConfidence: Math.min(Math.max(Number(contentSource?.ocr?.minConfidence) || 50, 0), 100),
+      },
+      dictionaries: Array.isArray(contentSource?.dictionaries)
+        ? contentSource.dictionaries.slice(0, 32).map((item: any, index: number) => ({
+          id: String(item?.id || `dictionary-${index + 1}`).slice(0, 64),
+          name: String(item?.name || item?.id || `Dictionary ${index + 1}`).slice(0, 128),
+          terms: stringArray(item?.terms).slice(0, 2048).map((value) => value.slice(0, 256)),
+          minMatches: Math.min(Math.max(Number(item?.minMatches) || 1, 1), 1000),
+        }))
+        : [],
+      edmRecords: Array.isArray(contentSource?.edmRecords)
+        ? contentSource.edmRecords.slice(0, 10000).map((item: any, index: number) => ({
+          id: String(item?.id || `edm-${index + 1}`).slice(0, 64),
+          fields: stringArray(item?.fields).slice(0, 64).map((value) => value.slice(0, 512)),
+          minFieldMatches: Math.min(Math.max(Number(item?.minFieldMatches) || 2, 1), 64),
+        }))
+        : [],
+      idmHashes: stringArray(contentSource?.idmHashes)
+        .map((value) => value.toLowerCase()).filter((value) => /^[a-f0-9]{64}$/.test(value)).slice(0, 10000),
+      labels: Array.isArray(contentSource?.labels)
+        ? contentSource.labels.slice(0, 32).map((item: any, index: number) => ({
+          id: String(item?.id || `label-${index + 1}`).slice(0, 64),
+          name: String(item?.name || item?.id || `Label ${index + 1}`).slice(0, 128),
+          level: Math.min(Math.max(Number(item?.level) || 1, 1), 10),
+          patterns: stringArray(item?.patterns).slice(0, 256).map((value) => value.slice(0, 256)),
+          minMatches: Math.min(Math.max(Number(item?.minMatches) || 1, 1), 1000),
+        }))
+        : [],
+    },
   }
 
   for (const field of Object.keys(STRING_RULE_LIMITS)) {
@@ -64,6 +142,41 @@ export function normalizePolicy(policy: any): any {
 export function validatePolicy(policy: any): string[] {
   const normalized = normalizePolicy(policy)
   const errors: string[] = []
+  const fileActionNames = ['create', 'write', 'read', 'delete', 'rename', 'vmwareInbound']
+  const networkActionNames = ['http', 'https', 'ftp']
+  const fileActionValues = new Set(['none', 'log', 'block', 'quarantine'])
+  const networkActionValues = new Set(['none', 'log', 'block', 'redirect'])
+
+  const rawGeneration = policy?.policyGeneration
+  if (rawGeneration !== undefined &&
+      (!Number.isInteger(Number(rawGeneration)) ||
+       Number(rawGeneration) < 1 ||
+       Number(rawGeneration) > 0xffffffff)) {
+    errors.push('policyGeneration must be an unsigned 32-bit integer greater than zero')
+  }
+  for (const pattern of normalized.fileContentInspection.regexPatterns) {
+    try { new RegExp(pattern, 'iu') }
+    catch { errors.push(`Invalid file content regular expression: ${pattern}`) }
+  }
+  if (normalized.fileContentInspection.ocr.enabled && normalized.fileContentInspection.ocr.languages.length === 0) {
+    errors.push('OCR requires at least one supported language')
+  }
+  for (const dictionary of normalized.fileContentInspection.dictionaries) {
+    if (dictionary.terms.length === 0) errors.push(`Dictionary has no terms: ${dictionary.id}`)
+  }
+  for (const record of normalized.fileContentInspection.edmRecords) {
+    if (record.fields.length < record.minFieldMatches) errors.push(`EDM record threshold exceeds field count: ${record.id}`)
+  }
+  for (const label of normalized.fileContentInspection.labels) {
+    if (label.patterns.length === 0) errors.push(`Classification label has no patterns: ${label.id}`)
+  }
+
+  for (const name of fileActionNames) {
+    if (!fileActionValues.has(normalized.fileActions[name])) errors.push(`Invalid file action: ${name}`)
+  }
+  for (const name of networkActionNames) {
+    if (!networkActionValues.has(normalized.networkActions[name])) errors.push(`Invalid network action: ${name}`)
+  }
 
   for (const [field, limit] of Object.entries(STRING_RULE_LIMITS)) {
     const values = normalized[field] as string[]
@@ -134,12 +247,26 @@ export function persistPolicy(policy: any): any {
   return getPersistedPolicy()
 }
 
+export function preparePolicyUpdate(policy: any): any {
+  const currentGeneration = normalizePolicy(activePolicy || initializePolicyStore()).policyGeneration
+  const requestedGeneration = Number(policy?.policyGeneration) || 0
+  return normalizePolicy({
+    ...policy,
+    policyGeneration: Math.max(currentGeneration + 1, requestedGeneration),
+  })
+}
+
 export function toKernelPolicy(policy: any): any {
   const normalized = normalizePolicy(policy)
   return {
+    policyGeneration: normalized.policyGeneration,
     fileFilterEnabled: normalized.fileFilterEnabled,
     networkFilterEnabled: normalized.networkFilterEnabled,
     auditEnabled: normalized.auditEnabled,
+    fileActions: normalized.fileActions,
+    fileContentInspection: normalized.fileContentInspection,
+    networkActions: normalized.networkActions,
+    processWhitelist: normalized.processWhitelist,
     blockedExtensions: normalized.fileExtensions,
     blockedProcesses: normalized.processBlacklist,
     processBlacklist: normalized.processBlacklist,
@@ -179,6 +306,28 @@ export function getPolicyReadbackDifferences(requested: any, applied: any): stri
   }
   for (const field of ['fileFilterEnabled', 'networkFilterEnabled', 'auditEnabled']) {
     if (requestedPolicy[field] !== appliedPolicy[field]) differences.push(field)
+  }
+  if (requestedPolicy.policyGeneration !== appliedPolicy.policyGeneration) {
+    differences.push('policyGeneration')
+  }
+  if (JSON.stringify(requestedPolicy.fileActions) !== JSON.stringify(appliedPolicy.fileActions)) {
+    differences.push('fileActions')
+  }
+  if (JSON.stringify(requestedPolicy.networkActions) !== JSON.stringify(appliedPolicy.networkActions)) {
+    differences.push('networkActions')
+  }
+  const requestedContentKernel = {
+    enabled: requestedPolicy.fileContentInspection.enabled,
+    brokerTimeoutSeconds: requestedPolicy.fileContentInspection.brokerTimeoutSeconds,
+    failureModeByChannel: requestedPolicy.fileContentInspection.failureModeByChannel,
+  }
+  const appliedContentKernel = {
+    enabled: appliedPolicy.fileContentInspection.enabled,
+    brokerTimeoutSeconds: appliedPolicy.fileContentInspection.brokerTimeoutSeconds,
+    failureModeByChannel: appliedPolicy.fileContentInspection.failureModeByChannel,
+  }
+  if (JSON.stringify(requestedContentKernel) !== JSON.stringify(appliedContentKernel)) {
+    differences.push('fileContentInspection')
   }
   return differences
 }

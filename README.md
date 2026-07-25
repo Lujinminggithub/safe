@@ -1,4 +1,6 @@
-# PersonalSafer - 个人PC安全管理客户端(windows)
+# PersonalSafer - 个人PC安全管理客户端
+
+当前产品版本：`1.0.0.1`。开发计划见 [四个里程碑](docs/roadmap-1.0.0.1.md) 和 [里程碑 1 工作清单](docs/milestone-1.md)。
 
 个人PC安全管理工具，提供系统监控、数据防泄漏(DLP)和审计功能。
 

@@ -32,8 +32,8 @@ declare global {
         stop: () => Promise<any>
       }
       audit: {
-        getLogs: (filters?: any) => Promise<any[]>
-        getStats: () => Promise<any>
+        getLogs: (filters?: any) => Promise<{ available: boolean; error: string | null; logs: any[] }>
+        getStats: () => Promise<{ available: boolean; error: string | null; stats: any | null }>
         clearLogs: () => Promise<any>
         getDeliveryStatus: () => Promise<any>
         getDeliverySinkConfig: () => Promise<any>
@@ -55,8 +55,6 @@ declare global {
       }
       app: {
         getInfo: () => Promise<{ version: string; platform: string; arch: string }>
-        minimize: () => void
-        close: () => void
       }
     }
   }

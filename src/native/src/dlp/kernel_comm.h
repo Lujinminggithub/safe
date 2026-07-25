@@ -15,9 +15,7 @@ struct KernelCommState {
     HANDLE pipeHandle;
     bool isConnected;
     bool canControl;
-    bool protectionBootstrapSucceeded;
     bool isPipeConnected;
-    DWORD protectionBootstrapErrorCode;
     DWORD lastErrorCode;
     std::string lastErrorStage;
     std::string lastError;
@@ -25,9 +23,7 @@ struct KernelCommState {
     KernelCommState() : deviceHandle(INVALID_HANDLE_VALUE),
                         pipeHandle(INVALID_HANDLE_VALUE),
                         isConnected(false), canControl(false),
-                        protectionBootstrapSucceeded(false), isPipeConnected(false),
-                        protectionBootstrapErrorCode(ERROR_SUCCESS),
-                        lastErrorCode(ERROR_SUCCESS) {}
+                        isPipeConnected(false), lastErrorCode(ERROR_SUCCESS) {}
 };
 
 Napi::Object InitKernelCommAddon(Napi::Env env, Napi::Object exports);
@@ -36,6 +32,9 @@ Napi::Value DisconnectFromDevice(const Napi::CallbackInfo& info);
 Napi::Value GetConnectionState(const Napi::CallbackInfo& info);
 Napi::Value SendIoctl(const Napi::CallbackInfo& info);
 Napi::Value GetDriverStatus(const Napi::CallbackInfo& info);
+Napi::Value InitializeProtection(const Napi::CallbackInfo& info);
+Napi::Value SubmitFileVerdict(const Napi::CallbackInfo& info);
+Napi::Value SendContentHeartbeat(const Napi::CallbackInfo& info);
 Napi::Value WaitForEvents(const Napi::CallbackInfo& info);
 Napi::Value SetQuarantineConfig(const Napi::CallbackInfo& info);
 Napi::Value GetQuarantineConfig(const Napi::CallbackInfo& info);
