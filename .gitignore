@@ -4,6 +4,8 @@ dist/
 !src/electron/build/
 src/electron/build/*
 !src/electron/build/installer.nsh
+!src/electron/build/install-broker-service.ps1
+!src/electron/build/stop-existing-product.ps1
 *.node
 *.obj
 *.pdb

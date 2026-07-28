@@ -6,57 +6,8 @@
 !define PS_SERVICE_KEY "SYSTEM\CurrentControlSet\Services\PersonalSafer"
 !define PS_INSTANCE_NAME "PersonalSafer Instance"
 !define PS_ALTITUDE "379950"
-
-!macro PS_ABORT_DRIVER_STOP MESSAGE
-  MessageBox MB_ICONSTOP|MB_OK "${MESSAGE}"
-  Abort
-!macroend
-
-!macro PS_QUERY_FILTER RESULT_VAR
-  nsExec::ExecToStack /TIMEOUT=10000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$$o = (& $$env:SystemRoot\System32\fltmc.exe filters 2>&1 | Out-String); if ($$LASTEXITCODE -ne 0) { exit 2 }; if ($$o -match `"PersonalSafer`") { exit 0 }; exit 1"'
-  Pop ${RESULT_VAR}
-  Pop $1
-!macroend
-
-!macro PS_STOP_EXISTING_PRODUCT UNINSTALL_PREFIX
-  ; Do not replace or remove a driver image until its filter is absent.
-  !insertmacro PS_QUERY_FILTER $0
-  StrCmp $0 "1" ps_stop_process_only
-  StrCmp $0 "0" ps_filter_loaded
-  !insertmacro PS_ABORT_DRIVER_STOP "Unable to determine the PersonalSafer driver state. Restart Windows and retry."
-
-ps_filter_loaded:
-  IfFileExists "$INSTDIR\PersonalSafer.exe" 0 ps_unlock_missing
-  nsExec::ExecToStack /TIMEOUT=15000 '"$INSTDIR\PersonalSafer.exe" --ps-maintenance-action=unlock --ps-maintenance-out="$TEMP\PersonalSafer-maintenance"'
-  Pop $0
-  Pop $1
-  StrCmp $0 "0" ps_stop_process
-  !insertmacro PS_ABORT_DRIVER_STOP "The existing PersonalSafer driver could not be unlocked. Restart Windows and retry."
-
-ps_unlock_missing:
-  !insertmacro PS_ABORT_DRIVER_STOP "The driver is loaded but the maintenance executable is missing. Restart Windows and retry."
-
-ps_stop_process:
-  ; Stop the SCM wrapper first so its recovery policy cannot restart the broker
-  ; while the driver image and service registration are being replaced.
-  nsExec::ExecToLog /TIMEOUT=15000 '"$SYSDIR\sc.exe" stop ${PS_BROKER_SERVICE_NAME}'
-  nsExec::ExecToLog /TIMEOUT=10000 '"$SYSDIR\taskkill.exe" /F /T /IM PersonalSafer.exe'
-  nsExec::ExecToStack /TIMEOUT=20000 '"$SYSDIR\fltmc.exe" unload ${PS_SERVICE_NAME}'
-  Pop $0
-  Pop $1
-  Sleep 500
-
-  !insertmacro PS_QUERY_FILTER $0
-  StrCmp $0 "1" ps_filter_absent
-  !insertmacro PS_ABORT_DRIVER_STOP "The PersonalSafer MiniFilter did not unload. No driver files were changed. Restart Windows and retry."
-
-ps_filter_absent:
-  nsExec::ExecToLog /TIMEOUT=10000 '"$SYSDIR\sc.exe" stop ${PS_SERVICE_NAME}'
-
-ps_stop_process_only:
-  nsExec::ExecToLog /TIMEOUT=15000 '"$SYSDIR\sc.exe" stop ${PS_BROKER_SERVICE_NAME}'
-  nsExec::ExecToLog /TIMEOUT=10000 '"$SYSDIR\taskkill.exe" /F /T /IM PersonalSafer.exe'
-!macroend
+!define PS_UNINSTALL_ROOT "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
+!define PS_UPGRADE_RUNONCE "PersonalSaferUpgrade"
 
 !macro PS_SET_NATIVE_SYSTEM_CONTEXT
   ${If} ${RunningX64}
@@ -97,7 +48,87 @@ ps_stop_process_only:
 !macroend
 
 !macro customInit
-  !insertmacro PS_STOP_EXISTING_PRODUCT ""
+  SetShellVarContext all
+  SetRegView 64
+  DeleteRegValue HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce" "${PS_UPGRADE_RUNONCE}"
+  InitPluginsDir
+  File /oname=$PLUGINSDIR\PersonalSaferMaintenance.exe "${PROJECT_DIR}\broker\PersonalSaferBroker.exe"
+
+  ; Resolve the existing install and its registered uninstaller before changing files.
+  StrCpy $R0 "$INSTDIR"
+  StrCpy $R1 ""
+  IfFileExists "$R0\Uninstall PersonalSafer.exe" 0 ps_find_registered_install
+  StrCpy $R1 '$\"$R0\Uninstall PersonalSafer.exe$\"'
+  Goto ps_run_native_maintenance
+
+ps_find_registered_install:
+  SetRegView 64
+  StrCpy $R2 0
+ps_enum_uninstall_keys:
+  EnumRegKey $R3 HKLM "${PS_UNINSTALL_ROOT}" $R2
+  StrCmp $R3 "" ps_run_native_maintenance
+  ReadRegStr $R4 HKLM "${PS_UNINSTALL_ROOT}\$R3" "DisplayName"
+  StrCmp $R4 "PersonalSafer" ps_existing_install_found
+  IntOp $R2 $R2 + 1
+  Goto ps_enum_uninstall_keys
+
+ps_existing_install_found:
+  ReadRegStr $R4 HKLM "${PS_UNINSTALL_ROOT}\$R3" "InstallLocation"
+  StrCmp $R4 "" +2
+  StrCpy $R0 $R4
+  ReadRegStr $R1 HKLM "${PS_UNINSTALL_ROOT}\$R3" "QuietUninstallString"
+  StrCmp $R1 "" 0 ps_run_native_maintenance
+  ReadRegStr $R1 HKLM "${PS_UNINSTALL_ROOT}\$R3" "UninstallString"
+  StrCmp $R1 "" 0 ps_run_native_maintenance
+  IfFileExists "$R0\Uninstall PersonalSafer.exe" 0 ps_run_native_maintenance
+  StrCpy $R1 '$\"$R0\Uninstall PersonalSafer.exe$\"'
+
+ps_run_native_maintenance:
+  nsExec::ExecToStack /TIMEOUT=90000 '"$PLUGINSDIR\PersonalSaferMaintenance.exe" --maintenance-stop --install-dir="$R0"'
+  Pop $0
+  Pop $1
+  StrCmp $0 "0" ps_native_maintenance_complete
+  StrCmp $0 "3010" ps_schedule_reboot_upgrade
+  MessageBox MB_ICONSTOP|MB_OK "The existing PersonalSafer processes or driver could not be stopped.$\r$\n$\r$\nExit code: $0$\r$\n$1$\r$\n$\r$\nDetails: C:\ProgramData\PersonalSafer\log\broker-service.log"
+  Abort
+
+ps_schedule_reboot_upgrade:
+  CreateDirectory "$APPDATA\PersonalSafer"
+  CreateDirectory "$APPDATA\PersonalSafer\maintenance"
+  ClearErrors
+  CopyFiles /SILENT "$EXEPATH" "$APPDATA\PersonalSafer\maintenance\PersonalSaferUpgrade.exe"
+  IfErrors ps_schedule_reboot_failed
+  WriteRegStr HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce" "${PS_UPGRADE_RUNONCE}" '$\"$APPDATA\PersonalSafer\maintenance\PersonalSaferUpgrade.exe$\"'
+  IfErrors ps_schedule_reboot_failed
+  MessageBox MB_ICONEXCLAMATION|MB_YESNO "The installed driver is waiting for an incomplete unload to finish. Windows must restart once before the upgrade can continue.$\r$\n$\r$\nThe installer will resume automatically after sign-in. Restart now?" IDYES ps_reboot_now IDNO ps_reboot_later
+
+ps_reboot_now:
+  SetRebootFlag true
+  Reboot
+  Abort
+
+ps_reboot_later:
+  MessageBox MB_ICONINFORMATION|MB_OK "The upgrade has been scheduled and will continue automatically after the next Windows restart."
+  Abort
+
+ps_schedule_reboot_failed:
+  DeleteRegValue HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce" "${PS_UPGRADE_RUNONCE}"
+  MessageBox MB_ICONSTOP|MB_OK "The old driver requires a Windows restart, but the installer could not schedule the upgrade to resume.$\r$\n$\r$\nRestart Windows, then run this installer again."
+  Abort
+
+ps_native_maintenance_complete:
+
+  ; A registered installation is removed completely before the new payload is written.
+  StrCmp $R1 "" ps_no_existing_install
+  ExecWait '$R1 /S' $R5
+  StrCmp $R5 "0" ps_old_uninstall_complete
+  MessageBox MB_ICONSTOP|MB_OK "The existing PersonalSafer installation could not be removed.$\r$\n$\r$\nUninstaller exit code: $R5"
+  Abort
+
+ps_old_uninstall_complete:
+  Sleep 500
+ps_no_existing_install:
+  StrCpy $INSTDIR $R0
 !macroend
 
 !macro customInstall
@@ -133,52 +164,56 @@ ps_driver_registry_failed:
   Abort
 
 ps_driver_install_complete:
-  IfFileExists "$INSTDIR\resources\broker\PersonalSaferBroker.exe" 0 ps_broker_failed
+  IfFileExists "$INSTDIR\resources\broker\PersonalSaferBroker.exe" 0 ps_broker_source_missing
+  IfFileExists "$INSTDIR\resources\installer\install-broker-service.ps1" 0 ps_broker_installer_missing
   ; The broker loads and unloads the minifilter itself. Do not declare an SCM
   ; dependency on the driver or SCM can reject a maintenance unload.
-  nsExec::ExecToStack /TIMEOUT=15000 '"$SYSDIR\sc.exe" create ${PS_BROKER_SERVICE_NAME} binPath= "\"$INSTDIR\resources\broker\PersonalSaferBroker.exe\"" start= delayed-auto obj= LocalSystem DisplayName= "PersonalSafer SYSTEM Broker"'
+  ; Service registration uses New-Service so a quoted executable path is passed
+  ; through the SCM API instead of being reconstructed by sc.exe argument parsing.
+  nsExec::ExecToStack /TIMEOUT=60000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\resources\installer\install-broker-service.ps1" -ExecutablePath "$INSTDIR\resources\broker\PersonalSaferBroker.exe" -LogPath "$TEMP\PersonalSafer-install-error.log"'
   Pop $0
   Pop $1
-  StrCmp $0 "0" ps_broker_created
-  nsExec::ExecToStack /TIMEOUT=15000 '"$SYSDIR\sc.exe" config ${PS_BROKER_SERVICE_NAME} binPath= "\"$INSTDIR\resources\broker\PersonalSaferBroker.exe\"" start= delayed-auto obj= LocalSystem depend= / DisplayName= "PersonalSafer SYSTEM Broker"'
-  Pop $0
-  Pop $1
-  StrCmp $0 "0" ps_broker_created ps_broker_failed
+  StrCmp $0 "0" ps_broker_ready
+  StrCpy $2 "Broker service registration failed (exit $0): $1"
+  Goto ps_broker_failed
 
-ps_broker_created:
-  nsExec::ExecToLog /TIMEOUT=10000 '"$SYSDIR\sc.exe" description ${PS_BROKER_SERVICE_NAME} "Privileged PersonalSafer driver control and policy broker"'
-  nsExec::ExecToLog /TIMEOUT=10000 '"$SYSDIR\sc.exe" failure ${PS_BROKER_SERVICE_NAME} reset= 86400 actions= restart/5000/restart/15000/restart/60000'
-  nsExec::ExecToStack /TIMEOUT=20000 '"$SYSDIR\sc.exe" start ${PS_BROKER_SERVICE_NAME}'
-  Pop $0
-  Pop $1
-  StrCmp $0 "0" ps_broker_started
-  StrCmp $0 "1056" ps_broker_started ps_broker_failed
+ps_broker_source_missing:
+  StrCpy $2 "The packaged broker executable is missing: $INSTDIR\resources\broker\PersonalSaferBroker.exe"
+  Goto ps_broker_failed
+
+ps_broker_installer_missing:
+  StrCpy $2 "The packaged broker service installer is missing: $INSTDIR\resources\installer\install-broker-service.ps1"
+  Goto ps_broker_failed
 
 ps_broker_failed:
   !insertmacro PS_RESTORE_SYSTEM_CONTEXT
-  MessageBox MB_ICONSTOP|MB_OK "The PersonalSafer SYSTEM broker service could not be installed or started."
+  ClearErrors
+  FileOpen $3 "$TEMP\PersonalSafer-install-error.log" a
+  IfErrors +3
+  FileWrite $3 "$2$\r$\n"
+  FileClose $3
+  MessageBox MB_ICONSTOP|MB_OK "The PersonalSafer SYSTEM broker service could not be installed or started.$\r$\n$\r$\n$2$\r$\n$\r$\nDetails: $TEMP\PersonalSafer-install-error.log"
   Abort
 
-ps_broker_started:
-  ; A successful StartService call only means SCM accepted the request. Require
-  ; the privileged RPC endpoint to be connectable before completing install.
-  nsExec::ExecToStack /TIMEOUT=35000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$$p = [System.IO.Pipes.NamedPipeClientStream]::new('.', 'PersonalSafer\Control', [System.IO.Pipes.PipeDirection]::InOut); try { $$p.Connect(30000); if ($$p.IsConnected) { exit 0 }; exit 1 } catch { exit 1 } finally { $$p.Dispose() }"'
-  Pop $0
-  Pop $1
-  StrCmp $0 "0" ps_broker_ready ps_broker_failed
-
 ps_broker_ready:
+  DeleteRegValue HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce" "${PS_UPGRADE_RUNONCE}"
+  Delete /REBOOTOK "$APPDATA\PersonalSafer\maintenance\PersonalSaferUpgrade.exe"
   !insertmacro PS_RESTORE_SYSTEM_CONTEXT
 !macroend
 
 !macro customUnInit
-  !insertmacro PS_STOP_EXISTING_PRODUCT "un."
+  InitPluginsDir
+  File /oname=$PLUGINSDIR\PersonalSaferMaintenance.exe "${PROJECT_DIR}\broker\PersonalSaferBroker.exe"
+  nsExec::ExecToStack /TIMEOUT=90000 '"$PLUGINSDIR\PersonalSaferMaintenance.exe" --maintenance-stop --install-dir="$INSTDIR"'
+  Pop $0
+  Pop $1
+  StrCmp $0 "0" +3
+  MessageBox MB_ICONSTOP|MB_OK "PersonalSafer could not be stopped for removal.$\r$\n$\r$\nExit code: $0$\r$\n$1$\r$\n$\r$\nDetails: C:\ProgramData\PersonalSafer\log\broker-service.log"
+  Abort
 !macroend
 
 !macro customUnInstall
   !insertmacro PS_SET_NATIVE_SYSTEM_CONTEXT
-  nsExec::ExecToLog /TIMEOUT=15000 '"$SYSDIR\sc.exe" stop ${PS_BROKER_SERVICE_NAME}'
-  nsExec::ExecToLog /TIMEOUT=15000 '"$SYSDIR\sc.exe" delete ${PS_BROKER_SERVICE_NAME}'
   DeleteRegKey HKLM "${PS_SERVICE_KEY}"
   Delete /REBOOTOK "$SYSDIR\drivers\PersonalSafer.sys"
   !insertmacro PS_RESTORE_SYSTEM_CONTEXT

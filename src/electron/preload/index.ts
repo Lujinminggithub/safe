@@ -68,6 +68,7 @@ const api = {
 
   app: {
     getInfo: () => ipcRenderer.invoke('app:get-info'),
+    closeWindow: () => ipcRenderer.send('app:close-window'),
   },
 }
 

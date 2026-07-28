@@ -1,4 +1,3 @@
-import { app } from 'electron'
 import { createServer, type Server, type Socket } from 'node:net'
 import { join } from 'node:path'
 import { mkdirSync } from 'node:fs'
@@ -9,6 +8,7 @@ import { applyPolicyToKernel, getPersistedPolicy, initializePolicyStore, normali
 import { getTrustedUnlockInfo, trustedUnlock } from './trusted_unlock'
 import { adjudicateFile, invalidateFileVerdicts } from './file_content_adjudicator'
 import { processOutboundReady, pruneDeliveredTransactions, recoverOutboundTransactions } from './outbound_delivery'
+import { isPackagedRuntime, quitRuntime, runtimeResourcesPath } from './runtime'
 
 let brokerServer: Server | null = null
 let startedAt = 0
@@ -23,6 +23,99 @@ let recoveryStarted = false
 const brokerFileEvents: any[] = []
 const brokerNetEvents: any[] = []
 const MAX_BROKER_EVENTS = 512
+const FILE_EVENT_SIZE = 3648
+const NET_EVENT_SIZE = 5624
+const eventTypes = [
+  'unknown', 'file_create', 'file_write', 'file_read', 'file_delete', 'file_rename',
+  'network_connect', 'network_disconnect', 'http_request', 'http_response',
+  'ftp_command', 'registry_change', 'sni_capture', 'file_outbound_ready',
+]
+const actions = ['allowed', 'blocked', 'logged', 'quarantined']
+const directions = ['unknown', 'local', 'inbound', 'outbound']
+const channels = ['unknown', 'local', 'vmware', 'network_share', 'removable']
+
+function enumValue(values: string[], value: number, fallback = 'unknown'): string {
+  return values[value] || fallback
+}
+
+function utf16Field(buffer: Buffer, offset: number, capacity: number, length: number): string {
+  const characters = Math.min(length, capacity)
+  return buffer.subarray(offset, offset + characters * 2).toString('utf16le').split('\0', 1)[0]
+}
+
+function asciiField(buffer: Buffer, offset: number, capacity: number, length: number): string {
+  return buffer.subarray(offset, offset + Math.min(length, capacity)).toString('utf8').split('\0', 1)[0]
+}
+
+function normalizeRawPath(value: string): string {
+  const lower = value.toLowerCase()
+  if (lower.startsWith('\\??\\unc\\') || lower.startsWith('\\\\?\\unc\\')) {
+    return `\\\\${value.slice(8)}`
+  }
+  if (lower.startsWith('\\??\\') || lower.startsWith('\\\\?\\')) return value.slice(4)
+  if (lower.startsWith('\\systemroot\\')) {
+    return join(process.env.SystemRoot || 'C:\\Windows', value.slice(12))
+  }
+  return value
+}
+
+function parseRawFileEvent(value: unknown): any | null {
+  if (!Buffer.isBuffer(value) || value.length !== FILE_EVENT_SIZE) return null
+  const rawFileName = utf16Field(value, 544, 512, value.readUInt16LE(542))
+  const rawOriginalFileName = utf16Field(value, 1570, 512, value.readUInt16LE(1568))
+  const rawQuarantineFileName = utf16Field(value, 2596, 512, value.readUInt16LE(2594))
+  const timestamp = value.readBigInt64LE(8)
+  return {
+    hasEvent: true,
+    type: enumValue(eventTypes, value.readUInt32LE(0)),
+    processId: value.readUInt32LE(16),
+    processName: utf16Field(value, 22, 260, value.readUInt16LE(20)),
+    fileName: normalizeRawPath(rawFileName),
+    originalFileName: normalizeRawPath(rawOriginalFileName),
+    quarantineFileName: normalizeRawPath(rawQuarantineFileName),
+    rawFileName,
+    rawOriginalFileName,
+    rawQuarantineFileName,
+    fileSize: value.readUInt32LE(3620),
+    fileSizeHigh: value.readUInt32LE(3624),
+    lastWriteTimeLow: value.readUInt32LE(3628),
+    lastWriteTimeHigh: value.readUInt32LE(3632),
+    action: enumValue(actions, value.readUInt32LE(3636), 'logged'),
+    direction: enumValue(directions, value.readUInt32LE(3640)),
+    channel: enumValue(channels, value.readUInt32LE(3644)),
+    timestamp: Number(timestamp),
+    timestampMs: timestamp > 116444736000000000n
+      ? Number((timestamp - 116444736000000000n) / 10000n)
+      : 0,
+  }
+}
+
+function parseRawNetEvent(value: unknown): any | null {
+  if (!Buffer.isBuffer(value) || value.length !== NET_EVENT_SIZE) return null
+  const timestamp = value.readBigInt64LE(8)
+  const bodyLength = Math.min(value.readUInt16LE(3554), 2048)
+  return {
+    hasEvent: true,
+    type: enumValue(eventTypes, value.readUInt32LE(0)),
+    processId: value.readUInt32LE(16),
+    processName: utf16Field(value, 22, 256, value.readUInt16LE(20)),
+    remoteAddress: asciiField(value, 536, 128, value.readUInt16LE(534)),
+    localAddress: asciiField(value, 666, 128, value.readUInt16LE(664)),
+    url: utf16Field(value, 796, 1024, value.readUInt16LE(794)),
+    sniDomain: utf16Field(value, 2846, 256, value.readUInt16LE(2844)),
+    contentType: utf16Field(value, 3360, 64, value.readUInt16LE(3358)),
+    contentEncoding: utf16Field(value, 3490, 32, value.readUInt16LE(3488)),
+    bodyPreview: Buffer.from(value.subarray(3556, 3556 + bodyLength)),
+    protocol: value.readUInt8(5604),
+    remotePort: value.readUInt16LE(5606),
+    localPort: value.readUInt16LE(5608),
+    action: enumValue(actions, value.readUInt32LE(5612), 'logged'),
+    timestamp: Number(timestamp),
+    timestampMs: timestamp > 116444736000000000n
+      ? Number((timestamp - 116444736000000000n) / 10000n)
+      : 0,
+  }
+}
 
 function isRunningAsLocalSystem(): boolean {
   if (localSystemIdentity !== null) return localSystemIdentity
@@ -59,7 +152,7 @@ export function isSystemBrokerMode(): boolean {
 }
 
 function driverPath(): string | undefined {
-  return app.isPackaged ? join(process.resourcesPath, 'driver', 'PersonalSafer.sys') : undefined
+  return isPackagedRuntime() ? join(runtimeResourcesPath(), 'driver', 'PersonalSafer.sys') : undefined
 }
 
 function requireKernel(): { addon: any; kernel: any } {
@@ -203,26 +296,39 @@ function scheduleAdjudication(addon: any, kernel: any, event: any): void {
 function startBrokerEventPump(kernel: any): void {
   if (eventPumpActive) return
   eventPumpActive = true
+  console.log('[SystemBroker] raw event pump started')
   eventPumpPromise = (async () => {
+    let firstDrain = true
     while (eventPumpActive) {
       try {
         kernel.sendContentHeartbeat?.(getPersistedPolicy().policyGeneration)
       } catch {}
-      try { await kernel.waitForEvents?.(1000) } catch {}
+      // The packaged SYSTEM broker must not use the native AsyncWorker wait.
+      // Electron can terminate with STATUS_BREAKPOINT when that worker resolves
+      // after driver startup. Bounded polling keeps the event loop responsive.
+      await new Promise((resolve) => setTimeout(resolve, 250))
       if (!eventPumpActive) break
       try {
-        for (let i = 0; i < 8; ++i) {
-          const batch = kernel.readFileEventsBatch?.()
-          if (!batch?.hasEvent || !Array.isArray(batch.events)) break
-          appendBounded(brokerFileEvents, batch.events)
+        if (firstDrain) console.log('[SystemBroker] first raw file-event drain started')
+        for (let i = 0; i < 64; ++i) {
+          const rawEvent = kernel.readFileEventRaw?.()
+          if (!rawEvent) break
+          const event = parseRawFileEvent(rawEvent)
+          if (!event) throw new Error('INVALID_RAW_FILE_EVENT_ABI')
+          appendBounded(brokerFileEvents, [event])
           const addon = getAddon()
-          for (const event of batch.events) scheduleAdjudication(addon, kernel, event)
+          scheduleAdjudication(addon, kernel, event)
         }
-        for (let i = 0; i < 8; ++i) {
-          const batch = kernel.readNetEventsBatch?.()
-          if (!batch?.hasEvent || !Array.isArray(batch.events)) break
-          appendBounded(brokerNetEvents, batch.events)
+        if (firstDrain) console.log('[SystemBroker] first raw file-event drain completed')
+        for (let i = 0; i < 32; ++i) {
+          const rawEvent = kernel.readNetEventRaw?.()
+          if (!rawEvent) break
+          const event = parseRawNetEvent(rawEvent)
+          if (!event) throw new Error('INVALID_RAW_NET_EVENT_ABI')
+          appendBounded(brokerNetEvents, [event])
         }
+        if (firstDrain) console.log('[SystemBroker] first raw network-event drain completed')
+        firstDrain = false
       } catch (error) {
         console.warn('[SystemBroker] event drain failed:', error)
       }
@@ -320,7 +426,7 @@ async function dispatch(request: BrokerRequest): Promise<any> {
       return { success: true }
     }
     case 'service.shutdown':
-      setTimeout(() => app.quit(), 50)
+      setTimeout(() => quitRuntime(), 50)
       return { stopping: true }
     default:
       throw new Error('BROKER_METHOD_NOT_ALLOWED')
@@ -336,6 +442,15 @@ function handleConnection(socket: Socket): void {
   let input = ''
   let handled = false
   const timeout = setTimeout(() => socket.destroy(), 10_000)
+  const finishConnection = () => clearTimeout(timeout)
+  socket.once('error', (error: NodeJS.ErrnoException) => {
+    finishConnection()
+    if (!['ECONNRESET', 'EPIPE'].includes(error.code || '')) {
+      console.warn('[SystemBroker] client pipe error:', error.message)
+    }
+  })
+  socket.once('close', finishConnection)
+  socket.once('end', finishConnection)
   socket.on('data', (chunk) => {
     if (handled) return
     input += chunk
@@ -370,13 +485,13 @@ function handleConnection(socket: Socket): void {
 
 export async function startSystemBroker(): Promise<void> {
   if (brokerServer) return
-  if (app.isPackaged && !isRunningAsLocalSystem()) {
+  if (isPackagedRuntime() && !isRunningAsLocalSystem()) {
     throw new Error('SYSTEM_BROKER_REQUIRES_LOCAL_SYSTEM')
   }
   initializePolicyStore()
   startedAt = Date.now()
   try {
-    if (app.isPackaged) loadAndRestore()
+    if (isPackagedRuntime()) loadAndRestore()
   } catch (error: any) {
     console.error('[SystemBroker] startup restore failed:', error?.message || error)
   }

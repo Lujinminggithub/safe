@@ -27,6 +27,16 @@ Target version: `1.0.0.1`
   generation share one in-flight result.
 - The content worker checks source size before allocation and retains archive,
   extraction, PDF, OCR, regex, EDM, IDM, and classification resource limits.
+- Upgrade and uninstall maintenance is handled by the native broker host. It
+  launches a one-shot LocalSystem maintenance service, registers its maintenance
+  PID with the existing driver and directly unlocks protection, stops interactive
+  clients before the broker and driver, unloads the minifilter through FltLib,
+  and removes an existing installation before the new payload is written.
+- Driver unload now signals a dedicated kernel event before removing the control
+  device link, so event-wait IOCTLs release their remove locks before teardown.
+  If an older installed driver is already loaded without its control device, the
+  maintenance service returns reboot-required, schedules the old driver image for
+  boot-time removal, and the installer resumes from ProgramData through RunOnce.
 
 ## Automated evidence
 
@@ -50,7 +60,7 @@ replacement for the endpoint business corpus.
 Release driver and native addon builds passed. The signed driver passed Force
 Integrity and packaged-driver hash verification. The NSIS installer was generated
 at `dist/PersonalSafer Setup 1.0.0.1.exe` with SHA-256
-`1A604CD3BA06D378CA3973174C39EE8330698F69D61AD450C7F0FCA811C076EF`.
+`63DDE2D889D0A6C2ACAC91789C58643C4F7651E9667E8F23A2101BDC30F1D59C`.
 
 ## Remaining acceptance evidence
 

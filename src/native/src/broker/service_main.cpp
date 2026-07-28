@@ -1,12 +1,18 @@
 #include <windows.h>
+#include <fltuser.h>
+#include <tlhelp32.h>
 
 #include <cstdio>
 #include <string>
 #include <vector>
 
+#include "../dlp/ps_shared.h"
+
 namespace {
 
 constexpr wchar_t kServiceName[] = L"PersonalSaferBroker";
+constexpr wchar_t kMaintenanceServiceName[] = L"PersonalSaferMaintenance";
+constexpr wchar_t kDriverServiceName[] = L"PersonalSafer";
 constexpr wchar_t kBrokerPipePath[] = L"\\\\.\\pipe\\PersonalSafer\\Control";
 constexpr DWORD kBrokerStartupTimeoutMs = 30'000;
 SERVICE_STATUS_HANDLE g_statusHandle = nullptr;
@@ -14,6 +20,33 @@ SERVICE_STATUS g_status = {};
 HANDLE g_stopEvent = nullptr;
 HANDLE g_childProcess = nullptr;
 DWORD g_statusCheckpoint = 0;
+std::wstring g_maintenanceInstallDirectory;
+
+void ReportStatus(DWORD state, DWORD win32ExitCode = NO_ERROR, DWORD waitHint = 0);
+DWORD WINAPI ServiceControlHandler(DWORD control, DWORD eventType, void* eventData, void* context);
+
+class ScopedEnvironmentOverride {
+public:
+    ScopedEnvironmentOverride(const wchar_t* name, const std::wstring& value) : name_(name) {
+        const DWORD length = GetEnvironmentVariableW(name, nullptr, 0);
+        existed_ = length > 0;
+        if (existed_) {
+            std::vector<wchar_t> buffer(length, L'\0');
+            GetEnvironmentVariableW(name, buffer.data(), length);
+            previous_.assign(buffer.data());
+        }
+        SetEnvironmentVariableW(name, value.c_str());
+    }
+
+    ~ScopedEnvironmentOverride() {
+        SetEnvironmentVariableW(name_.c_str(), existed_ ? previous_.c_str() : nullptr);
+    }
+
+private:
+    std::wstring name_;
+    std::wstring previous_;
+    bool existed_ = false;
+};
 
 std::wstring ServiceLogPath() {
     std::vector<wchar_t> programData(32768, L'\0');
@@ -55,7 +88,613 @@ void LogServiceMessage(const std::wstring& message) {
     CloseHandle(file);
 }
 
-void ReportStatus(DWORD state, DWORD win32ExitCode = NO_ERROR, DWORD waitHint = 0) {
+bool EnablePrivilege(const wchar_t* privilegeName) {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(
+            GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token)) {
+        return false;
+    }
+    LUID luid = {};
+    bool enabled = false;
+    if (LookupPrivilegeValueW(nullptr, privilegeName, &luid)) {
+        TOKEN_PRIVILEGES privileges = {};
+        privileges.PrivilegeCount = 1;
+        privileges.Privileges[0].Luid = luid;
+        privileges.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        SetLastError(ERROR_SUCCESS);
+        AdjustTokenPrivileges(token, FALSE, &privileges, sizeof(privileges), nullptr, nullptr);
+        enabled = GetLastError() == ERROR_SUCCESS;
+    }
+    CloseHandle(token);
+    return enabled;
+}
+
+bool IsElevated() {
+    BOOL isMember = FALSE;
+    SID_IDENTIFIER_AUTHORITY authority = SECURITY_NT_AUTHORITY;
+    PSID administrators = nullptr;
+    if (AllocateAndInitializeSid(
+            &authority, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS,
+            0, 0, 0, 0, 0, 0, &administrators)) {
+        CheckTokenMembership(nullptr, administrators, &isMember);
+        FreeSid(administrators);
+    }
+    return isMember != FALSE;
+}
+
+bool IsRunningAsLocalSystem() {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
+    DWORD required = 0;
+    GetTokenInformation(token, TokenUser, nullptr, 0, &required);
+    std::vector<BYTE> buffer(required);
+    bool isSystem = false;
+    if (required > 0 && GetTokenInformation(
+            token, TokenUser, buffer.data(), required, &required)) {
+        BYTE systemSidBuffer[SECURITY_MAX_SID_SIZE] = {};
+        DWORD systemSidSize = sizeof(systemSidBuffer);
+        if (CreateWellKnownSid(
+                WinLocalSystemSid, nullptr, systemSidBuffer, &systemSidSize)) {
+            const auto* tokenUser = reinterpret_cast<const TOKEN_USER*>(buffer.data());
+            isSystem = EqualSid(tokenUser->User.Sid, systemSidBuffer) != FALSE;
+        }
+    }
+    CloseHandle(token);
+    return isSystem;
+}
+
+bool IsFilterLoaded() {
+    HANDLE findHandle = nullptr;
+    std::vector<BYTE> buffer(64 * 1024);
+    ULONG bytesReturned = 0;
+    HRESULT result = FilterFindFirst(
+        FilterFullInformation, buffer.data(), static_cast<DWORD>(buffer.size()),
+        &bytesReturned, &findHandle);
+    while (SUCCEEDED(result)) {
+        const auto* info = reinterpret_cast<const FILTER_FULL_INFORMATION*>(buffer.data());
+        const std::wstring name(
+            info->FilterNameBuffer, info->FilterNameLength / sizeof(wchar_t));
+        if (_wcsicmp(name.c_str(), kDriverServiceName) == 0) {
+            FilterFindClose(findHandle);
+            return true;
+        }
+        result = FilterFindNext(
+            findHandle, FilterFullInformation, buffer.data(),
+            static_cast<DWORD>(buffer.size()), &bytesReturned);
+    }
+    if (findHandle != nullptr) FilterFindClose(findHandle);
+    return false;
+}
+
+static const UCHAR kProtectControlToken[PS_PROTECT_CONTROL_TOKEN_LEN] = {
+    0x50,0x53,0x2D,0x42,0x4F,0x4F,0x54,0x2D,0x32,0x30,0x32,0x36,0x2D,0x56,0x31,0x2D,
+    0x71,0x37,0x4B,0x39,0x6D,0x32,0x52,0x34,0x78,0x38,0x54,0x33,0x63,0x35,0x4E,0x21
+};
+
+std::wstring ToKernelDevicePath(const std::wstring& input) {
+    if (input.empty() || _wcsnicmp(input.c_str(), L"\\Device\\", 8) == 0) return input;
+    std::wstring normalized = input;
+    while (normalized.size() > 3 &&
+           (normalized.back() == L'\\' || normalized.back() == L'/')) {
+        normalized.pop_back();
+    }
+    if (_wcsnicmp(normalized.c_str(), L"\\\\?\\", 4) == 0 ||
+        _wcsnicmp(normalized.c_str(), L"\\??\\", 4) == 0) {
+        normalized = normalized.substr(4);
+    }
+    if (normalized.size() >= 3 && normalized[1] == L':' && normalized[2] == L'\\') {
+        wchar_t drive[] = { normalized[0], L':', L'\0' };
+        std::vector<wchar_t> target(32768, L'\0');
+        if (QueryDosDeviceW(drive, target.data(), static_cast<DWORD>(target.size())) != 0) {
+            return std::wstring(target.data()) + normalized.substr(2);
+        }
+    }
+    return normalized;
+}
+
+bool CopyProtectPath(WCHAR* target, size_t targetChars, const std::wstring& value) {
+    const std::wstring kernelPath = ToKernelDevicePath(value);
+    if (kernelPath.empty() || kernelPath.size() >= targetChars || kernelPath[0] != L'\\') {
+        return false;
+    }
+    wmemcpy(target, kernelPath.c_str(), kernelPath.size());
+    target[kernelPath.size()] = L'\0';
+    return true;
+}
+
+enum class DirectUnlockResult {
+    Succeeded,
+    Failed,
+    DeviceUnavailable
+};
+
+DirectUnlockResult SendDirectMaintenanceUnlock(const std::wstring& installDirectory) {
+    if (installDirectory.empty()) return DirectUnlockResult::Failed;
+    HANDLE device = CreateFileW(
+        L"\\\\.\\PersonalSafer", GENERIC_READ | GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (device == INVALID_HANDLE_VALUE) {
+        const DWORD openError = GetLastError();
+        LogServiceMessage(
+            L"Direct maintenance device open failed. win32=" + std::to_wstring(openError));
+        return openError == ERROR_NO_SUCH_DEVICE || openError == ERROR_FILE_NOT_FOUND
+            ? DirectUnlockResult::DeviceUnavailable
+            : DirectUnlockResult::Failed;
+    }
+
+    std::vector<wchar_t> windowsDirectory(32768, L'\0');
+    const UINT windowsLength = GetWindowsDirectoryW(
+        windowsDirectory.data(), static_cast<UINT>(windowsDirectory.size()));
+    std::wstring normalizedInstall = installDirectory;
+    while (normalizedInstall.size() > 3 &&
+           (normalizedInstall.back() == L'\\' || normalizedInstall.back() == L'/')) {
+        normalizedInstall.pop_back();
+    }
+    const std::wstring clientPath = normalizedInstall + L"\\PersonalSafer.exe";
+    const std::wstring driverPath = windowsLength > 0 && windowsLength < windowsDirectory.size()
+        ? std::wstring(windowsDirectory.data(), windowsLength)
+            + L"\\System32\\drivers\\PersonalSafer.sys"
+        : std::wstring();
+
+    PS_PROTECT_CONTROL control = {};
+    control.Version = PS_PROTECT_VERSION;
+    control.Action = PS_PROTECT_CONTROL_INITIALIZE;
+    control.ProcessId = GetCurrentProcessId();
+    memcpy(control.Token, kProtectControlToken, sizeof(control.Token));
+    bool initialized = CopyProtectPath(
+        control.InstallDirectory, _countof(control.InstallDirectory), normalizedInstall) &&
+        CopyProtectPath(control.ProcessImage, _countof(control.ProcessImage), clientPath) &&
+        CopyProtectPath(control.DriverPath, _countof(control.DriverPath), driverPath);
+    DWORD bytesReturned = 0;
+    if (initialized) {
+        initialized = DeviceIoControl(
+            device, IOCTL_PS_PROTECT_CONTROL, &control, sizeof(control),
+            nullptr, 0, &bytesReturned, nullptr) != FALSE;
+    }
+    if (!initialized) {
+        LogServiceMessage(
+            L"Direct maintenance PID registration failed. win32="
+            + std::to_wstring(GetLastError()));
+        SecureZeroMemory(&control, sizeof(control));
+        CloseHandle(device);
+        return DirectUnlockResult::Failed;
+    }
+
+    SecureZeroMemory(&control, sizeof(control));
+    control.Version = PS_PROTECT_VERSION;
+    control.Action = PS_PROTECT_CONTROL_UNLOCK;
+    control.ProcessId = GetCurrentProcessId();
+    memcpy(control.Token, kProtectControlToken, sizeof(control.Token));
+    const bool unlocked = DeviceIoControl(
+        device, IOCTL_PS_PROTECT_CONTROL, &control, sizeof(control),
+        nullptr, 0, &bytesReturned, nullptr) != FALSE;
+    const DWORD unlockError = unlocked ? ERROR_SUCCESS : GetLastError();
+    SecureZeroMemory(&control, sizeof(control));
+    CloseHandle(device);
+    LogServiceMessage(unlocked
+        ? L"Direct LocalSystem maintenance unlock succeeded."
+        : L"Direct LocalSystem maintenance unlock failed. win32="
+            + std::to_wstring(unlockError));
+    return unlocked ? DirectUnlockResult::Succeeded : DirectUnlockResult::Failed;
+}
+
+bool AppendPendingDeleteOperation(const std::wstring& driverPath) {
+    constexpr wchar_t kSessionManagerKey[] =
+        L"SYSTEM\\CurrentControlSet\\Control\\Session Manager";
+    constexpr wchar_t kPendingOperationsValue[] = L"PendingFileRenameOperations";
+    HKEY key = nullptr;
+    LONG result = RegOpenKeyExW(
+        HKEY_LOCAL_MACHINE, kSessionManagerKey, 0,
+        KEY_QUERY_VALUE | KEY_SET_VALUE, &key);
+    if (result != ERROR_SUCCESS) {
+        LogServiceMessage(
+            L"Unable to open Session Manager recovery state. win32="
+            + std::to_wstring(result));
+        return false;
+    }
+
+    DWORD type = 0;
+    DWORD existingBytes = 0;
+    result = RegQueryValueExW(
+        key, kPendingOperationsValue, nullptr, &type, nullptr, &existingBytes);
+    if (result != ERROR_SUCCESS && result != ERROR_FILE_NOT_FOUND) {
+        RegCloseKey(key);
+        LogServiceMessage(
+            L"Unable to query pending reboot operations. win32="
+            + std::to_wstring(result));
+        return false;
+    }
+    if (result == ERROR_SUCCESS && type != REG_MULTI_SZ) {
+        RegCloseKey(key);
+        LogServiceMessage(L"Pending reboot operations have an unexpected registry type.");
+        return false;
+    }
+
+    std::vector<wchar_t> operations;
+    if (result == ERROR_SUCCESS && existingBytes >= sizeof(wchar_t)) {
+        operations.resize(existingBytes / sizeof(wchar_t));
+        DWORD bytesRead = existingBytes;
+        result = RegQueryValueExW(
+            key, kPendingOperationsValue, nullptr, &type,
+            reinterpret_cast<LPBYTE>(operations.data()), &bytesRead);
+        if (result != ERROR_SUCCESS) {
+            RegCloseKey(key);
+            LogServiceMessage(
+                L"Unable to read pending reboot operations. win32="
+                + std::to_wstring(result));
+            return false;
+        }
+        operations.resize(bytesRead / sizeof(wchar_t));
+        if (operations.empty() || operations.back() != L'\0') {
+            RegCloseKey(key);
+            LogServiceMessage(L"Pending reboot operations are not properly terminated.");
+            return false;
+        }
+        // Remove only the final list terminator. Other trailing NULs may be the
+        // empty destination of an existing delete operation and must be kept.
+        operations.pop_back();
+    }
+
+    const std::wstring nativeDriverPath = L"\\??\\" + driverPath;
+    operations.insert(operations.end(), nativeDriverPath.begin(), nativeDriverPath.end());
+    operations.push_back(L'\0'); // Source path terminator.
+    operations.push_back(L'\0'); // Empty destination means delete at reboot.
+    operations.push_back(L'\0'); // REG_MULTI_SZ list terminator.
+
+    result = RegSetValueExW(
+        key, kPendingOperationsValue, 0, REG_MULTI_SZ,
+        reinterpret_cast<const BYTE*>(operations.data()),
+        static_cast<DWORD>(operations.size() * sizeof(wchar_t)));
+    RegCloseKey(key);
+    if (result != ERROR_SUCCESS) {
+        LogServiceMessage(
+            L"Unable to register boot-time driver removal. win32="
+            + std::to_wstring(result));
+        return false;
+    }
+    LogServiceMessage(
+        L"Driver removal registered directly with Session Manager: " + driverPath);
+    return true;
+}
+
+bool ScheduleDriverRemovalAtReboot() {
+    std::vector<wchar_t> systemDirectory(32768, L'\0');
+    const UINT length = GetSystemDirectoryW(
+        systemDirectory.data(), static_cast<UINT>(systemDirectory.size()));
+    if (length == 0 || length >= systemDirectory.size()) {
+        LogServiceMessage(L"Unable to resolve the system driver directory for reboot recovery.");
+        return false;
+    }
+    const std::wstring driverPath = std::wstring(systemDirectory.data(), length)
+        + L"\\drivers\\PersonalSafer.sys";
+    if (MoveFileExW(driverPath.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT)) {
+        LogServiceMessage(L"Driver removal scheduled for the next reboot: " + driverPath);
+        return true;
+    }
+    const DWORD error = GetLastError();
+    if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) {
+        LogServiceMessage(L"Driver file is already absent; reboot is still required to clear the loaded filter.");
+        return true;
+    }
+    LogServiceMessage(
+        L"MoveFileEx reboot scheduling was blocked. win32=" + std::to_wstring(error)
+        + L"; using direct Session Manager registration.");
+    return AppendPendingDeleteOperation(driverPath);
+}
+
+bool RequestMaintenanceUnlock() {
+    if (!WaitNamedPipeW(kBrokerPipePath, 5'000)) return false;
+    HANDLE pipe = CreateFileW(
+        kBrokerPipePath, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+        OPEN_EXISTING, 0, nullptr);
+    if (pipe == INVALID_HANDLE_VALUE) return false;
+
+    const char request[] =
+        "{\"version\":1,\"id\":\"native-maintenance\",\"method\":\"protection.unlock\","
+        "\"params\":{\"ttlSeconds\":120}}\n";
+    DWORD written = 0;
+    bool success = WriteFile(
+        pipe, request, static_cast<DWORD>(sizeof(request) - 1), &written, nullptr) != FALSE;
+    std::string response;
+    const ULONGLONG deadline = GetTickCount64() + 5'000;
+    while (success && GetTickCount64() < deadline) {
+        DWORD available = 0;
+        if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, &available, nullptr)) {
+            success = false;
+            break;
+        }
+        if (available > 0) {
+            std::vector<char> buffer(static_cast<size_t>(available) + 1, '\0');
+            DWORD read = 0;
+            success = ReadFile(pipe, buffer.data(), available, &read, nullptr) != FALSE;
+            if (success) response.append(buffer.data(), read);
+            if (response.find('\n') != std::string::npos) break;
+        }
+        Sleep(25);
+    }
+    CloseHandle(pipe);
+    const bool unlocked = success &&
+        response.find("\"id\":\"native-maintenance\"") != std::string::npos &&
+        response.find("\"success\":true") != std::string::npos;
+    LogServiceMessage(unlocked
+        ? L"Maintenance protection unlock accepted by broker."
+        : L"Maintenance protection unlock through broker was unavailable.");
+    return unlocked;
+}
+
+bool RunInstalledMaintenanceUnlock(const std::wstring& installDirectory) {
+    if (installDirectory.empty()) return false;
+    const std::wstring executable = installDirectory + L"\\PersonalSafer.exe";
+    if (GetFileAttributesW(executable.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
+    const std::wstring outputDirectory = ServiceLogPath() + L".maintenance";
+    std::wstring commandLine = L"\"" + executable
+        + L"\" --ps-maintenance-action=unlock --ps-maintenance-out=\""
+        + outputDirectory + L"\"";
+    std::vector<wchar_t> mutableCommand(commandLine.begin(), commandLine.end());
+    mutableCommand.push_back(L'\0');
+    STARTUPINFOW startup = {};
+    PROCESS_INFORMATION process = {};
+    startup.cb = sizeof(startup);
+    if (!CreateProcessW(
+            executable.c_str(), mutableCommand.data(), nullptr, nullptr, FALSE,
+            CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, nullptr,
+            installDirectory.c_str(), &startup, &process)) {
+        return false;
+    }
+    CloseHandle(process.hThread);
+    const DWORD waitResult = WaitForSingleObject(process.hProcess, 15'000);
+    DWORD exitCode = ERROR_TIMEOUT;
+    if (waitResult == WAIT_OBJECT_0) GetExitCodeProcess(process.hProcess, &exitCode);
+    else TerminateProcess(process.hProcess, ERROR_TIMEOUT);
+    CloseHandle(process.hProcess);
+    LogServiceMessage(
+        L"Installed maintenance unlock exit=" + std::to_wstring(exitCode));
+    return waitResult == WAIT_OBJECT_0 && exitCode == 0;
+}
+
+bool StopInteractiveClients() {
+    EnablePrivilege(L"SeDebugPrivilege");
+    const ULONGLONG deadline = GetTickCount64() + 15'000;
+    while (GetTickCount64() < deadline) {
+        bool found = false;
+        HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snapshot == INVALID_HANDLE_VALUE) return false;
+        PROCESSENTRY32W entry = {};
+        entry.dwSize = sizeof(entry);
+        if (Process32FirstW(snapshot, &entry)) {
+            do {
+                if (_wcsicmp(entry.szExeFile, L"PersonalSafer.exe") != 0) continue;
+                DWORD sessionId = 0;
+                if (!ProcessIdToSessionId(entry.th32ProcessID, &sessionId) || sessionId == 0) {
+                    continue;
+                }
+                found = true;
+                HANDLE process = OpenProcess(
+                    PROCESS_TERMINATE | SYNCHRONIZE, FALSE, entry.th32ProcessID);
+                if (process != nullptr) {
+                    LogServiceMessage(
+                        L"Stopping interactive client. pid="
+                        + std::to_wstring(entry.th32ProcessID));
+                    TerminateProcess(process, ERROR_PROCESS_ABORTED);
+                    WaitForSingleObject(process, 5'000);
+                    CloseHandle(process);
+                }
+            } while (Process32NextW(snapshot, &entry));
+        }
+        CloseHandle(snapshot);
+        if (!found) return true;
+        Sleep(100);
+    }
+    return false;
+}
+
+bool StopServiceNative(const wchar_t* serviceName, bool removeService) {
+    SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+    if (scm == nullptr) return false;
+    SC_HANDLE service = OpenServiceW(
+        scm, serviceName,
+        SERVICE_QUERY_STATUS | SERVICE_STOP | SERVICE_CHANGE_CONFIG | DELETE);
+    if (service == nullptr) {
+        const DWORD error = GetLastError();
+        CloseServiceHandle(scm);
+        return error == ERROR_SERVICE_DOES_NOT_EXIST;
+    }
+
+    ChangeServiceConfigW(
+        service, SERVICE_NO_CHANGE, SERVICE_DISABLED, SERVICE_NO_CHANGE,
+        nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+    if (_wcsicmp(serviceName, kServiceName) == 0) {
+        SERVICE_FAILURE_ACTIONSW failureActions = {};
+        ChangeServiceConfig2W(service, SERVICE_CONFIG_FAILURE_ACTIONS, &failureActions);
+    }
+
+    SERVICE_STATUS_PROCESS status = {};
+    DWORD bytesNeeded = 0;
+    if (QueryServiceStatusEx(
+            service, SC_STATUS_PROCESS_INFO, reinterpret_cast<LPBYTE>(&status),
+            sizeof(status), &bytesNeeded) && status.dwCurrentState != SERVICE_STOPPED) {
+        SERVICE_STATUS controlStatus = {};
+        ControlService(service, SERVICE_CONTROL_STOP, &controlStatus);
+        const ULONGLONG deadline = GetTickCount64() + 20'000;
+        do {
+            Sleep(100);
+            QueryServiceStatusEx(
+                service, SC_STATUS_PROCESS_INFO, reinterpret_cast<LPBYTE>(&status),
+                sizeof(status), &bytesNeeded);
+        } while (status.dwCurrentState != SERVICE_STOPPED && GetTickCount64() < deadline);
+    }
+    const bool stopped = status.dwCurrentState == SERVICE_STOPPED;
+    const bool removed = !removeService || (stopped && DeleteService(service) != FALSE) ||
+        GetLastError() == ERROR_SERVICE_MARKED_FOR_DELETE;
+    CloseServiceHandle(service);
+    CloseServiceHandle(scm);
+    return stopped && removed;
+}
+
+int RunMaintenanceStopAsSystem(const std::wstring& installDirectory) {
+    LogServiceMessage(L"LocalSystem maintenance stop requested.");
+    if (!IsRunningAsLocalSystem()) {
+        LogServiceMessage(L"Maintenance worker is not running as LocalSystem.");
+        return ERROR_ELEVATION_REQUIRED;
+    }
+
+    const bool filterLoaded = IsFilterLoaded();
+    if (filterLoaded) {
+        const DirectUnlockResult directUnlock = SendDirectMaintenanceUnlock(installDirectory);
+        if (directUnlock == DirectUnlockResult::DeviceUnavailable) {
+            LogServiceMessage(
+                L"The minifilter is loaded but its control device is missing; reboot recovery is required.");
+            return ScheduleDriverRemovalAtReboot() ? ERROR_SUCCESS_REBOOT_REQUIRED : ERROR_ACCESS_DENIED;
+        }
+        if (directUnlock != DirectUnlockResult::Succeeded &&
+            !RunInstalledMaintenanceUnlock(installDirectory) &&
+            !RequestMaintenanceUnlock()) {
+            LogServiceMessage(L"Unable to unlock driver protection before stopping the client.");
+            return ERROR_ACCESS_DENIED;
+        }
+    }
+    if (!StopInteractiveClients()) {
+        LogServiceMessage(L"Interactive PersonalSafer client processes did not stop.");
+        return ERROR_PROCESS_ABORTED;
+    }
+    if (!StopServiceNative(kServiceName, true)) {
+        LogServiceMessage(L"Broker service did not stop cleanly.");
+        return ERROR_SERVICE_REQUEST_TIMEOUT;
+    }
+
+    if (filterLoaded) {
+        EnablePrivilege(L"SeLoadDriverPrivilege");
+        const HRESULT unloadResult = FilterUnload(kDriverServiceName);
+        const ULONGLONG deadline = GetTickCount64() + 20'000;
+        while (IsFilterLoaded() && GetTickCount64() < deadline) Sleep(100);
+        if (IsFilterLoaded()) {
+            wchar_t message[128] = {};
+            swprintf_s(message, L"FilterUnload failed. hresult=0x%08lX", unloadResult);
+            LogServiceMessage(message);
+            return ERROR_SERVICE_REQUEST_TIMEOUT;
+        }
+    }
+    if (!StopServiceNative(kDriverServiceName, false)) {
+        LogServiceMessage(L"Driver service did not reach the stopped state.");
+        return ERROR_SERVICE_REQUEST_TIMEOUT;
+    }
+    LogServiceMessage(L"Native maintenance stop completed.");
+    return 0;
+}
+
+void WINAPI MaintenanceServiceMain(DWORD, wchar_t**) {
+    g_statusHandle = RegisterServiceCtrlHandlerExW(
+        kMaintenanceServiceName, ServiceControlHandler, nullptr);
+    if (g_statusHandle == nullptr) return;
+    ReportStatus(SERVICE_START_PENDING, NO_ERROR, 60'000);
+    const DWORD result = static_cast<DWORD>(
+        RunMaintenanceStopAsSystem(g_maintenanceInstallDirectory));
+    ReportStatus(SERVICE_STOPPED, result);
+}
+
+int RunMaintenanceThroughScm(const std::wstring& installDirectory) {
+    LogServiceMessage(L"Native maintenance launcher requested.");
+    if (!IsElevated()) {
+        LogServiceMessage(L"Native maintenance launcher requires elevation.");
+        return ERROR_ELEVATION_REQUIRED;
+    }
+
+    std::vector<wchar_t> modulePath(32768, L'\0');
+    const DWORD moduleLength = GetModuleFileNameW(
+        nullptr, modulePath.data(), static_cast<DWORD>(modulePath.size()));
+    if (moduleLength == 0 || moduleLength >= modulePath.size()) return GetLastError();
+
+    std::vector<wchar_t> programData(32768, L'\0');
+    const DWORD programDataLength = GetEnvironmentVariableW(
+        L"ProgramData", programData.data(), static_cast<DWORD>(programData.size()));
+    const std::wstring programDataRoot =
+        programDataLength > 0 && programDataLength < programData.size()
+        ? std::wstring(programData.data(), programDataLength)
+        : L"C:\\ProgramData";
+    const std::wstring productDirectory = programDataRoot + L"\\PersonalSafer";
+    const std::wstring maintenanceDirectory = productDirectory + L"\\maintenance";
+    CreateDirectoryW(productDirectory.c_str(), nullptr);
+    CreateDirectoryW(maintenanceDirectory.c_str(), nullptr);
+    const std::wstring workerPath = maintenanceDirectory
+        + L"\\PersonalSaferMaintenance-" + std::to_wstring(GetCurrentProcessId()) + L".exe";
+    if (!CopyFileW(modulePath.data(), workerPath.c_str(), FALSE)) {
+        const DWORD error = GetLastError();
+        LogServiceMessage(L"Unable to stage maintenance worker. win32=" + std::to_wstring(error));
+        return static_cast<int>(error);
+    }
+    const std::wstring binaryPath = L"\"" + workerPath
+        + L"\" --maintenance-service --install-dir=\"" + installDirectory + L"\"";
+
+    SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_ALL_ACCESS);
+    if (scm == nullptr) {
+        const DWORD error = GetLastError();
+        DeleteFileW(workerPath.c_str());
+        return static_cast<int>(error);
+    }
+    SC_HANDLE stale = OpenServiceW(
+        scm, kMaintenanceServiceName, SERVICE_STOP | SERVICE_QUERY_STATUS | DELETE);
+    if (stale != nullptr) {
+        SERVICE_STATUS ignored = {};
+        ControlService(stale, SERVICE_CONTROL_STOP, &ignored);
+        DeleteService(stale);
+        CloseServiceHandle(stale);
+        Sleep(250);
+    }
+
+    SC_HANDLE service = nullptr;
+    const ULONGLONG createDeadline = GetTickCount64() + 10'000;
+    do {
+        service = CreateServiceW(
+            scm, kMaintenanceServiceName, L"PersonalSafer maintenance worker",
+            SERVICE_START | SERVICE_QUERY_STATUS | DELETE,
+            SERVICE_WIN32_OWN_PROCESS, SERVICE_DEMAND_START, SERVICE_ERROR_NORMAL,
+            binaryPath.c_str(), nullptr, nullptr, nullptr, nullptr, nullptr);
+        if (service != nullptr || GetLastError() != ERROR_SERVICE_MARKED_FOR_DELETE) break;
+        Sleep(100);
+    } while (GetTickCount64() < createDeadline);
+    if (service == nullptr) {
+        const DWORD error = GetLastError();
+        CloseServiceHandle(scm);
+        DeleteFileW(workerPath.c_str());
+        LogServiceMessage(L"Unable to create maintenance service. win32=" + std::to_wstring(error));
+        return static_cast<int>(error);
+    }
+
+    if (!StartServiceW(service, 0, nullptr)) {
+        const DWORD error = GetLastError();
+        DeleteService(service);
+        CloseServiceHandle(service);
+        CloseServiceHandle(scm);
+        DeleteFileW(workerPath.c_str());
+        LogServiceMessage(L"Unable to start maintenance service. win32=" + std::to_wstring(error));
+        return static_cast<int>(error);
+    }
+
+    SERVICE_STATUS_PROCESS status = {};
+    DWORD bytesNeeded = 0;
+    const ULONGLONG deadline = GetTickCount64() + 75'000;
+    do {
+        QueryServiceStatusEx(
+            service, SC_STATUS_PROCESS_INFO, reinterpret_cast<LPBYTE>(&status),
+            sizeof(status), &bytesNeeded);
+        if (status.dwCurrentState == SERVICE_STOPPED) break;
+        Sleep(100);
+    } while (GetTickCount64() < deadline);
+
+    int result = status.dwCurrentState == SERVICE_STOPPED
+        ? static_cast<int>(status.dwWin32ExitCode)
+        : static_cast<int>(ERROR_SERVICE_REQUEST_TIMEOUT);
+    DeleteService(service);
+    CloseServiceHandle(service);
+    CloseServiceHandle(scm);
+    const ULONGLONG deleteDeadline = GetTickCount64() + 5'000;
+    while (!DeleteFileW(workerPath.c_str()) && GetTickCount64() < deleteDeadline) Sleep(50);
+    LogServiceMessage(L"Native maintenance service completed. win32=" + std::to_wstring(result));
+    return result;
+}
+
+void ReportStatus(DWORD state, DWORD win32ExitCode, DWORD waitHint) {
     g_status.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
     g_status.dwCurrentState = state;
     g_status.dwWin32ExitCode = win32ExitCode;
@@ -87,9 +726,20 @@ bool StartBrokerChild(DWORD& errorCode) {
     const std::wstring brokerDirectory = ModuleDirectory();
     const std::wstring installDirectory = ParentDirectory(ParentDirectory(brokerDirectory));
     const std::wstring executable = installDirectory + L"\\PersonalSafer.exe";
-    std::wstring commandLine = L"\"" + executable + L"\" --ps-broker=1";
+    const std::wstring resourcesDirectory = installDirectory + L"\\resources";
+    const std::wstring brokerEntry =
+        resourcesDirectory + L"\\broker-runtime\\broker_entry.js";
+    std::wstring commandLine = L"\"" + executable + L"\" \"" + brokerEntry + L"\"";
     std::vector<wchar_t> mutableCommand(commandLine.begin(), commandLine.end());
     mutableCommand.push_back(L'\0');
+
+    ScopedEnvironmentOverride runAsNode(L"ELECTRON_RUN_AS_NODE", L"1");
+    ScopedEnvironmentOverride brokerMode(L"PS_SYSTEM_BROKER", L"1");
+    ScopedEnvironmentOverride packagedMode(L"PS_SYSTEM_BROKER_PACKAGED", L"1");
+    ScopedEnvironmentOverride resourcesPath(L"PS_RESOURCES_PATH", resourcesDirectory);
+    ScopedEnvironmentOverride executablePath(L"PS_EXECUTABLE_PATH", executable);
+    ScopedEnvironmentOverride userDataPath(
+        L"PS_USER_DATA_PATH", ParentDirectory(ParentDirectory(ServiceLogPath())));
 
     STARTUPINFOW startup = {};
     PROCESS_INFORMATION process = {};
@@ -102,6 +752,7 @@ bool StartBrokerChild(DWORD& errorCode) {
         errorCode = GetLastError();
         LogServiceMessage(
             L"CreateProcess failed. executable=" + executable
+            + L" entry=" + brokerEntry
             + L" win32=" + std::to_wstring(errorCode));
         return false;
     }
@@ -110,7 +761,8 @@ bool StartBrokerChild(DWORD& errorCode) {
     errorCode = NO_ERROR;
     LogServiceMessage(
         L"Broker child started. pid=" + std::to_wstring(process.dwProcessId)
-        + L" executable=" + executable);
+        + L" executable=" + executable + L" entry=" + brokerEntry
+        + L" runtime=node");
     return true;
 }
 
@@ -228,10 +880,34 @@ void WINAPI ServiceMain(DWORD, wchar_t**) {
 
 } // namespace
 
-int wmain() {
+int wmain(int argc, wchar_t** argv) {
+    std::wstring installDirectory;
+    constexpr wchar_t prefix[] = L"--install-dir=";
+    for (int index = 1; index < argc; ++index) {
+        if (_wcsnicmp(argv[index], prefix, _countof(prefix) - 1) == 0) {
+            installDirectory = argv[index] + _countof(prefix) - 1;
+        }
+    }
+    if (argc >= 2 && _wcsicmp(argv[1], L"--maintenance-stop") == 0) {
+        return RunMaintenanceThroughScm(installDirectory);
+    }
+    if (argc >= 2 && _wcsicmp(argv[1], L"--maintenance-service") == 0) {
+        g_maintenanceInstallDirectory = installDirectory;
+        SERVICE_TABLE_ENTRYW maintenanceTable[] = {
+            { const_cast<wchar_t*>(kMaintenanceServiceName), MaintenanceServiceMain },
+            { nullptr, nullptr },
+        };
+        if (StartServiceCtrlDispatcherW(maintenanceTable)) return 0;
+        return static_cast<int>(GetLastError());
+    }
+    LogServiceMessage(L"Service host process entry.");
     SERVICE_TABLE_ENTRYW serviceTable[] = {
         { const_cast<wchar_t*>(kServiceName), ServiceMain },
         { nullptr, nullptr },
     };
-    return StartServiceCtrlDispatcherW(serviceTable) ? 0 : static_cast<int>(GetLastError());
+    if (StartServiceCtrlDispatcherW(serviceTable)) return 0;
+    const DWORD errorCode = GetLastError();
+    LogServiceMessage(
+        L"StartServiceCtrlDispatcher failed. win32=" + std::to_wstring(errorCode));
+    return static_cast<int>(errorCode);
 }

@@ -57,7 +57,7 @@ node scripts/test-content-scanner.js
 - 内容语料门禁增加损坏 Office/ZIP、损坏 7z、截断 PDF 和超限图片拒绝测试。
 - 8 个合成敏感/非敏感样本的防回归基线达到 precision `1.00`、recall `1.00`；正式业务黄金语料仍需单独验收。
 - ECharts 升级到 6.1，移除未使用的 Vue-ECharts；`npm audit --omit=dev` 报告生产依赖漏洞为 0。
-- 测试签名安装包 `PersonalSafer Setup 1.0.0.1.exe` 构建成功，SHA-256 为 `1A604CD3BA06D378CA3973174C39EE8330698F69D61AD450C7F0FCA811C076EF`。
+- 测试签名安装包 `PersonalSafer Setup 1.0.0.1.exe` 构建成功；SYSTEM 服务使用 `ELECTRON_RUN_AS_NODE` 独立 broker 入口，升级和卸载由一次性 LocalSystem 原生维护服务向现有驱动登记维护 PID并直接关闭自保，再依次停止客户端、broker 并通过 FltLib 卸载 minifilter，旧客户端和 broker 解锁仅作为后备；驱动卸载会先唤醒事件等待 IOCTL 再删除控制设备链接，旧版本若已进入“过滤器仍加载但设备不存在”的不完整卸载状态，安装器会直接登记 Session Manager 的重启删除任务并通过 RunOnce 自动续装，避免受保护驱动文件拒绝 `MoveFileEx`；SYSTEM broker 使用普通自动启动而非延迟自动启动，客户端状态探测在启动窗口内持续重试；发现旧安装时先调用旧卸载器再写入新文件；策略 IPC 在 contextBridge 前转换为纯 JSON DTO；SHA-256 为 `63DDE2D889D0A6C2ACAC91789C58643C4F7651E9667E8F23A2101BDC30F1D59C`。
 
 ## 待验收
 

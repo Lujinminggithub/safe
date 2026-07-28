@@ -6,9 +6,9 @@
  *   - 打包应用：安装目录下的 log/（exe 所在目录，requireAdministrator 可写）
  *   - 开发模式：userData/log/（避免写入项目目录/系统目录）
  */
-import { app } from 'electron'
 import { join, dirname } from 'path'
 import { mkdirSync, createWriteStream, openSync, WriteStream } from 'fs'
+import { isPackagedRuntime, runtimePath } from './runtime'
 
 let stream: WriteStream | null = null
 let activeLogDir = ''
@@ -17,10 +17,10 @@ let activeLogDir = ''
 function candidateDirs(): string[] {
   const dirs: string[] = []
   try {
-    if (app.isPackaged) dirs.push(join(dirname(app.getPath('exe')), 'log'))
+    if (isPackagedRuntime()) dirs.push(join(dirname(runtimePath('exe')), 'log'))
   } catch { /* ignore */ }
-  try { dirs.push(join(app.getPath('userData'), 'log')) } catch { /* ignore */ }
-  try { dirs.push(join(app.getPath('temp'), 'PersonalSafer', 'log')) } catch { /* ignore */ }
+  try { dirs.push(join(runtimePath('userData'), 'log')) } catch { /* ignore */ }
+  try { dirs.push(join(runtimePath('temp'), 'PersonalSafer', 'log')) } catch { /* ignore */ }
   return dirs
 }
 
@@ -98,4 +98,3 @@ export function initLogger(): void {
     origWarn('[Logger] 无法创建日志文件（所有候选目录均不可写）:', lastErr && (lastErr.message || lastErr))
   }
 }
-

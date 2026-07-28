@@ -55,6 +55,7 @@ declare global {
       }
       app: {
         getInfo: () => Promise<{ version: string; platform: string; arch: string }>
+        closeWindow: () => void
       }
     }
   }

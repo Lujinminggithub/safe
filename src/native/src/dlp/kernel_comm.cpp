@@ -1257,6 +1257,20 @@ Napi::Value ReadFileEvent(const Napi::CallbackInfo& info) {
     return o;
 }
 
+Napi::Value ReadFileEventRaw(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    if (!g_commState.isConnected) return env.Null();
+
+    DLP_FILE_EVENT event = {};
+    DWORD bytesReturned = 0;
+    const BOOL ok = DeviceIoControl(
+        g_commState.deviceHandle, IOCTL_PS_FILE_EVENT,
+        nullptr, 0, &event, sizeof(event), &bytesReturned, nullptr);
+    if (!ok || bytesReturned != sizeof(event)) return env.Null();
+    return Napi::Buffer<unsigned char>::Copy(
+        env, reinterpret_cast<const unsigned char*>(&event), sizeof(event));
+}
+
 Napi::Value ReadFileEventsBatch(const Napi::CallbackInfo& info) {
     Napi::Env env = info.Env();
     Napi::Object result = Napi::Object::New(env);
@@ -1391,6 +1405,20 @@ Napi::Value ReadNetEvent(const Napi::CallbackInfo& info) {
     return o;
 }
 
+Napi::Value ReadNetEventRaw(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    if (!g_commState.isConnected) return env.Null();
+
+    DLP_NET_EVENT event = {};
+    DWORD bytesReturned = 0;
+    const BOOL ok = DeviceIoControl(
+        g_commState.deviceHandle, IOCTL_PS_NET_EVENT,
+        nullptr, 0, &event, sizeof(event), &bytesReturned, nullptr);
+    if (!ok || bytesReturned != sizeof(event)) return env.Null();
+    return Napi::Buffer<unsigned char>::Copy(
+        env, reinterpret_cast<const unsigned char*>(&event), sizeof(event));
+}
+
 Napi::Value ReadNetEventsBatch(const Napi::CallbackInfo& info) {
     Napi::Env env = info.Env();
     Napi::Object result = Napi::Object::New(env);
@@ -1489,8 +1517,10 @@ Napi::Object InitKernelCommAddon(Napi::Env env, Napi::Object exports) {
     exports.Set("normalizeFilePath", Napi::Function::New(env, NormalizeFilePathForJs));
     exports.Set("deliverOutboundFile", Napi::Function::New(env, DeliverOutboundFile));
     exports.Set("readFileEvent", Napi::Function::New(env, ReadFileEvent));
+    exports.Set("readFileEventRaw", Napi::Function::New(env, ReadFileEventRaw));
     exports.Set("readFileEventsBatch", Napi::Function::New(env, ReadFileEventsBatch));
     exports.Set("readNetEvent", Napi::Function::New(env, ReadNetEvent));
+    exports.Set("readNetEventRaw", Napi::Function::New(env, ReadNetEventRaw));
     exports.Set("readNetEventsBatch", Napi::Function::New(env, ReadNetEventsBatch));
     return exports;
 }

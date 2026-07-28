@@ -1,7 +1,7 @@
-import { app } from 'electron'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { getDefaultPolicy } from './mock_data'
+import { runtimePath } from './runtime'
 
 type RuleLimit = { maxItems: number; maxChars: number; label: string }
 
@@ -25,7 +25,7 @@ const STRING_RULE_LIMITS: Record<string, RuleLimit> = {
 let activePolicy: any = null
 
 function getPolicyDirectory(): string {
-  return join(app.getPath('userData'), 'config')
+  return join(runtimePath('userData'), 'config')
 }
 
 function getPolicyPath(): string {

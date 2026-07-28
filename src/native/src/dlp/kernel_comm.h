@@ -42,6 +42,8 @@ Napi::Value SetRedirectConfig(const Napi::CallbackInfo& info);
 Napi::Value QueryRedirectDestination(const Napi::CallbackInfo& info);
 Napi::Value LookupConnectionProcess(const Napi::CallbackInfo& info);
 Napi::Value ReadFileEvent(const Napi::CallbackInfo& info);
+Napi::Value ReadFileEventRaw(const Napi::CallbackInfo& info);
 Napi::Value ReadFileEventsBatch(const Napi::CallbackInfo& info);
 Napi::Value ReadNetEvent(const Napi::CallbackInfo& info);
+Napi::Value ReadNetEventRaw(const Napi::CallbackInfo& info);
 Napi::Value ReadNetEventsBatch(const Napi::CallbackInfo& info);

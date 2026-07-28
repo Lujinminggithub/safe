@@ -268,7 +268,10 @@ export const useDlpStore = defineStore('dlp', () => {
         failureModeByChannel: { ...newPolicy.fileContentInspection.failureModeByChannel },
       },
     }
-    const result = await window.saferAPI.dlp.setPolicy(policyDto)
+    // contextBridge clones arguments before the preload implementation runs.
+    // Remove every nested Vue proxy while still in the renderer context.
+    const ipcPolicy = JSON.parse(JSON.stringify(policyDto)) as DlpPolicy
+    const result = await window.saferAPI.dlp.setPolicy(ipcPolicy)
     if (result?.success) {
       applyLoadedPolicy(result.policy || policyDto)
     }

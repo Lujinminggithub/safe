@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onUnmounted, reactive, ref } from 'vue'
+import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { useDlpStore, type DlpPolicy } from '@/stores/dlp'
 import { useDlp } from '@/composables/useDlp'
+import AppErrorDialog from '@/components/common/AppErrorDialog.vue'
 
 type RuleKey =
   | 'fileExtensions'
@@ -22,6 +23,7 @@ const store = useDlpStore()
 const { init } = useDlp()
 const saving = ref(false)
 const saveMessage = ref('')
+const errorDialog = reactive({ open: false, title: '', message: '' })
 const portDraft = ref('')
 const contentKeywordDraft = ref('')
 const contentRegexDraft = ref('')
@@ -105,6 +107,30 @@ const filteredQuarantineEntries = computed(() => {
   )
 })
 
+function errorMessage(error: unknown, fallback: string): string {
+  const message = typeof error === 'string'
+    ? error
+    : (error && typeof error === 'object' && 'message' in error ? String(error.message) : '')
+  if (/object could not be cloned/i.test(message)) {
+    return '策略数据无法传输，请重新打开当前页面后重试。'
+  }
+  return message || fallback
+}
+
+function showError(title: string, error: unknown, fallback: string) {
+  errorDialog.title = title
+  errorDialog.message = errorMessage(error, fallback)
+  errorDialog.open = true
+}
+
+watch(
+  () => store.status.lastError,
+  (error) => {
+    if (error) showError('驱动错误', error, '驱动操作失败')
+  },
+  { immediate: true }
+)
+
 async function loadQuarantineCatalog() {
   quarantineEntries.value = await window.saferAPI.dlp.getQuarantineCatalog({ limit: 500 })
 }
@@ -118,8 +144,14 @@ async function runQuarantineAction(entry: any, action: 'restore' | 'purge') {
     const result = action === 'restore'
       ? await window.saferAPI.dlp.restoreQuarantineEntry(entry.id)
       : await window.saferAPI.dlp.purgeQuarantineEntry(entry.id)
-    saveMessage.value = result?.success ? `${label}成功` : `${label}失败：${result?.error || '未知错误'}`
+    if (result?.success) {
+      saveMessage.value = `${label}成功`
+    } else {
+      showError(`${label}失败`, result?.error, '未知错误')
+    }
     await loadQuarantineCatalog()
+  } catch (error) {
+    showError(`${label}失败`, error, '未知错误')
   } finally {
     quarantineBusyId.value = null
   }
@@ -146,18 +178,20 @@ onUnmounted(() => {
 
 async function toggleLoadDriver() {
   saveMessage.value = ''
-  if (store.status.driverLoaded) {
-    const result = await store.unloadDriver()
-    if (!result?.success) {
-      saveMessage.value = result?.error || '驱动卸载失败'
+  try {
+    if (store.status.driverLoaded) {
+      const result = await store.unloadDriver()
+      if (!result?.success) showError('驱动卸载失败', result?.error, '驱动卸载失败')
+    } else {
+      const result = await store.loadDriver()
+      if (!result?.success) {
+        showError('驱动加载失败', result?.error, '驱动加载失败')
+      } else if (result?.warning) {
+        showError('驱动代理启动失败', result.warning, '驱动已加载，但代理未能启动')
+      }
     }
-  } else {
-    const result = await store.loadDriver()
-    if (!result?.success) {
-      saveMessage.value = result?.error || '驱动加载失败'
-    } else if (result?.warning) {
-      saveMessage.value = `驱动已加载，但代理启动失败：${result.warning}`
-    }
+  } catch (error) {
+    showError(store.status.driverLoaded ? '驱动卸载失败' : '驱动加载失败', error, '驱动操作失败')
   }
 }
 
@@ -248,11 +282,13 @@ async function savePolicy() {
       networkActions: { ...store.policy.networkActions }
     }
     const result = await store.savePolicy(policy)
-    saveMessage.value = result?.success
-      ? (result?.warning || '策略已保存并通过内核回读验证')
-      : (result?.error || '策略保存失败')
-  } catch (error: any) {
-    saveMessage.value = error?.message || '策略保存失败'
+    if (result?.success) {
+      saveMessage.value = result?.warning || '策略已保存并通过内核回读验证'
+    } else {
+      showError('策略保存失败', result?.error, '策略保存失败')
+    }
+  } catch (error) {
+    showError('策略保存失败', error, '策略保存失败')
   } finally {
     saving.value = false
   }
@@ -523,8 +559,13 @@ async function savePolicy() {
       </div>
     </section>
 
-    <div v-if="store.status.lastError" class="message error">驱动错误：{{ store.status.lastError }}</div>
-    <div v-else-if="saveMessage" class="message" :class="{ error: saveMessage.includes('失败') }">{{ saveMessage }}</div>
+    <div v-if="saveMessage" class="message">{{ saveMessage }}</div>
+    <AppErrorDialog
+      :open="errorDialog.open"
+      :title="errorDialog.title"
+      :message="errorDialog.message"
+      @close="errorDialog.open = false"
+    />
   </div>
 </template>
 

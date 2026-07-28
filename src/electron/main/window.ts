@@ -1,4 +1,4 @@
-import { BrowserWindow, ipcMain } from 'electron'
+import { BrowserWindow } from 'electron'
 import { join } from 'path'
 
 let mainWindow: BrowserWindow | null = null
@@ -9,8 +9,12 @@ export function createMainWindow(): BrowserWindow {
     height: 800,
     minWidth: 900,
     minHeight: 600,
-    frame: true,
-    titleBarStyle: 'default',
+    frame: false,
+    skipTaskbar: true,
+    autoHideMenuBar: true,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
     backgroundColor: '#1a1a2e',
     webPreferences: {
       preload: join(__dirname, '..', 'preload', 'index.js'),
@@ -19,6 +23,7 @@ export function createMainWindow(): BrowserWindow {
       sandbox: false
     }
   })
+  mainWindow.setMenu(null)
 
   // 开发模式下加载 Vite 开发服务器
   if (process.env.VITE_DEV_SERVER_URL) {

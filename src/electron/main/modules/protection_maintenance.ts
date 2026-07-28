@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { getAddon, isAddonLoaded } from './native_loader'
 import { requestBroker } from './broker_client'
+import { trustedUnlock } from './trusted_unlock'
 
 export interface ProtectionMaintenanceArgs {
   enabled: boolean
@@ -53,30 +54,36 @@ export async function runProtectionMaintenance(args: ProtectionMaintenanceArgs):
         : args.action === 'unlock'
           ? 'protection.unlock'
           : 'protection.relock'
-      summary.state = await requestBroker(method, { ttlSeconds: 120 }, 15_000)
-      summary.success = true
-      writeResult(args.outDir, 'protection-maintenance-summary.json', summary)
-      return 0
+      try {
+        summary.state = await requestBroker(method, { ttlSeconds: 120 }, 3_000)
+        summary.success = true
+        summary.transport = 'broker'
+        writeResult(args.outDir, 'protection-maintenance-summary.json', summary)
+        return 0
+      } catch (error: any) {
+        summary.brokerError = error?.message || String(error)
+      }
     }
     const addon = getAddon()
     if (!addon || !isAddonLoaded()) throw new Error('native addon not loaded')
     if (!addon.dlp.driver_loader.isLoaded()) {
-      const sysPath = app.isPackaged
-        ? join(process.resourcesPath, 'driver', 'PersonalSafer.sys')
-        : undefined
-      const loadResult = addon.dlp.driver_loader.load(sysPath)
-      summary.loadResult = loadResult
-      if (!loadResult?.success) throw new Error(loadResult?.error || 'driver load failed')
+      summary.success = true
+      summary.transport = 'direct'
+      summary.state = { loaded: false }
+      writeResult(args.outDir, 'protection-maintenance-summary.json', summary)
+      return 0
     }
     if (!addon.dlp.kernel_comm.connect()) throw new Error('kernel device connection failed')
 
     const kernel = addon.dlp.kernel_comm
     try {
-      if (args.action !== 'status' &&
-          !kernel.setProtectionMaintenanceMode(args.action === 'unlock')) {
-        throw new Error(`${args.action} protection control failed`)
+      if (args.action === 'unlock') {
+        if (!kernel.setProtectionMaintenanceMode(true)) trustedUnlock(kernel, 120)
+      } else if (args.action === 'relock' && !kernel.relockProtection()) {
+        throw new Error('relock protection control failed')
       }
       summary.success = true
+      summary.transport = 'direct'
       summary.state = kernel.getProtectionState()
     } finally {
       kernel.disconnect()

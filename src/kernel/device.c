@@ -18,6 +18,7 @@ PDEVICE_OBJECT gDeviceObject = NULL;
 
 static UNICODE_STRING gDeviceName = RTL_CONSTANT_STRING(PS_DEVICE_NAME);
 static BOOLEAN gDeviceSymLinkCreated = FALSE;
+static KEVENT gDeviceUnloadEvent;
 static const GUID gPersonalSaferDeviceClass =
     { 0x8ea63c1e, 0x6337, 0x49d9, { 0xa3, 0x94, 0x4f, 0x8d, 0xc5, 0xe8, 0x1f, 0x31 } };
 static UNICODE_STRING gDeviceSddl = RTL_CONSTANT_STRING(
@@ -85,6 +86,7 @@ DeviceCreate(
 
     gDeviceObject->Flags |= DO_BUFFERED_IO;
     IoInitializeRemoveLock(&gDeviceRemoveLock, 'dRpS', 0, 0);
+    KeInitializeEvent(&gDeviceUnloadEvent, NotificationEvent, FALSE);
     gDriverAcceptingIo = TRUE;
 
     RtlInitUnicodeString(&deviceSymLinkName, PS_SYMLINK_NAME);
@@ -123,6 +125,7 @@ VOID
 DeviceBeginUnload(VOID)
 {
     gDriverAcceptingIo = FALSE;
+    KeSetEvent(&gDeviceUnloadEvent, IO_NO_INCREMENT, FALSE);
     DeviceDeleteSymbolicLink();
     if (gDeviceObject != NULL) {
         IoReleaseRemoveLockAndWait(&gDeviceRemoveLock, gDeviceObject);
@@ -710,8 +713,8 @@ HandleWaitEventsIrp(
 {
     PIO_STACK_LOCATION stack;
     PPS_EVENT_WAIT_REQUEST waitRequest;
-    PVOID waitObjects[2];
-    KWAIT_BLOCK waitBlocks[2];
+    PVOID waitObjects[3];
+    KWAIT_BLOCK waitBlocks[3];
     LARGE_INTEGER timeout;
     PLARGE_INTEGER timeoutPtr = NULL;
     NTSTATUS status;
@@ -739,6 +742,7 @@ HandleWaitEventsIrp(
 
     waitObjects[0] = FileEventGetWaitEvent();
     waitObjects[1] = NetEventGetWaitEvent();
+    waitObjects[2] = &gDeviceUnloadEvent;
 
     if (waitRequest->TimeoutMs > 0) {
         timeout.QuadPart = -10LL * 1000LL * (LONGLONG)waitRequest->TimeoutMs;
@@ -746,7 +750,7 @@ HandleWaitEventsIrp(
     }
 
     status = KeWaitForMultipleObjects(
-        2,
+        3,
         waitObjects,
         WaitAny,
         Executive,
@@ -754,7 +758,10 @@ HandleWaitEventsIrp(
         FALSE,
         timeoutPtr,
         waitBlocks);
-    UNREFERENCED_PARAMETER(status);
+    if (status == STATUS_WAIT_2 || !gDriverAcceptingIo) {
+        Irp->IoStatus.Information = 0;
+        return STATUS_DELETE_PENDING;
+    }
 
     if (FileEventGetQueueLength() > 0) {
         waitRequest->ReadyMask |= PS_EVENT_FILE_READY;

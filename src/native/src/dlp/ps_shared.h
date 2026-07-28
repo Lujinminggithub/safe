@@ -134,6 +134,9 @@ typedef struct _DLP_NET_EVENT_BATCH {
     DLP_NET_EVENT Events[PS_NET_BATCH_MAX];
 } DLP_NET_EVENT_BATCH, *PDLP_NET_EVENT_BATCH;
 
+static_assert(sizeof(DLP_FILE_EVENT) == 3648, "DLP_FILE_EVENT ABI mismatch");
+static_assert(sizeof(DLP_NET_EVENT) == 5624, "DLP_NET_EVENT ABI mismatch");
+
 #define PS_EVENT_FILE_READY 0x00000001UL
 #define PS_EVENT_NET_READY  0x00000002UL
 

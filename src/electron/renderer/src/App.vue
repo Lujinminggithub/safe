@@ -15,6 +15,10 @@ const auditStore = useAuditStore()
 
 let refreshTimer: ReturnType<typeof setInterval> | null = null
 
+function closeWindow() {
+  window.saferAPI.app.closeWindow()
+}
+
 onMounted(() => {
   // 启动监控数据自动刷新
   refreshTimer = setInterval(async () => {
@@ -71,6 +75,7 @@ onUnmounted(() => {
       </nav>
       <div class="header-right">
         <span class="status-text">{{ dlpStore.statusText }}</span>
+        <button class="window-close" type="button" title="关闭" aria-label="关闭" @click="closeWindow">×</button>
       </div>
     </header>
 
@@ -96,10 +101,12 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 20px;
+  min-height: 52px;
+  padding: 0 0 0 20px;
   background: #1a1a2e;
   border-bottom: 1px solid #2a2a4a;
   flex-shrink: 0;
+  -webkit-app-region: drag;
 }
 
 .header-left {
@@ -129,6 +136,7 @@ onUnmounted(() => {
 .header-tabs {
   display: flex;
   gap: 4px;
+  -webkit-app-region: no-drag;
 }
 
 .tab-btn {
@@ -161,14 +169,39 @@ onUnmounted(() => {
 }
 
 .header-right {
+  align-self: stretch;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 14px;
+  -webkit-app-region: no-drag;
 }
 
 .status-text {
   font-size: 13px;
   color: #888;
+}
+
+.window-close {
+  width: 48px;
+  height: 100%;
+  min-height: 52px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #a8b0c2;
+  cursor: pointer;
+  font-size: 24px;
+  line-height: 1;
+}
+
+.window-close:hover {
+  background: #c42b3a;
+  color: #fff;
+}
+
+.window-close:focus-visible {
+  outline: 2px solid #59c2df;
+  outline-offset: -3px;
 }
 
 .app-main {

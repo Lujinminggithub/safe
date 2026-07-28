@@ -29,6 +29,17 @@ function request(line, timeoutMs = 3000) {
   })
 }
 
+function openAndResetPipe() {
+  return new Promise((resolveReset, reject) => {
+    const socket = net.createConnection(pipe)
+    socket.once('connect', () => {
+      socket.destroy()
+      resolveReset()
+    })
+    socket.once('error', reject)
+  })
+}
+
 async function waitForBroker(timeoutMs = 10000) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
@@ -68,6 +79,8 @@ async function main() {
   const ownedBroker = await ensureBroker()
 
   try {
+  await openAndResetPipe()
+  await new Promise((resolveDelay) => setTimeout(resolveDelay, 100))
   const health = await request(JSON.stringify({ version: 1, id: 'fuzz-health', method: 'health' }))
   if (!health.success || health.id !== 'fuzz-health') throw new Error('health request failed')
 

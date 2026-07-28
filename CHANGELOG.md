@@ -31,6 +31,14 @@
 
 - 修复 SYSTEM broker 裁决提交的 TypeScript 空值收窄错误，以及 PDF.js 已移除参数导致的类型检查错误。
 - 修复发布目录未重新生成导致 SYSTEM broker 入口缺失的问题，并重新生成 `1.0.0.1` 安装包。
+- broker 服务改用 PowerShell `New-Service` 直接调用 SCM API 注册，避免 `sc.exe binPath=` 在带空格路径下的参数解析错误；安装失败保留完整诊断日志。
+- broker 管道增加连接错误处理并将安装器就绪探测改为完整 health 协议握手，排除空连接和协议探测因素。
+- broker 事件泵依次排除 native AsyncWorker、批量对象转换和单事件对象转换；检查点日志最终证明 `0x80000003` 发生在首次 IOCTL 之前。
+- SYSTEM 服务不再于 Session 0 启动 Electron/Chromium 主循环，改由 service host 设置 `ELECTRON_RUN_AS_NODE=1` 并运行独立 broker 入口。
+- SYSTEM broker 使用固定长度原始事件 Buffer 跨越 N-API，并在 TypeScript 中按编译期校验的 ABI 解析。
+- 安装器内嵌旧版本停止脚本，可通过短暂可用的旧 broker 解锁自保护，等待进程退出后卸载 minifilter；维护命令增加 broker 不可用时的直接 N-API 回退。
+- 安装器停止脚本统一按原生命令退出码处理 stderr，并在终止前枚举进程；目标进程或服务已经不存在时不再被 PowerShell 当作致命错误。
+- 保存策略时在 renderer/contextBridge 边界前递归转换 Vue 响应式对象为纯 JSON DTO，修复嵌套内容检测规则触发 `An object could not be cloned`。
 - 修复驱动已由 SCM 启动但客户端仍显示未加载的问题。
 - 修复系统目录 DLL/EXE、本产品进程和受信进程被文件策略错误拦截的问题。
 - 修复 VMware 入站文件复制被误判为外发并阻止的问题。

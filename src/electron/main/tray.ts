@@ -1,4 +1,4 @@
-import { Tray, Menu, nativeImage, app, BrowserWindow, dialog, shell } from 'electron'
+import { Tray, Menu, nativeImage, app, BrowserWindow, dialog } from 'electron'
 import { join } from 'path'
 
 let tray: Tray | null = null
@@ -8,16 +8,23 @@ export function setMainWindow(win: BrowserWindow): void {
   mainWindow = win
 }
 
-export function createTray(window: BrowserWindow): void {
-  // 安全加载托盘图标：nativeImage.createFromPath 对不存在的路径返回空 image
-  // 而不会抛错；空则退化为占位图标，避免 new Tray(坏路径) 在 Windows 下崩溃。
-  let trayIcon = nativeImage.createFromPath(join(__dirname, '..', 'public', 'icon.png'))
-  if (trayIcon.isEmpty()) {
-    trayIcon = nativeImage.createEmpty()
+function loadTrayIcon(): Electron.NativeImage {
+  const assetDirectory = app.isPackaged
+    ? join(process.resourcesPath, 'assets')
+    : join(app.getAppPath(), 'build')
+  const candidates = [join(assetDirectory, 'icon.png'), join(assetDirectory, 'icon.ico')]
+
+  for (const iconPath of candidates) {
+    const icon = nativeImage.createFromPath(iconPath)
+    if (!icon.isEmpty()) return icon.resize({ width: 16, height: 16, quality: 'best' })
   }
 
+  throw new Error(`Tray icon is missing from ${assetDirectory}`)
+}
+
+export function createTray(window: BrowserWindow): void {
   // 创建托盘图标
-  tray = new Tray(trayIcon)
+  tray = new Tray(loadTrayIcon())
   tray.setToolTip('PersonalSafer - 个人PC安全管理')
 
   // 托盘菜单

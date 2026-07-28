@@ -14,6 +14,14 @@
   ],
   "extraResources": [
     {
+      "from": "build/icon.png",
+      "to": "assets/icon.png"
+    },
+    {
+      "from": "build/icon.ico",
+      "to": "assets/icon.ico"
+    },
+    {
       "from": "native",
       "to": "native",
       "filter": ["**/*.node"]
@@ -27,6 +35,15 @@
       "from": "broker",
       "to": "broker",
       "filter": ["PersonalSaferBroker.exe"]
+    },
+    {
+      "from": "dist-electron/main",
+      "to": "broker-runtime",
+      "filter": ["*.js"]
+    },
+    {
+      "from": "build/install-broker-service.ps1",
+      "to": "installer/install-broker-service.ps1"
     },
     {
       "from": "scan-runtime",
@@ -43,6 +60,7 @@
     }
   ],
   "win": {
+    "icon": "build/icon.ico",
     "target": "nsis",
     "requestedExecutionLevel": "requireAdministrator",
     "signAndEditExecutable": true

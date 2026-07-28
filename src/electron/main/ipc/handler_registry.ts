@@ -1,4 +1,4 @@
-import { app, ipcMain } from 'electron'
+import { app, BrowserWindow, ipcMain } from 'electron'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import {
@@ -105,6 +105,9 @@ function applyDefaultQuarantine(addon: any): void {
 let registryWatcherStarted = false
 
 export function registerHandlers(): void {
+  ipcMain.on('app:close-window', (event) => {
+    BrowserWindow.fromWebContents(event.sender)?.close()
+  })
   ipcMain.handle('monitor:get-cpu', () => getCpuData())
   ipcMain.handle('monitor:get-memory', () => getMemoryData())
   ipcMain.handle('monitor:get-network', () => getNetworkData())
@@ -142,7 +145,7 @@ export function registerHandlers(): void {
     let brokerError: string | null = null
     let brokerHealth: any = null
     if (app.isPackaged) {
-      try { brokerHealth = await requestBroker('health', undefined, 800) }
+      try { brokerHealth = await requestBroker('health', undefined, 5_000) }
       catch (error: any) { brokerError = error?.message || 'SYSTEM_BROKER_UNAVAILABLE' }
     }
     try {

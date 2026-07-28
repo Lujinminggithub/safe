@@ -5,9 +5,9 @@
  * 插件不可用时返回明确错误，由调用方显示“数据源不可用”。
  */
 
-import { app } from 'electron'
 import { join } from 'path'
 import { existsSync } from 'fs'
+import { isPackagedRuntime, runtimeResourcesPath } from './runtime'
 
 // 原生插件的导出接口
 export interface NativeAddon {
@@ -54,8 +54,10 @@ export interface NativeAddon {
       queryRedirectDestination: (query: any) => any
       lookupConnectionProcess: (connection: any) => any
       readFileEvent: () => any
+      readFileEventRaw: () => Buffer | null
       readFileEventsBatch: () => any
       readNetEvent: () => any
+      readNetEventRaw: () => Buffer | null
       readNetEventsBatch: () => any
     }
     driver_loader: {
@@ -113,9 +115,9 @@ let loadAttempted = false
 function getAddonPath(): string | null {
   let relativePath: string
 
-  if (app.isPackaged) {
+  if (isPackagedRuntime()) {
     // 打包后：addon 位于 app.asar 解压目录的 native/ 下
-    relativePath = join(process.resourcesPath, 'native', 'personal_safer.node')
+    relativePath = join(runtimeResourcesPath(), 'native', 'personal_safer.node')
   } else {
     // 开发环境：addon 编译产物位于 src/native/build/Release/
     // __dirname 运行时为 src/electron/dist-electron/main
