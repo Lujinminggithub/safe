@@ -148,13 +148,21 @@ static bool SetupMiniFilterRegistry() {
         return false;
     }
     DWORD supportedFeatures = 3;
+    DWORD debugMask = 7;
     const bool parametersWritten = RegSetValueExW(
         parametersKey,
         L"SupportedFeatures",
         0,
         REG_DWORD,
         reinterpret_cast<const BYTE*>(&supportedFeatures),
-        sizeof(supportedFeatures)) == ERROR_SUCCESS;
+        sizeof(supportedFeatures)) == ERROR_SUCCESS &&
+        RegSetValueExW(
+            parametersKey,
+            L"DebugMask",
+            0,
+            REG_DWORD,
+            reinterpret_cast<const BYTE*>(&debugMask),
+            sizeof(debugMask)) == ERROR_SUCCESS;
     RegCloseKey(parametersKey);
 
     return parametersWritten &&
@@ -320,49 +328,6 @@ Napi::Value LoadDriver(const Napi::CallbackInfo& info) {
                 false,
                 "Unable to create the driver service (Win32 error " +
                     std::to_string(error) + ")");
-        }
-    } else {
-        SERVICE_STATUS_PROCESS status = {};
-        DWORD bytesNeeded = 0;
-        if (!QueryServiceStatusEx(
-                service,
-                SC_STATUS_PROCESS_INFO,
-                reinterpret_cast<LPBYTE>(&status),
-                sizeof(status),
-                &bytesNeeded)) {
-            const DWORD error = GetLastError();
-            CloseServiceHandle(service);
-            CloseServiceHandle(scm);
-            return MakeResult(
-                env,
-                false,
-                "Unable to query the driver service (Win32 error " +
-                    std::to_string(error) + ")");
-        }
-
-        if (status.dwCurrentState == SERVICE_STOPPED) {
-            static const wchar_t dependencies[] = L"FltMgr\0\0";
-            if (!ChangeServiceConfigW(
-                    service,
-                    SERVICE_FILE_SYSTEM_DRIVER,
-                    SERVICE_DEMAND_START,
-                    SERVICE_ERROR_NORMAL,
-                    destination.c_str(),
-                    L"FSFilter Activity Monitor",
-                    nullptr,
-                    dependencies,
-                    nullptr,
-                    nullptr,
-                    kDisplayName)) {
-                const DWORD error = GetLastError();
-                CloseServiceHandle(service);
-                CloseServiceHandle(scm);
-                return MakeResult(
-                    env,
-                    false,
-                    "Unable to update the driver service (Win32 error " +
-                        std::to_string(error) + ")");
-            }
         }
     }
     CloseServiceHandle(service);

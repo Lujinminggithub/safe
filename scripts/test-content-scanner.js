@@ -36,13 +36,13 @@ function scan(fileName, rules) {
   })
 }
 
-function scanWithOcr(fileName) {
+function scanWithOcr(fileName, keywords = []) {
   return new Promise((resolveScan, reject) => {
     const worker = new Worker(workerPath, {
       workerData: {
         fileName,
         limits,
-        rules: { keywords: [], regexPatterns: [], dictionaries: [], edmRecords: [], idmHashes: [], labels: [] },
+        rules: { keywords, regexPatterns: [], dictionaries: [], edmRecords: [], idmHashes: [], labels: [] },
         ocr: { enabled: true, languages: ['eng', 'chi_sim'], minConfidence: 0 },
         runtimeResourcesPath: process.env.PS_SCAN_RESOURCES_PATH,
       },
@@ -219,9 +219,20 @@ async function main() {
     }
 
     if (process.env.PS_OCR_TEST_IMAGE) {
-      const ocrResult = await scanWithOcr(process.env.PS_OCR_TEST_IMAGE)
+      const expectedText = process.env.PS_OCR_EXPECT_TEXT || ''
+      const ocrResult = await scanWithOcr(
+        process.env.PS_OCR_TEST_IMAGE,
+        expectedText ? [expectedText] : [],
+      )
       if (ocrResult.detectedType.family !== 'image' || ocrResult.metrics.extractedTextChars < 1) {
         throw new Error('OCR did not extract text from the supplied image')
+      }
+      if (!ocrResult.warnings.includes('OCR_COMPLETED')) {
+        throw new Error('OCR completion evidence is missing')
+      }
+      if (expectedText && !ocrResult.matches.some((match) =>
+        match.kind === 'keyword' && match.ruleId === expectedText)) {
+        throw new Error(`OCR did not recognize expected text: ${expectedText}`)
       }
     }
 

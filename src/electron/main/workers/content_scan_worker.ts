@@ -1,6 +1,6 @@
 import { parentPort, workerData } from 'node:worker_threads'
 import { createHash } from 'node:crypto'
-import { readFile, stat } from 'node:fs/promises'
+import { access, readFile, stat } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 import { spawn } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
@@ -18,6 +18,8 @@ const startedAt = Date.now()
 let expandedBytes = 0
 let archiveEntries = 0
 let pdfPages = 0
+let ocrLanguagesUsed: string[] = []
+let ocrConfidence: number | null = null
 const warnings = new Set<string>()
 
 function resourcesRoot(): string | null {
@@ -250,7 +252,7 @@ async function extractSevenZip(fileName: string, depth = 0): Promise<string> {
 async function extractOcr(buffer: Buffer): Promise<string> {
   if (!request.ocr.enabled) return ''
   assertLimit(buffer.length <= request.limits.maxImageBytes, 'OCR_IMAGE_LIMIT')
-  const { createWorker } = await import('tesseract.js')
+  const { createWorker, PSM } = await import('tesseract.js')
   const languages = request.ocr.languages.filter((value) => ['eng', 'chi_sim'].includes(value))
   const resources = resourcesRoot()
   const runtimeRoot = resources
@@ -259,18 +261,47 @@ async function extractOcr(buffer: Buffer): Promise<string> {
   const langPath = resources
     ? join(resources, 'ocr')
     : join(__dirname, '..', '..', 'ocr')
-  const worker = await createWorker(languages.length ? languages : ['eng'], undefined, {
-    workerPath: join(runtimeRoot, 'tesseract.js', 'src', 'worker-script', 'node', 'index.js'),
-    langPath,
-    gzip: true,
-    cacheMethod: 'none',
-  })
+  const selectedLanguages = languages.length ? languages : ['eng']
+  ocrLanguagesUsed = [...selectedLanguages]
+  const workerPath = join(runtimeRoot, 'tesseract.js', 'src', 'worker-script', 'node', 'index.js')
   try {
-    const result = await worker.recognize(buffer)
-    if (Number(result.data.confidence || 0) < request.ocr.minConfidence) warnings.add('OCR_LOW_CONFIDENCE')
-    return boundedText(result.data.text || '')
-  } finally {
-    await worker.terminate()
+    await access(workerPath)
+    for (const language of selectedLanguages) {
+      await access(join(langPath, `${language}.traineddata.gz`))
+    }
+  } catch (error: any) {
+    throw new Error(`OCR_RUNTIME_MISSING:${error?.path || error?.message || String(error)}`)
+  }
+
+  const recognizedText: string[] = []
+  let minimumConfidence = 100
+  try {
+    for (const language of selectedLanguages) {
+      const worker = await createWorker(language, undefined, {
+        workerPath,
+        langPath,
+        gzip: true,
+        cacheMethod: 'none',
+      })
+      try {
+        for (const pageSegMode of [PSM.AUTO, PSM.SINGLE_BLOCK]) {
+          await worker.setParameters({ tessedit_pageseg_mode: pageSegMode })
+          const result = await worker.recognize(buffer)
+          minimumConfidence = Math.min(minimumConfidence, Number(result.data.confidence || 0))
+          recognizedText.push(result.data.text || '')
+        }
+      } finally {
+        await worker.terminate()
+      }
+    }
+    ocrConfidence = minimumConfidence
+    if (minimumConfidence < request.ocr.minConfidence) warnings.add('OCR_LOW_CONFIDENCE')
+    warnings.add('OCR_MULTIPASS')
+    warnings.add('OCR_COMPLETED')
+    return boundedText(recognizedText.join('\n').normalize('NFKC')
+      .replace(/([\p{Script=Han}])\s+(?=[\p{Script=Han}])/gu, '$1'))
+  } catch (error: any) {
+    throw new Error(`OCR_FAILED:${error?.message || String(error)}`)
   }
 }
 
@@ -283,6 +314,17 @@ function countOccurrences(content: string, value: string): number {
   while ((offset = haystack.indexOf(needle, offset)) >= 0) {
     count++
     offset += Math.max(needle.length, 1)
+  }
+  if (count === 0 && /\p{Script=Han}/u.test(needle)) {
+    const compact = (input: string) => input.normalize('NFKC').toLocaleLowerCase()
+      .replace(/[\p{White_Space}\p{Punctuation}\p{Symbol}]+/gu, '')
+    const compactHaystack = compact(content)
+    const compactNeedle = compact(value)
+    offset = 0
+    while (compactNeedle && (offset = compactHaystack.indexOf(compactNeedle, offset)) >= 0) {
+      count++
+      offset += compactNeedle.length
+    }
   }
   return count
 }
@@ -341,6 +383,9 @@ async function run(): Promise<ContentScanResult> {
   else if (detectedType.extension === 'ole') warnings.add('LEGACY_OFFICE_TEXT_EXTRACTION_UNAVAILABLE')
   else if (detectedType.extension === '7z') text = await extractSevenZip(request.fileName)
   const evaluation = evaluate(text, sha256)
+  const ocrKeywordMatches = detectedType.family === 'image'
+    ? evaluation.matches.filter((match) => match.kind === 'keyword').length
+    : 0
   return {
     sha256,
     detectedType,
@@ -354,6 +399,10 @@ async function run(): Promise<ContentScanResult> {
       archiveEntries,
       pdfPages,
       durationMs: Date.now() - startedAt,
+      ocrLanguages: ocrLanguagesUsed,
+      ocrConfidence,
+      ocrKeywordRules: detectedType.family === 'image' ? request.rules.keywords.length : 0,
+      ocrKeywordMatches,
     },
     sourceIdentity: {
       size: verifiedInfo.size.toString(),

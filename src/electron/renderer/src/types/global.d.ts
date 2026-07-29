@@ -24,7 +24,7 @@ declare global {
         getQuarantineCatalogInfo: () => Promise<any>
         restoreQuarantineEntry: (id: number) => Promise<any>
         purgeQuarantineEntry: (id: number) => Promise<any>
-        onAlert: (callback: (data: any) => void) => void
+        onAlert: (callback: (data: any) => void) => () => void
       }
       proxy: {
         getStatus: () => Promise<any>

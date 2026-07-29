@@ -4,6 +4,9 @@
 
 #include "process_tracker.h"
 #include "../common/shared_events.h"
+
+#undef DLP_LOG
+#define DLP_LOG(level, fmt, ...) DLP_LOG_MODULE(level, "fltmgr", fmt, ##__VA_ARGS__)
 #include "../core/protect.h"
 
 NTKERNELAPI PUCHAR NTAPI PsGetProcessImageFileName(_In_ PEPROCESS Process);

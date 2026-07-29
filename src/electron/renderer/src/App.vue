@@ -2,6 +2,7 @@
 import SystemDashboard from '@/components/dashboard/SystemDashboard.vue'
 import DlpStatus from '@/components/dlp/DlpStatus.vue'
 import AuditLog from '@/components/audit/FileAuditLog.vue'
+import AppErrorDialog from '@/components/common/AppErrorDialog.vue'
 import { useMonitorStore } from '@/stores/monitor'
 import { useDlpStore } from '@/stores/dlp'
 import { useAuditStore } from '@/stores/audit'
@@ -14,12 +15,21 @@ const dlpStore = useDlpStore()
 const auditStore = useAuditStore()
 
 let refreshTimer: ReturnType<typeof setInterval> | null = null
+let removeAlertListener: (() => void) | null = null
+const alertOpen = ref(false)
+const alertTitle = ref('')
+const alertMessage = ref('')
 
 function closeWindow() {
   window.saferAPI.app.closeWindow()
 }
 
 onMounted(() => {
+  removeAlertListener = window.saferAPI.dlp.onAlert((alert) => {
+    alertTitle.value = alert?.title || 'DLP 拦截提示'
+    alertMessage.value = alert?.message || alert?.details || '操作已被安全策略阻止。'
+    alertOpen.value = true
+  })
   // 启动监控数据自动刷新
   refreshTimer = setInterval(async () => {
     if (activeTab.value === 'monitor') {
@@ -32,6 +42,8 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  removeAlertListener?.()
+  removeAlertListener = null
   if (refreshTimer) {
     clearInterval(refreshTimer)
   }
@@ -85,6 +97,12 @@ onUnmounted(() => {
       <DlpStatus v-else-if="activeTab === 'dlp'" />
       <AuditLog v-else-if="activeTab === 'audit'" />
     </main>
+    <AppErrorDialog
+      :open="alertOpen"
+      :title="alertTitle"
+      :message="alertMessage"
+      @close="alertOpen = false"
+    />
   </div>
 </template>
 

@@ -4,6 +4,9 @@
 
 #include "file_event.h"
 #include "../common/shared_events.h"
+
+#undef DLP_LOG
+#define DLP_LOG(level, fmt, ...) DLP_LOG_MODULE(level, "fltmgr", fmt, ##__VA_ARGS__)
 #include "../core/protect.h"
 #include "../policy/policy_engine.h"
 
@@ -100,8 +103,8 @@ FileEventEnqueue(
         return STATUS_INVALID_PARAMETER;
     }
     isRequiredEvent = Event->EventType == EventFileOutboundReady ||
+        Event->EventType == EventFileInboundReady ||
         (Event->EventType == EventFileRead &&
-         Event->Direction == FileDirectionOutbound &&
          Event->Channel == FileChannelVmware);
     if (!PolicyEngineIsAuditEnabled() && !isRequiredEvent) {
         return STATUS_SUCCESS;

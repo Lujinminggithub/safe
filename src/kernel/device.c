@@ -7,6 +7,9 @@
 #include "ioctls.h"
 #include "common/shared_types.h"
 #include "common/shared_events.h"
+
+#undef DLP_LOG
+#define DLP_LOG(level, fmt, ...) DLP_LOG_MODULE(level, "device", fmt, ##__VA_ARGS__)
 #include "filter/file_event.h"
 #include "network/net_event.h"
 #include "network/wfp_callout.h"

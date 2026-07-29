@@ -16,6 +16,9 @@
 #include "policy/policy_engine.h"
 #include "core/protect.h"
 
+#undef DLP_LOG
+#define DLP_LOG(level, fmt, ...) DLP_LOG_MODULE(level, "driver", fmt, ##__VA_ARGS__)
+
 #pragma prefast(disable:__WARNING_ENCODE_MEMBER_FUNCTION_POINTER, "Not valid for kernel mode drivers.")
 
 PFLT_FILTER gFilterHandle = NULL;
@@ -23,6 +26,29 @@ BOOLEAN gDriverStarted = FALSE;
 BOOLEAN gDriverAcceptingIo = FALSE;
 LARGE_INTEGER gDriverStartTime = { 0 };
 IO_REMOVE_LOCK gDeviceRemoveLock;
+ULONG gDlpDebugMask = 0;
+
+static
+VOID
+InitializeDebugMask(VOID)
+{
+    RTL_QUERY_REGISTRY_TABLE query[2];
+    ULONG defaultMask = 0;
+
+    RtlZeroMemory(query, sizeof(query));
+    query[0].Flags = RTL_QUERY_REGISTRY_DIRECT;
+    query[0].Name = L"DebugMask";
+    query[0].EntryContext = &gDlpDebugMask;
+    query[0].DefaultType = REG_DWORD;
+    query[0].DefaultData = &defaultMask;
+    query[0].DefaultLength = sizeof(defaultMask);
+    (VOID)RtlQueryRegistryValues(
+        RTL_REGISTRY_SERVICES,
+        L"PersonalSafer\\Parameters",
+        query,
+        NULL,
+        NULL);
+}
 
 CONST FLT_CONTEXT_REGISTRATION gContextRegistration[] = {
     { FLT_STREAMHANDLE_CONTEXT, 0, QuarantineWriteContextCleanup, sizeof(PS_QUARANTINE_WRITE_CONTEXT), 'qspS' },
@@ -65,6 +91,7 @@ DriverEntry(
     NTSTATUS status;
 
     PAGED_CODE();
+    InitializeDebugMask();
     DLP_LOG(DLP_DEBUG_INFO, "PersonalSafer DriverEntry started");
 
     status = DeviceCreate(DriverObject, RegistryPath);

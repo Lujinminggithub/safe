@@ -5,6 +5,9 @@
 #include "pipe_manager.h"
 #include "../common/shared_events.h"
 
+#undef DLP_LOG
+#define DLP_LOG(level, fmt, ...) DLP_LOG_MODULE(level, "comm", fmt, ##__VA_ARGS__)
+
 static HANDLE gPipeHandle = NULL;
 static BOOLEAN gPipeCreated = FALSE;
 

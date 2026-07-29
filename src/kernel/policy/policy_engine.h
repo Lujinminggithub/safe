@@ -134,6 +134,7 @@ PolicyEngineGetContentFailureAction(
 ACTION_RESULT
 PolicyEngineQueryNetAction(
     _In_ ULONG ProcessId,
+    _In_ UINT8 Protocol,
     _In_ UINT16 RemotePort,
     _In_ PCWSTR Url,
     _In_ DLP_EVENT_TYPE EventType

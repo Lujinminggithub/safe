@@ -119,7 +119,7 @@ FinalizeNetEvent(
         }
     }
 
-    action = PolicyEngineQueryNetAction(ProcessId, RemotePort, NULL, EventType);
+    action = PolicyEngineQueryNetAction(ProcessId, Protocol, RemotePort, NULL, EventType);
     Event->ActionResult = action;
 }
 

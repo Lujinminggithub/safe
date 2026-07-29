@@ -9,12 +9,16 @@
 #include "../core/protect.h"
 #include "verdict_cache.h"
 
+#undef DLP_LOG
+#define DLP_LOG(level, fmt, ...) DLP_LOG_MODULE(level, "policy", fmt, ##__VA_ARGS__)
+
 static POLICY_ENGINE_STATE gPolicyState;
 static const WCHAR gDefaultQuarantineRoot[] =
     L"\\??\\C:\\ProgramData\\PersonalSafer\\Quarantine";
 #define PS_POLICY_JSON_PATH_CHARS 128
 #define PS_MAX_JSON_PREDICATE_GROUP 4
 #define PS_MAX_JSON_PREDICATE_COND 4
+#define PS_IPPROTO_UDP 17
 
 static ACTION_RESULT PolicyContentFailureResult(
     _In_ const PS_POLICY_DATA* Policy,
@@ -1162,9 +1166,13 @@ PolicyEngineSetPolicy(
 
     DLP_LOG(
         DLP_DEBUG_INFO,
-        "Policy updated: file=%lu net=%lu ext=%lu proc=%lu port=%lu domain=%lu url=%lu",
+        "Policy updated: generation=%lu file=%lu net=%lu content=%lu vmwareInbound=%lu vmwareFailure=%lu ext=%lu proc=%lu port=%lu domain=%lu url=%lu",
+        snapshot->PolicyGeneration,
         snapshot->FileFilterEnabled,
         snapshot->NetworkFilterEnabled,
+        snapshot->ContentInspectionEnabled,
+        snapshot->VmwareInboundAction,
+        snapshot->ContentFailureVmwareAction,
         snapshot->BlockedExtCount,
         snapshot->BlockedProcCount,
         snapshot->BlockedPortCount,
@@ -1383,8 +1391,8 @@ PolicyEngineShouldInspectVmwareRead(
     PPS_POLICY_DATA snapshot;
     BOOLEAN shouldInspect;
 
-    if (Direction != FileDirectionOutbound || Channel != FileChannelVmware ||
-        ProtectShouldBypassDlp(ProcessId)) return FALSE;
+    UNREFERENCED_PARAMETER(Direction);
+    if (Channel != FileChannelVmware || ProtectShouldBypassDlp(ProcessId)) return FALSE;
     snapshot = PolicyEngineAllocateSnapshot();
     if (snapshot == NULL) return FALSE;
     shouldInspect = snapshot->FileFilterEnabled && snapshot->ContentInspectionEnabled &&
@@ -1463,6 +1471,7 @@ PolicyEngineGetContentFailureAction(
 ACTION_RESULT
 PolicyEngineQueryNetAction(
     _In_ ULONG ProcessId,
+    _In_ UINT8 Protocol,
     _In_ UINT16 RemotePort,
     _In_ PCWSTR Url,
     _In_ DLP_EVENT_TYPE EventType
@@ -1484,6 +1493,7 @@ PolicyEngineQueryNetAction(
     ULONG jsonPathCount;
     ULONG jsonValueCount;
     ULONG i;
+    BOOLEAN explicitRuleMatch = FALSE;
 
     if (ProtectShouldBypassDlp(ProcessId)) {
         return ActionAllowed;
@@ -1699,11 +1709,50 @@ PolicyEngineQueryNetAction(
         }
     }
 
-    if (action == ActionBlocked) {
+    if (Url != NULL && action == ActionBlocked) {
+        explicitRuleMatch = TRUE;
+    }
+
+    /* QUIC/HTTP3 hides the hostname from the TCP SNI parser. Refuse UDP/443
+       while domain rules exist so browsers retry over TCP and become inspectable. */
+    if (Url == NULL && EventType == EventNetworkConnect &&
+        Protocol == PS_IPPROTO_UDP && RemotePort == 443 &&
+        snapshot->BlockedDomainCount > 0) {
+        action = ActionBlocked;
+        explicitRuleMatch = TRUE;
+        DLP_LOG_MODULE(DLP_DEBUG_INFO, "netmgr",
+            "Network QUIC fallback: pid=%lu remotePort=%u domainRules=%lu",
+            ProcessId,
+            RemotePort,
+            snapshot->BlockedDomainCount);
+    }
+
+    if (action == ActionBlocked && !explicitRuleMatch) {
         action = PolicyNetActionResult(snapshot, EventType, RemotePort);
     }
     if (processName[0] != L'\0' && PolicyMatchesProcessName(snapshot, processName)) {
         action = ActionBlocked;
+    }
+
+    if (action == ActionBlocked) {
+        if (KeGetCurrentIrql() == PASSIVE_LEVEL) {
+            DLP_LOG_MODULE(DLP_DEBUG_WARN, "netmgr",
+                "Network blocked: pid=%lu protocol=%u remotePort=%u event=%lu process=%ws value=%ws",
+                ProcessId,
+                Protocol,
+                RemotePort,
+                (ULONG)EventType,
+                processName[0] != L'\0' ? processName : L"-",
+                Url != NULL ? Url : L"-");
+        } else {
+            DLP_LOG_MODULE(DLP_DEBUG_WARN, "netmgr",
+                "Network blocked: pid=%lu protocol=%u remotePort=%u event=%lu irql=%lu",
+                ProcessId,
+                Protocol,
+                RemotePort,
+                (ULONG)EventType,
+                (ULONG)KeGetCurrentIrql());
+        }
     }
 
     PolicyEngineFreeSnapshot(snapshot);

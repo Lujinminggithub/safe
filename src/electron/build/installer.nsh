@@ -37,6 +37,8 @@
   WriteRegMultiStr /REGEDIT5 HKLM "${PS_SERVICE_KEY}" "DependOnService" "46006c0074004d006700720000000000"
 
   WriteRegDWORD HKLM "${PS_SERVICE_KEY}\Parameters" "SupportedFeatures" 0x00000003
+  ; 1=error, 2=warning, 4=policy/info, 8=verbose per-event diagnostics.
+  WriteRegDWORD HKLM "${PS_SERVICE_KEY}\Parameters" "DebugMask" 0x00000007
   WriteRegStr HKLM "${PS_SERVICE_KEY}\Parameters\Instances" "DefaultInstance" "${PS_INSTANCE_NAME}"
   WriteRegStr HKLM "${PS_SERVICE_KEY}\Parameters\Instances\${PS_INSTANCE_NAME}" "Altitude" "${PS_ALTITUDE}"
   WriteRegDWORD HKLM "${PS_SERVICE_KEY}\Parameters\Instances\${PS_INSTANCE_NAME}" "Flags" 0x00000000
@@ -120,7 +122,9 @@ ps_native_maintenance_complete:
 
   ; A registered installation is removed completely before the new payload is written.
   StrCmp $R1 "" ps_no_existing_install
-  ExecWait '$R1 /S' $R5
+  ; NSIS uninstallers normally relaunch from a temporary child. _?= keeps the
+  ; real uninstall in this process so ExecWait cannot race the new broker setup.
+  ExecWait '$R1 /S _?=$R0' $R5
   StrCmp $R5 "0" ps_old_uninstall_complete
   MessageBox MB_ICONSTOP|MB_OK "The existing PersonalSafer installation could not be removed.$\r$\n$\r$\nUninstaller exit code: $R5"
   Abort

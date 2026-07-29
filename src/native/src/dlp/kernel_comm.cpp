@@ -38,6 +38,7 @@ static const char* EventTypeToStr(DLP_EVENT_TYPE t) {
         case EventRegistryChange: return "registry_change";
         case EventSniCapture:   return "sni_capture";
         case EventFileOutboundReady: return "file_outbound_ready";
+        case EventFileInboundReady: return "file_inbound_ready";
         default: return "unknown";
     }
 }

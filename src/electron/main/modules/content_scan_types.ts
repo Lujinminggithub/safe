@@ -21,6 +21,10 @@ export interface ContentScanMetrics {
   archiveEntries: number
   pdfPages: number
   durationMs: number
+  ocrLanguages?: string[]
+  ocrConfidence?: number | null
+  ocrKeywordRules?: number
+  ocrKeywordMatches?: number
 }
 
 export interface ContentScanResult {

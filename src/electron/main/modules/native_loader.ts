@@ -11,6 +11,7 @@ import { isPackagedRuntime, runtimeResourcesPath } from './runtime'
 
 // 原生插件的导出接口
 export interface NativeAddon {
+  debugLog?: (moduleName: string, message: string) => void
   monitor: {
     getCpuUsage: () => any
     getMemoryInfo: () => any

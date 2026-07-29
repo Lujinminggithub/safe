@@ -4,6 +4,9 @@
 
 #include "net_event.h"
 #include "../common/shared_events.h"
+
+#undef DLP_LOG
+#define DLP_LOG(level, fmt, ...) DLP_LOG_MODULE(level, "netmgr", fmt, ##__VA_ARGS__)
 #include "../core/protect.h"
 #include "../policy/policy_engine.h"
 

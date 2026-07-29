@@ -8,6 +8,9 @@
 #include "../device.h"
 #include "../common/shared_events.h"
 
+#undef DLP_LOG
+#define DLP_LOG(level, fmt, ...) DLP_LOG_MODULE(level, "netmgr", fmt, ##__VA_ARGS__)
+
 DEFINE_GUID(PROVIDER_GUID,
     0xfa640d18, 0x9bc2, 0x443f,
     0x8f, 0xd3, 0xab, 0x94, 0x39, 0xd0, 0xd4, 0xb9);

@@ -44,20 +44,40 @@ var http = __toESM(require("node:http"));
 var http2 = __toESM(require("node:http2"));
 var https = __toESM(require("node:https"));
 var net = __toESM(require("node:net"));
-var import_node_path2 = require("node:path");
+var import_node_path3 = require("node:path");
 var tls = __toESM(require("node:tls"));
 var import_node_zlib = require("node:zlib");
 
 // main/modules/native_loader.ts
-var import_electron = require("electron");
 var import_path = require("path");
 var import_fs = require("fs");
+
+// main/modules/runtime.ts
+var import_node_path = require("node:path");
+var electronApp = null;
+try {
+  const electron = require("electron");
+  if (electron && typeof electron === "object") electronApp = electron.app || null;
+} catch {
+  electronApp = null;
+}
+function isPackagedRuntime() {
+  return process.env.PS_SYSTEM_BROKER_PACKAGED === "1" || electronApp?.isPackaged === true;
+}
+function runtimeResourcesPath() {
+  return process.env.PS_RESOURCES_PATH || (typeof process.resourcesPath === "string" ? process.resourcesPath : "") || (0, import_node_path.join)((0, import_node_path.dirname)(runtimeExecutablePath()), "resources");
+}
+function runtimeExecutablePath() {
+  return process.env.PS_EXECUTABLE_PATH || electronApp?.getPath?.("exe") || process.execPath;
+}
+
+// main/modules/native_loader.ts
 var cachedAddon = null;
 var loadAttempted = false;
 function getAddonPath() {
   let relativePath;
-  if (import_electron.app.isPackaged) {
-    relativePath = (0, import_path.join)(process.resourcesPath, "native", "personal_safer.node");
+  if (isPackagedRuntime()) {
+    relativePath = (0, import_path.join)(runtimeResourcesPath(), "native", "personal_safer.node");
   } else {
     relativePath = (0, import_path.join)(__dirname, "..", "..", "..", "native", "build", "Release", "personal_safer.node");
   }
@@ -93,7 +113,7 @@ function loadAddon() {
     return { success: true };
   } catch (err) {
     const errorMessage = err?.message || String(err);
-    console.warn("[NativeLoader] \u63D2\u4EF6\u52A0\u8F7D\u5931\u8D25\uFF0C\u5C06\u4F7F\u7528\u6A21\u62DF\u6570\u636E:", errorMessage);
+    console.warn("[NativeLoader] \u539F\u751F\u63D2\u4EF6\u52A0\u8F7D\u5931\u8D25\uFF0C\u6570\u636E\u6E90\u4E0D\u53EF\u7528:", errorMessage);
     return {
       success: false,
       error: errorMessage
@@ -110,13 +130,16 @@ function isAddonLoaded() {
   return !!cachedAddon;
 }
 
+// main/modules/dlp_events.ts
+var import_electron3 = require("electron");
+
 // main/modules/quarantine_catalog.ts
-var import_electron2 = require("electron");
+var import_electron = require("electron");
 
 // main/modules/persistent_event_queue.ts
-var import_electron3 = require("electron");
+var import_electron2 = require("electron");
 var import_node_fs = require("node:fs");
-var import_node_path = require("node:path");
+var import_node_path2 = require("node:path");
 var QUEUE_DIR = "dlp-queue";
 var SNAPSHOT_FILE = "snapshot.json";
 var JOURNAL_FILE = "journal.ndjson";
@@ -125,13 +148,13 @@ var COMPACT_FILE_BYTES = 1024 * 1024;
 var initialized = false;
 var appendedSinceCompact = 0;
 function getQueueDir() {
-  return (0, import_node_path.join)(import_electron3.app.getPath("userData"), QUEUE_DIR);
+  return (0, import_node_path2.join)(import_electron2.app.getPath("userData"), QUEUE_DIR);
 }
 function getSnapshotPath() {
-  return (0, import_node_path.join)(getQueueDir(), SNAPSHOT_FILE);
+  return (0, import_node_path2.join)(getQueueDir(), SNAPSHOT_FILE);
 }
 function getJournalPath() {
-  return (0, import_node_path.join)(getQueueDir(), JOURNAL_FILE);
+  return (0, import_node_path2.join)(getQueueDir(), JOURNAL_FILE);
 }
 function ensureQueueDir() {
   (0, import_node_fs.mkdirSync)(getQueueDir(), { recursive: true });
@@ -277,11 +300,12 @@ var state = {
   httpsParserServer: null,
   policy: {},
   certDir: "",
-  leafCache: /* @__PURE__ */ new Map()
+  leafCache: /* @__PURE__ */ new Map(),
+  connections: /* @__PURE__ */ new Set()
 };
 function getCertDir() {
   if (!state.certDir) {
-    state.certDir = (0, import_node_path2.join)(import_electron4.app.getPath("userData"), "mitm-v2");
+    state.certDir = (0, import_node_path3.join)(import_electron4.app.getPath("userData"), "mitm-v2");
   }
   (0, import_node_fs2.mkdirSync)(state.certDir, { recursive: true });
   return state.certDir;
@@ -296,11 +320,75 @@ function runPowerShell(script) {
     { stdio: "ignore" }
   );
 }
+function runPowerShellOutput(script) {
+  return (0, import_node_child_process.execFileSync)(
+    "powershell.exe",
+    ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
+    { encoding: "utf8", windowsHide: true }
+  ).trim();
+}
+function systemProxyBackupPath() {
+  return (0, import_node_path3.join)(import_electron4.app.getPath("userData"), "system-proxy-backup.json");
+}
+function saveSystemProxyBackup() {
+  const backupPath = systemProxyBackupPath();
+  if ((0, import_node_fs2.existsSync)(backupPath)) return;
+  const output = runPowerShellOutput(`
+$settings = Get-ItemProperty -LiteralPath 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'
+@{
+  proxyEnable = if ($null -eq $settings.ProxyEnable) { 0 } else { [int]$settings.ProxyEnable }
+  proxyServer = if ($null -eq $settings.ProxyServer) { $null } else { [string]$settings.ProxyServer }
+} | ConvertTo-Json -Compress
+`);
+  const backup = JSON.parse(output);
+  (0, import_node_fs2.writeFileSync)(backupPath, JSON.stringify(backup), { encoding: "utf8", mode: 384 });
+}
+function restoreSystemProxyBackup() {
+  const backupPath = systemProxyBackupPath();
+  if (!(0, import_node_fs2.existsSync)(backupPath)) return;
+  const backup = JSON.parse((0, import_node_fs2.readFileSync)(backupPath, "utf8"));
+  (0, import_node_child_process.execFileSync)("reg", [
+    "add",
+    "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings",
+    "/v",
+    "ProxyEnable",
+    "/t",
+    "REG_DWORD",
+    "/d",
+    String(backup.proxyEnable ? 1 : 0),
+    "/f"
+  ], { stdio: "ignore" });
+  if (backup.proxyServer) {
+    (0, import_node_child_process.execFileSync)("reg", [
+      "add",
+      "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings",
+      "/v",
+      "ProxyServer",
+      "/t",
+      "REG_SZ",
+      "/d",
+      backup.proxyServer,
+      "/f"
+    ], { stdio: "ignore" });
+  } else {
+    try {
+      (0, import_node_child_process.execFileSync)("reg", [
+        "delete",
+        "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings",
+        "/v",
+        "ProxyServer",
+        "/f"
+      ], { stdio: "ignore" });
+    } catch {
+    }
+  }
+  (0, import_node_fs2.unlinkSync)(backupPath);
+}
 function getRootCerPath() {
-  return (0, import_node_path2.join)(getCertDir(), "root.cer");
+  return (0, import_node_path3.join)(getCertDir(), "root.cer");
 }
 function getCertificatePasswordPath() {
-  return (0, import_node_path2.join)(getCertDir(), "pfx-password.dpapi");
+  return (0, import_node_path3.join)(getCertDir(), "pfx-password.dpapi");
 }
 function getCertificatePassword() {
   if (certificatePassword) return certificatePassword;
@@ -317,11 +405,11 @@ function getCertificatePassword() {
   return certificatePassword;
 }
 function getLeafPfxPath(hostname) {
-  return (0, import_node_path2.join)(getCertDir(), `${hostname.replace(/[^a-zA-Z0-9.-]/g, "_")}.pfx`);
+  return (0, import_node_path3.join)(getCertDir(), `${hostname.replace(/[^a-zA-Z0-9.-]/g, "_")}.pfx`);
 }
 function ensureRootCertificate() {
   const rootCerPath = getRootCerPath();
-  const legacyPfxPath = (0, import_node_path2.join)(import_electron4.app.getPath("userData"), "mitm", "root.pfx");
+  const legacyPfxPath = (0, import_node_path3.join)(import_electron4.app.getPath("userData"), "mitm", "root.pfx");
   if ((0, import_node_fs2.existsSync)(legacyPfxPath)) (0, import_node_fs2.unlinkSync)(legacyPfxPath);
   const script = `
 $legacySubject = ${psQuote(LEGACY_ROOT_CA_SUBJECT)}
@@ -660,6 +748,18 @@ function evaluateProxyPolicy(targetUrl, headers, bodyText, contentType, headerRu
     }
   }
   return { blocked: false };
+}
+function requiresHttpsMitm() {
+  const policy = state.policy;
+  return [
+    policy.blockedUrls,
+    policy.blockedHttpHeaders,
+    policy.blockedHttpTrailers,
+    policy.blockedHttpBodyPatterns,
+    policy.blockedJsonKeys,
+    policy.blockedJsonPaths,
+    policy.blockedJsonValues
+  ].some((rules) => Array.isArray(rules) && rules.length > 0);
 }
 async function readBody(stream, maxBytes) {
   const chunks = [];
@@ -1349,6 +1449,7 @@ public static extern bool InternetSetOption(IntPtr hInternet, int dwOption, IntP
 [WinInet.NativeMethods]::InternetSetOption([IntPtr]::Zero, 39, [IntPtr]::Zero, 0) | Out-Null
 [WinInet.NativeMethods]::InternetSetOption([IntPtr]::Zero, 37, [IntPtr]::Zero, 0) | Out-Null
 `;
+  saveSystemProxyBackup();
   (0, import_node_child_process.execFileSync)("reg", [
     "add",
     "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings",
@@ -1371,10 +1472,6 @@ public static extern bool InternetSetOption(IntPtr hInternet, int dwOption, IntP
     proxy,
     "/f"
   ], { stdio: "ignore" });
-  try {
-    (0, import_node_child_process.execFileSync)("netsh", ["winhttp", "set", "proxy", proxy], { stdio: "ignore" });
-  } catch {
-  }
   runPowerShell(refreshScript);
 }
 function disableSystemProxy() {
@@ -1386,21 +1483,7 @@ public static extern bool InternetSetOption(IntPtr hInternet, int dwOption, IntP
 [WinInet.NativeMethods]::InternetSetOption([IntPtr]::Zero, 39, [IntPtr]::Zero, 0) | Out-Null
 [WinInet.NativeMethods]::InternetSetOption([IntPtr]::Zero, 37, [IntPtr]::Zero, 0) | Out-Null
 `;
-  (0, import_node_child_process.execFileSync)("reg", [
-    "add",
-    "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings",
-    "/v",
-    "ProxyEnable",
-    "/t",
-    "REG_DWORD",
-    "/d",
-    "0",
-    "/f"
-  ], { stdio: "ignore" });
-  try {
-    (0, import_node_child_process.execFileSync)("netsh", ["winhttp", "reset", "proxy"], { stdio: "ignore" });
-  } catch {
-  }
+  restoreSystemProxyBackup();
   runPowerShell(refreshScript);
 }
 function createHttpsMitmServer() {
@@ -1464,6 +1547,8 @@ function attachProxyServers() {
   });
   state.httpsServer = createHttpsMitmServer();
   state.frontServer = net.createServer((socket) => {
+    state.connections.add(socket);
+    socket.once("close", () => state.connections.delete(socket));
     const processInfo = lookupSocketProcess(socket);
     const originalDestination = queryTransparentOriginalDestination(socket, processInfo);
     socket.__psProcessInfo = processInfo;
@@ -1486,7 +1571,15 @@ function attachProxyServers() {
     const [host, portText] = authority.split(":");
     const port = Number(portText || 443);
     const processInfo = lookupSocketProcess(clientSocket);
-    const shouldMitmPort = port === 443 || port === 18443 || host === "127.0.0.1" && port >= 1024;
+    const blockedDomain = (state.policy.blockedDomains || []).find((rule) => domainMatches(host, rule));
+    if (blockedDomain) {
+      recordProxyAudit("network_connect", "blocked", `domain:${blockedDomain}`, processInfo, port);
+      clientSocket.end(
+        "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+      );
+      return;
+    }
+    const shouldMitmPort = requiresHttpsMitm() && (port === 443 || port === 18443 || host === "127.0.0.1" && port >= 1024);
     if (!state.config.mitmEnabled || !shouldMitmPort) {
       const upstream = net.connect(port, host, () => {
         recordProxyAudit("network_connect", "logged", `CONNECT ${authority}`, processInfo, port);
@@ -1533,6 +1626,10 @@ function getLocalProxyStatus() {
 }
 async function startLocalProxy(config) {
   if (state.running) {
+    if (config?.installSystemProxy === true && !state.config.installSystemProxy) {
+      state.config.installSystemProxy = true;
+      enableSystemProxy();
+    }
     return getLocalProxyStatus();
   }
   state.config = {
@@ -1578,6 +1675,10 @@ async function stopLocalProxy() {
     disableSystemProxy();
   }
   syncKernelRedirectConfig(false);
+  for (const socket of state.connections) {
+    socket.destroy();
+  }
+  state.connections.clear();
   await Promise.all([
     new Promise((resolve) => state.frontServer?.close(() => resolve()) ?? resolve()),
     new Promise((resolve) => state.httpServer?.close(() => resolve()) ?? resolve()),

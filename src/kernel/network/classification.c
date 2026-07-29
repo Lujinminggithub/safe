@@ -690,7 +690,8 @@ FinalizeInspectionEvent(
     Event->LocalPort = LocalPort;
     KeQuerySystemTime(&Event->Timestamp);
     FillProcessNameForEvent(Event, ProcessId, InMetaValues);
-    Event->ActionResult = PolicyEngineQueryNetAction(ProcessId, RemotePort, ContentValue, EventType);
+    Event->ActionResult = PolicyEngineQueryNetAction(
+        ProcessId, IPPROTO_TCP, RemotePort, ContentValue, EventType);
     return Event->ActionResult;
 }
 

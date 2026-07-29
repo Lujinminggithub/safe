@@ -41,6 +41,7 @@ type ProxyState = {
   policy: DlpPolicyLike
   certDir: string
   leafCache: Map<string, tls.SecureContext>
+  connections: Set<net.Socket>
 }
 
 type InspectionResult = {
@@ -121,6 +122,7 @@ const state: ProxyState = {
   policy: {},
   certDir: '',
   leafCache: new Map(),
+  connections: new Set(),
 }
 
 function getCertDir(): string {
@@ -141,6 +143,66 @@ function runPowerShell(script: string): void {
     ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script],
     { stdio: 'ignore' }
   )
+}
+
+function runPowerShellOutput(script: string): string {
+  return execFileSync(
+    'powershell.exe',
+    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script],
+    { encoding: 'utf8', windowsHide: true }
+  ).trim()
+}
+
+type SystemProxyBackup = {
+  proxyEnable: number
+  proxyServer: string | null
+}
+
+function systemProxyBackupPath(): string {
+  return join(app.getPath('userData'), 'system-proxy-backup.json')
+}
+
+function saveSystemProxyBackup(): void {
+  const backupPath = systemProxyBackupPath()
+  if (existsSync(backupPath)) return
+  const output = runPowerShellOutput(`
+$settings = Get-ItemProperty -LiteralPath 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'
+@{
+  proxyEnable = if ($null -eq $settings.ProxyEnable) { 0 } else { [int]$settings.ProxyEnable }
+  proxyServer = if ($null -eq $settings.ProxyServer) { $null } else { [string]$settings.ProxyServer }
+} | ConvertTo-Json -Compress
+`)
+  const backup = JSON.parse(output) as SystemProxyBackup
+  writeFileSync(backupPath, JSON.stringify(backup), { encoding: 'utf8', mode: 0o600 })
+}
+
+function restoreSystemProxyBackup(): void {
+  const backupPath = systemProxyBackupPath()
+  if (!existsSync(backupPath)) return
+  const backup = JSON.parse(readFileSync(backupPath, 'utf8')) as SystemProxyBackup
+  execFileSync('reg', [
+    'add',
+    'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings',
+    '/v', 'ProxyEnable', '/t', 'REG_DWORD', '/d', String(backup.proxyEnable ? 1 : 0), '/f',
+  ], { stdio: 'ignore' })
+  if (backup.proxyServer) {
+    execFileSync('reg', [
+      'add',
+      'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings',
+      '/v', 'ProxyServer', '/t', 'REG_SZ', '/d', backup.proxyServer, '/f',
+    ], { stdio: 'ignore' })
+  } else {
+    try {
+      execFileSync('reg', [
+        'delete',
+        'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings',
+        '/v', 'ProxyServer', '/f',
+      ], { stdio: 'ignore' })
+    } catch {
+      // The value did not exist before PersonalSafer enabled its proxy.
+    }
+  }
+  unlinkSync(backupPath)
 }
 
 function getRootCerPath(): string {
@@ -610,6 +672,19 @@ function evaluateProxyPolicy(
   return { blocked: false }
 }
 
+function requiresHttpsMitm(): boolean {
+  const policy = state.policy
+  return [
+    policy.blockedUrls,
+    policy.blockedHttpHeaders,
+    policy.blockedHttpTrailers,
+    policy.blockedHttpBodyPatterns,
+    policy.blockedJsonKeys,
+    policy.blockedJsonPaths,
+    policy.blockedJsonValues,
+  ].some((rules) => Array.isArray(rules) && rules.length > 0)
+}
+
 async function readBody(stream: AsyncIterable<any>, maxBytes: number): Promise<Buffer> {
   const chunks: Buffer[] = []
   let total = 0
@@ -701,7 +776,7 @@ function queryTransparentOriginalDestination(socket: net.Socket, processInfo: Pr
     localAddress,
   })
   if (!query?.found) {
-    console.log(`[TransparentProxy] no redirect mapping pid=${processInfo.pid} local=${localAddress}:${localPort}`)
+    console.log(`[netproxy] no redirect mapping pid=${processInfo.pid} local=${localAddress}:${localPort}`)
     return null
   }
 
@@ -709,7 +784,7 @@ function queryTransparentOriginalDestination(socket: net.Socket, processInfo: Pr
     address: String(query.originalRemoteAddress || ''),
     port: Number(query.originalRemotePort || 0),
   }
-  console.log(`[TransparentProxy] redirect mapping pid=${processInfo.pid} local=${localAddress}:${localPort} -> ${destination.address}:${destination.port}`)
+  console.log(`[netproxy] redirect mapping pid=${processInfo.pid} local=${localAddress}:${localPort} -> ${destination.address}:${destination.port}`)
   ;(socket as any).__psOriginalDestination = destination
   return destination
 }
@@ -973,7 +1048,7 @@ async function handleProxyRequest(
   try {
     targetUrl = buildTargetUrl(req, forcedScheme)
     requestBody = await readBody(req as any, MAX_CAPTURE_BYTES)
-    console.log(`[TransparentProxy] request ${req.method || 'GET'} ${targetUrl.toString()} transparent=${(req.socket as any).__psTransparent ? 'yes' : 'no'}`)
+    console.log(`[netproxy] request ${req.method || 'GET'} ${targetUrl.toString()} transparent=${(req.socket as any).__psTransparent ? 'yes' : 'no'}`)
   } catch (error: any) {
     res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' })
     res.end(error?.message || 'invalid proxy request')
@@ -1308,7 +1383,7 @@ function handleUpgrade(
 ): void {
   const targetUrl = buildTargetUrl(req as GenericRequest, forcedScheme)
   const processInfo = lookupSocketProcess(clientSocket)
-  console.log(`[TransparentProxy] upgrade request ${req.method || 'GET'} ${targetUrl.toString()} scheme=${forcedScheme || 'http'} transparent=${(clientSocket as any).__psTransparent ? 'yes' : 'no'}`)
+  console.log(`[netproxy] upgrade request ${req.method || 'GET'} ${targetUrl.toString()} scheme=${forcedScheme || 'http'} transparent=${(clientSocket as any).__psTransparent ? 'yes' : 'no'}`)
   const decision = evaluateProxyPolicy(
     targetUrl,
     req.headers,
@@ -1353,7 +1428,7 @@ function handleUpgrade(
           targetUrl.hostname,
           { rejectUnauthorized: true, servername: targetUrl.hostname },
           () => {
-            console.log(`[TransparentProxy] upstream websocket connect secure ${targetUrl.host}`)
+            console.log(`[netproxy] upstream websocket connect secure ${targetUrl.host}`)
             upstream.write(buildUpgradeRequest(targetUrl, req))
             if (head.length > 0) upstream.write(head)
           }
@@ -1362,7 +1437,7 @@ function handleUpgrade(
           targetUrl.port ? Number(targetUrl.port) : 80,
           targetUrl.hostname,
           () => {
-            console.log(`[TransparentProxy] upstream websocket connect plain ${targetUrl.host}`)
+            console.log(`[netproxy] upstream websocket connect plain ${targetUrl.host}`)
             upstream.write(buildUpgradeRequest(targetUrl, req))
             if (head.length > 0) upstream.write(head)
           }
@@ -1377,7 +1452,7 @@ function handleUpgrade(
     }
 
     upstream.off('data', onHandshakeData)
-    console.log(`[TransparentProxy] websocket handshake response ${parsed.statusCode} ${targetUrl.toString()}`)
+    console.log(`[netproxy] websocket handshake response ${parsed.statusCode} ${targetUrl.toString()}`)
     const headerChunk = responseBuffer.subarray(0, parsed.headerEnd)
     const leftover = responseBuffer.subarray(parsed.headerEnd)
     const compression = parseWebSocketCompressionOptions(headerChunk.toString('latin1'))
@@ -1433,6 +1508,7 @@ public static extern bool InternetSetOption(IntPtr hInternet, int dwOption, IntP
 [WinInet.NativeMethods]::InternetSetOption([IntPtr]::Zero, 37, [IntPtr]::Zero, 0) | Out-Null
 `
 
+  saveSystemProxyBackup()
   execFileSync('reg', [
     'add',
     'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings',
@@ -1455,11 +1531,6 @@ public static extern bool InternetSetOption(IntPtr hInternet, int dwOption, IntP
     proxy,
     '/f',
   ], { stdio: 'ignore' })
-  try {
-    execFileSync('netsh', ['winhttp', 'set', 'proxy', proxy], { stdio: 'ignore' })
-  } catch {
-    // Ignore WinHTTP proxy failures without elevation.
-  }
   runPowerShell(refreshScript)
 }
 
@@ -1473,22 +1544,7 @@ public static extern bool InternetSetOption(IntPtr hInternet, int dwOption, IntP
 [WinInet.NativeMethods]::InternetSetOption([IntPtr]::Zero, 37, [IntPtr]::Zero, 0) | Out-Null
 `
 
-  execFileSync('reg', [
-    'add',
-    'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings',
-    '/v',
-    'ProxyEnable',
-    '/t',
-    'REG_DWORD',
-    '/d',
-    '0',
-    '/f',
-  ], { stdio: 'ignore' })
-  try {
-    execFileSync('netsh', ['winhttp', 'reset', 'proxy'], { stdio: 'ignore' })
-  } catch {
-    // Ignore WinHTTP proxy reset failures without elevation.
-  }
+  restoreSystemProxyBackup()
   runPowerShell(refreshScript)
 }
 
@@ -1509,7 +1565,7 @@ function createHttpsMitmServer(): tls.Server {
     },
     (secureSocket) => {
       console.log(
-        `[TransparentProxy] tls secure connection servername=${String((secureSocket as any).servername || '')} remote=${normalizeAddress(secureSocket.remoteAddress)}:${secureSocket.remotePort}`
+        `[netproxy] tls secure connection servername=${String((secureSocket as any).servername || '')} remote=${normalizeAddress(secureSocket.remoteAddress)}:${secureSocket.remotePort}`
       )
       ;(state.httpsParserServer as any)?.emit('connection', secureSocket)
     }
@@ -1529,7 +1585,7 @@ function syncKernelRedirectConfig(enabled: boolean): void {
     addressFamily: getAddressFamily(state.config.host),
     proxyAddress: state.config.host,
   })
-  console.log(`[TransparentProxy] kernel redirect ${enabled ? 'enabled' : 'disabled'} endpoint=${state.config.host}:${state.config.port} pid=${process.pid}`)
+  console.log(`[netproxy] kernel redirect ${enabled ? 'enabled' : 'disabled'} endpoint=${state.config.host}:${state.config.port} pid=${process.pid}`)
 }
 
 function dispatchIncomingSocket(socket: net.Socket): void {
@@ -1537,7 +1593,7 @@ function dispatchIncomingSocket(socket: net.Socket): void {
     const firstByte = firstChunk[0]
     const isTls = firstByte === 0x16 || firstByte === 0x80
     socket.unshift(firstChunk)
-    console.log(`[TransparentProxy] ingress ${isTls ? 'tls' : 'http'} remote=${normalizeAddress(socket.remoteAddress)}:${socket.remotePort} local=${normalizeAddress(socket.localAddress)}:${socket.localPort} transparent=${(socket as any).__psTransparent ? 'yes' : 'no'}`)
+    console.log(`[netproxy] ingress ${isTls ? 'tls' : 'http'} remote=${normalizeAddress(socket.remoteAddress)}:${socket.remotePort} local=${normalizeAddress(socket.localAddress)}:${socket.localPort} transparent=${(socket as any).__psTransparent ? 'yes' : 'no'}`)
 
     if (isTls) {
       ;(state.httpsServer as any)?.emit('connection', socket)
@@ -1552,11 +1608,13 @@ function attachProxyServers(): void {
     void handleProxyRequest(req as unknown as GenericRequest, res as unknown as GenericResponse)
   })
   state.httpsParserServer = http.createServer((req, res) => {
-    console.log(`[TransparentProxy] https parser request ${req.method || 'GET'} ${String(req.url || '')}`)
+    console.log(`[netproxy] https parser request ${req.method || 'GET'} ${String(req.url || '')}`)
     void handleProxyRequest(req as unknown as GenericRequest, res as unknown as GenericResponse, 'https')
   })
   state.httpsServer = createHttpsMitmServer()
   state.frontServer = net.createServer((socket) => {
+    state.connections.add(socket)
+    socket.once('close', () => state.connections.delete(socket))
     const processInfo = lookupSocketProcess(socket)
     const originalDestination = queryTransparentOriginalDestination(socket, processInfo)
     ;(socket as any).__psProcessInfo = processInfo
@@ -1582,10 +1640,21 @@ function attachProxyServers(): void {
     const port = Number(portText || 443)
     const processInfo = lookupSocketProcess(clientSocket as net.Socket)
 
-    const shouldMitmPort =
+    const blockedDomain = (state.policy.blockedDomains || [])
+      .find((rule) => domainMatches(host, rule))
+    if (blockedDomain) {
+      recordProxyAudit('network_connect', 'blocked', `domain:${blockedDomain}`, processInfo, port)
+      clientSocket.end(
+        'HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'
+      )
+      return
+    }
+
+    const shouldMitmPort = requiresHttpsMitm() && (
       port === 443 ||
       port === 18443 ||
       (host === '127.0.0.1' && port >= 1024)
+    )
 
     if (!state.config.mitmEnabled || !shouldMitmPort) {
       const upstream = net.connect(port, host, () => {
@@ -1616,7 +1685,7 @@ function attachProxyServers(): void {
         secureSocket.unshift(head)
       }
 
-      console.log(`[TransparentProxy] explicit CONNECT MITM host=${authority}`)
+      console.log(`[netproxy] explicit CONNECT MITM host=${authority}`)
       recordProxyAudit('network_connect', 'logged', `MITM ${authority}`, processInfo, port)
       ;(state.httpsParserServer as any)?.emit('connection', secureSocket)
     } catch {
@@ -1639,6 +1708,10 @@ export function getLocalProxyStatus(): Record<string, unknown> {
 
 export async function startLocalProxy(config?: LocalProxyConfig): Promise<Record<string, unknown>> {
   if (state.running) {
+    if (config?.installSystemProxy === true && !state.config.installSystemProxy) {
+      state.config.installSystemProxy = true
+      enableSystemProxy()
+    }
     return getLocalProxyStatus()
   }
 
@@ -1692,6 +1765,11 @@ export async function stopLocalProxy(): Promise<Record<string, unknown>> {
     disableSystemProxy()
   }
   syncKernelRedirectConfig(false)
+
+  for (const socket of state.connections) {
+    socket.destroy()
+  }
+  state.connections.clear()
 
   await Promise.all([
     new Promise<void>((resolve) => state.frontServer?.close(() => resolve()) ?? resolve()),

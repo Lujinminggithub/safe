@@ -65,7 +65,7 @@ async function autoLoadDriver(): Promise<void> {
       updateLocalProxyPolicy(result.policy || getPersistedPolicy())
       startEventPolling()
       try {
-        await startLocalProxy({ enabled: true, installSystemProxy: false, mitmEnabled: true })
+        await startLocalProxy({ enabled: true, installSystemProxy: true, mitmEnabled: true })
       } catch (error: any) {
         console.warn('[AutoLoad] local proxy start failed:', error?.message || error)
       }

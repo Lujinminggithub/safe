@@ -9,6 +9,10 @@
 #include "../driver.h"
 #include "../policy/policy_engine.h"
 #include "../core/protect.h"
+#include "../common/shared_events.h"
+
+#undef DLP_LOG
+#define DLP_LOG(level, fmt, ...) DLP_LOG_MODULE(level, "fltmgr", fmt, ##__VA_ARGS__)
 
 #define PS_COPY_CHUNK_SIZE (64 * 1024)
 
@@ -418,7 +422,9 @@ IsVmwareInboundStagingPath(
     for (cursor = FileName; *cursor != L'\0'; cursor++) {
         if (*cursor == L'\\' &&
             (_wcsnicmp(cursor, L"\\VMwareDnD\\", 11) == 0 ||
-             _wcsnicmp(cursor, L"\\AppData\\Local\\Temp\\vmware-", 27) == 0)) {
+             _wcsnicmp(cursor, L"\\AppData\\Local\\Temp\\vmware", 26) == 0 ||
+             _wcsnicmp(cursor, L"\\Windows\\Temp\\vmware", 20) == 0 ||
+             _wcsnicmp(cursor, L"\\Temp\\vmware", 12) == 0)) {
             return TRUE;
         }
     }
@@ -550,9 +556,8 @@ BuildFileEvent(
             Event->FileNameLength * sizeof(WCHAR));
         Event->FileName[Event->FileNameLength] = L'\0';
     }
-    if (Event->Channel == FileChannelVmware &&
-        EventType == EventFileRead &&
-        IsVmwareInboundStagingPath(Event->FileName)) {
+    if (IsVmwareInboundStagingPath(Event->FileName)) {
+        Event->Channel = FileChannelVmware;
         Event->Direction = FileDirectionInbound;
     }
     if (Event->FileNameLength >= 12 &&
@@ -2084,6 +2089,27 @@ HandleClassifiedFileOperation(
             event->Channel);
     event->ActionResult = action;
 
+    if (action == ActionBlocked || action == ActionQuarantined) {
+        DLP_LOG(DLP_DEBUG_WARN,
+            "File blocked: pid=%lu event=%lu direction=%lu channel=%lu action=%lu process=%ws path=%ws",
+            event->ProcessId,
+            (ULONG)EventType,
+            (ULONG)event->Direction,
+            (ULONG)event->Channel,
+            (ULONG)action,
+            event->ProcessName,
+            event->FileName);
+    } else if (event->Channel == FileChannelVmware) {
+        DLP_LOG(DLP_DEBUG_VERBOSE,
+            "VMware file decision: pid=%lu event=%lu direction=%lu action=%lu process=%ws path=%ws",
+            event->ProcessId,
+            (ULONG)EventType,
+            (ULONG)event->Direction,
+            (ULONG)action,
+            event->ProcessName,
+            event->FileName);
+    }
+
     if (EventType == EventFileCreate && action != ActionBlocked &&
         PolicyEngineShouldStageOutbound(event->ProcessId, event->ProcessName,
             event->Direction, event->Channel) &&
@@ -2317,6 +2343,24 @@ PreRead(
             event->ActionResult = action;
             FileEventEnqueue(event);
         }
+        if (action == ActionBlocked || action == ActionQuarantined) {
+            DLP_LOG(DLP_DEBUG_WARN,
+                "VMware content blocked: pid=%lu direction=%lu channel=%lu action=%lu process=%ws path=%ws",
+                event->ProcessId,
+                (ULONG)event->Direction,
+                (ULONG)event->Channel,
+                (ULONG)action,
+                event->ProcessName,
+                event->FileName);
+        } else {
+            DLP_LOG(DLP_DEBUG_VERBOSE,
+                "VMware content decision: pid=%lu direction=%lu action=%lu process=%ws path=%ws",
+                event->ProcessId,
+                (ULONG)event->Direction,
+                (ULONG)action,
+                event->ProcessName,
+                event->FileName);
+        }
         FltReleaseFileNameInformation(nameInfo);
         FileEventFree(event);
         if (action == ActionBlocked || action == ActionQuarantined) {
@@ -2381,12 +2425,45 @@ PreCleanup(
 {
     PPS_QUARANTINE_WRITE_CONTEXT context = NULL;
     PDLP_FILE_EVENT event = NULL;
+    PFLT_FILE_NAME_INFORMATION nameInfo = NULL;
     FILE_STANDARD_INFORMATION standardInfo;
     NTSTATUS status;
 
-    UNREFERENCED_PARAMETER(Data);
     UNREFERENCED_PARAMETER(CompletionContext);
     PAGED_CODE();
+
+    /* VMware clipboard copy can write the destination directly without a
+       staging-file read. Queue a post-write content scan when that handle is
+       cleaned up so sensitive data cannot remain at the destination. */
+    if (Data->RequestorMode == UserMode &&
+        FltObjects->FileObject != NULL &&
+        FltObjects->FileObject->WriteAccess &&
+        !ShouldBypassFileOperation(Data)) {
+        event = FileEventAllocate();
+        if (event != NULL &&
+            BuildFileEvent(Data, FltObjects, EventFileInboundReady, event, &nameInfo)) {
+            if (event->Channel == FileChannelVmware &&
+                event->Direction == FileDirectionInbound &&
+                !IsOperatingSystemReadPath(event->FileName)) {
+                FltFlushBuffers(FltObjects->Instance, FltObjects->FileObject);
+                PopulateFileIdentity(FltObjects, event);
+                event->ActionResult = ActionLogged;
+                DLP_LOG(DLP_DEBUG_INFO,
+                    "Inbound file ready: pid=%lu process=%ws path=%ws size=%lu:%lu",
+                    event->ProcessId,
+                    event->ProcessName,
+                    event->FileName,
+                    event->FileSizeHigh,
+                    event->FileSize);
+                FileEventEnqueue(event);
+            }
+            FltReleaseFileNameInformation(nameInfo);
+        }
+        if (event != NULL) {
+            FileEventFree(event);
+            event = NULL;
+        }
+    }
 
     status = FltGetStreamHandleContext(
         FltObjects->Instance, FltObjects->FileObject, &context);

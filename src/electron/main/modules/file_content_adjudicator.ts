@@ -2,6 +2,7 @@ import { stat } from 'node:fs/promises'
 import { getPersistedPolicy } from './policy_store'
 import { scanFileContent } from './content_scanner'
 import type { ContentScanResult } from './content_scan_types'
+import { isPackagedRuntime, runtimeResourcesPath } from './runtime'
 
 export interface FileVerdictResult {
   fileName: string
@@ -46,6 +47,7 @@ export async function adjudicateFile(fileName: string, channel = 'local'): Promi
           labels: config.labels,
         },
         ocr: config.ocr,
+        runtimeResourcesPath: isPackagedRuntime() ? runtimeResourcesPath() : undefined,
       }, timeoutMs)
       const matched = evidence.matches.length > 0
       const result: FileVerdictResult = {

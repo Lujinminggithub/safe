@@ -2,7 +2,7 @@
  * dlp_events.ts - polling and in-memory buffering of DLP events
  */
 import { getAddon, isAddonLoaded } from './native_loader'
-import { app } from 'electron'
+import { app, BrowserWindow } from 'electron'
 import { requestBroker } from './broker_client'
 import { gunzipSync, inflateSync } from 'node:zlib'
 import { dirname, join } from 'node:path'
@@ -37,6 +37,62 @@ let nextId = 1
 let pollingActive = false
 let pollLoopPromise: Promise<void> | null = null
 let persistenceInitialized = false
+let lastAlertKey = ''
+let lastAlertAt = 0
+
+function isBlockingAction(action: string): boolean {
+  return ['block', 'blocked', 'quarantine', 'quarantined'].includes(action.toLowerCase())
+}
+
+function blockedAlertForEvent(event: PersistedDlpEvent): { title: string; message: string; moduleName: string } {
+  const isNetwork = event.type.includes('network') || event.type.includes('http') ||
+    event.type.includes('sni') || event.details.startsWith('domain:')
+  if (isNetwork) {
+    return {
+      title: '网络访问已拦截',
+      message: `PersonalSafer 已按 DLP 策略阻止访问：${event.details}`,
+      moduleName: 'netproxy',
+    }
+  }
+  return {
+    title: '敏感文件传输已拦截',
+    message: `PersonalSafer 检测到敏感内容并阻止了文件传输：${event.details}`,
+    moduleName: 'fileaudit',
+  }
+}
+
+function emitBlockedAlert(event: PersistedDlpEvent): void {
+  if (!isBlockingAction(event.action)) return
+  const now = Date.now()
+  const key = `${event.type}|${event.details}`
+  if (key === lastAlertKey && now - lastAlertAt < 5_000) return
+  lastAlertKey = key
+  lastAlertAt = now
+
+  const alert = blockedAlertForEvent(event)
+  try {
+    getAddon()?.debugLog?.(alert.moduleName,
+      `blocked type=${event.type} process=${event.processName} details=${event.details}`)
+  } catch {}
+
+  const windows = BrowserWindow.getAllWindows()
+  for (const window of windows) {
+    if (window.isDestroyed()) continue
+    window.webContents.send('dlp:alert', {
+      type: event.type,
+      title: alert.title,
+      message: alert.message,
+      details: event.details,
+      timestamp: event.timestamp,
+    })
+  }
+  const primaryWindow = windows.find((window) => !window.isDestroyed())
+  if (primaryWindow) {
+    if (primaryWindow.isMinimized()) primaryWindow.restore()
+    if (!primaryWindow.isVisible()) primaryWindow.show()
+    primaryWindow.focus()
+  }
+}
 
 function push(e: PersistedDlpEvent): void {
   events.push(e)
@@ -44,6 +100,7 @@ function push(e: PersistedDlpEvent): void {
   if (persistenceInitialized) {
     appendPersistentEvent(e, events, nextId, MAX_EVENTS)
   }
+  emitBlockedAlert(e)
 }
 
 function normalizeProcessName(ev: any): string {

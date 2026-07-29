@@ -4,8 +4,25 @@
  */
 
 #include <napi.h>
+#include <windows.h>
 #include <vector>
 #include <string>
+
+static Napi::Value DebugLog(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    if (info.Length() < 2 || !info[0].IsString() || !info[1].IsString()) {
+        return env.Undefined();
+    }
+    std::u16string moduleName = info[0].As<Napi::String>().Utf16Value();
+    std::u16string message = info[1].As<Napi::String>().Utf16Value();
+    std::wstring output = L"[PS][";
+    output.append(moduleName.begin(), moduleName.end());
+    output.append(L"] ");
+    output.append(message.begin(), message.end());
+    output.push_back(L'\n');
+    OutputDebugStringW(output.c_str());
+    return env.Undefined();
+}
 
 // Forward declarations for monitor sub-module initializers.
 // "monitor" is a flat namespace: each of these adds its own methods
@@ -112,6 +129,7 @@ Napi::Object Init(Napi::Env env, Napi::Object exports) {
         Napi::Object addonExports = addon.init(env, Napi::Object::New(env));
         exports.Set(addon.name, addonExports);
     }
+    exports.Set("debugLog", Napi::Function::New(env, DebugLog));
 
     return exports;
 }

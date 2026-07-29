@@ -31,7 +31,9 @@ const api = {
     restoreQuarantineEntry: (id: number) => ipcRenderer.invoke('dlp:restore-quarantine-entry', id),
     purgeQuarantineEntry: (id: number) => ipcRenderer.invoke('dlp:purge-quarantine-entry', id),
     onAlert: (callback: (alert: any) => void) => {
-      ipcRenderer.on('dlp:alert', (_event, data) => callback(data))
+      const listener = (_event: Electron.IpcRendererEvent, data: any) => callback(data)
+      ipcRenderer.on('dlp:alert', listener)
+      return () => ipcRenderer.removeListener('dlp:alert', listener)
     },
   },
 

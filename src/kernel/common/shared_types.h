@@ -19,7 +19,8 @@ typedef enum _DLP_EVENT_TYPE {
     EventFtpCommand,
     EventRegistryChange,
     EventSniCapture,
-    EventFileOutboundReady
+    EventFileOutboundReady,
+    EventFileInboundReady
 } DLP_EVENT_TYPE;
 
 typedef enum _ACTION_RESULT {

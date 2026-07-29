@@ -1,6 +1,7 @@
 import { createServer, type Server, type Socket } from 'node:net'
 import { join } from 'node:path'
 import { mkdirSync } from 'node:fs'
+import { unlink } from 'node:fs/promises'
 import { spawnSync } from 'node:child_process'
 import { BROKER_PIPE_PATH, BROKER_PROTOCOL_VERSION, type BrokerRequest, type BrokerResponse } from './broker_protocol'
 import { getAddon, isAddonLoaded } from './native_loader'
@@ -29,6 +30,7 @@ const eventTypes = [
   'unknown', 'file_create', 'file_write', 'file_read', 'file_delete', 'file_rename',
   'network_connect', 'network_disconnect', 'http_request', 'http_response',
   'ftp_command', 'registry_change', 'sni_capture', 'file_outbound_ready',
+  'file_inbound_ready',
 ]
 const actions = ['allowed', 'blocked', 'logged', 'quarantined']
 const directions = ['unknown', 'local', 'inbound', 'outbound']
@@ -57,6 +59,13 @@ function normalizeRawPath(value: string): string {
     return join(process.env.SystemRoot || 'C:\\Windows', value.slice(12))
   }
   return value
+}
+
+function scanPathForRawPath(value: string): string {
+  if (value.toLowerCase().startsWith('\\device\\')) {
+    return `\\\\?\\GLOBALROOT${value}`
+  }
+  return normalizeRawPath(value)
 }
 
 function parseRawFileEvent(value: unknown): any | null {
@@ -133,7 +142,7 @@ function pumpRealtimeScans(): void {
     const task = realtimeScanTasks.shift()!
     activeRealtimeScans++
     void task().catch((error) => {
-      console.warn('[SystemBroker] file adjudication failed:', error)
+      console.warn('[fileaudit] file adjudication failed:', error)
     }).finally(() => {
       activeRealtimeScans--
       pumpRealtimeScans()
@@ -227,7 +236,32 @@ function scheduleRecovery(addon: any): void {
     const recovered = await recoverOutboundTransactions(addon)
     appendBounded(brokerFileEvents, recovered.map((item) => item.auditEvent))
     await pruneDeliveredTransactions()
-  }).catch((error) => console.warn('[SystemBroker] outbound recovery failed:', error))
+  }).catch((error) => console.warn('[broker] outbound recovery failed:', error))
+}
+
+async function removeBlockedInboundFile(path: string): Promise<void> {
+  let lastError: unknown
+  for (const delayMs of [0, 150, 500, 1_000]) {
+    if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs))
+    try {
+      await unlink(path)
+      console.warn(`[fileaudit] blocked inbound file removed path=${path}`)
+      addonDebugLog('fileaudit', `blocked inbound file removed path=${path}`)
+      return
+    } catch (error: any) {
+      if (error?.code === 'ENOENT') return
+      lastError = error
+    }
+  }
+  const message = lastError instanceof Error ? lastError.message : String(lastError)
+  console.error(`[fileaudit] blocked inbound file removal failed path=${path} error=${message}`)
+  addonDebugLog('fileaudit', `blocked inbound file removal failed path=${path} error=${message}`)
+}
+
+function addonDebugLog(moduleName: string, message: string): void {
+  try {
+    getAddon()?.debugLog?.(moduleName, message)
+  } catch {}
 }
 
 function scheduleAdjudication(addon: any, kernel: any, event: any): void {
@@ -235,14 +269,18 @@ function scheduleAdjudication(addon: any, kernel: any, event: any): void {
     deliveryQueue = deliveryQueue.then(async () => {
       const result = await processOutboundReady(addon, event)
       appendBounded(brokerFileEvents, [result.auditEvent])
-    }).catch((error) => console.warn('[SystemBroker] outbound delivery failed:', error))
+    }).catch((error) => console.warn('[broker] outbound delivery failed:', error))
     return
   }
-  if (!event?.fileName || event.direction !== 'outbound' || event.channel !== 'vmware' ||
-      event.type !== 'file_read') return
+  const inboundReady = event?.type === 'file_inbound_ready'
+  if (!event?.fileName || event.channel !== 'vmware' ||
+      (!inboundReady && event.type !== 'file_read')) return
   enqueueRealtimeScan(async () => {
-    let verdict = await adjudicateFile(event.fileName, event.channel || 'local')
-    if (verdict?.evidence?.sourceIdentity) {
+    const scanPath = scanPathForRawPath(event.rawFileName || event.fileName)
+    console.log(`[fileaudit] scan request direction=${event.direction} channel=${event.channel} path=${scanPath}`)
+    addonDebugLog('fileaudit', `scan request direction=${event.direction} channel=${event.channel} path=${scanPath}`)
+    let verdict = await adjudicateFile(scanPath, event.channel || 'local')
+    if (!inboundReady && verdict?.evidence?.sourceIdentity) {
       const identity = verdict.evidence.sourceIdentity
       const size = (BigInt(Number(event.fileSizeHigh) >>> 0) << 32n) |
         BigInt(Number(event.fileSize) >>> 0)
@@ -279,16 +317,39 @@ function scheduleAdjudication(addon: any, kernel: any, event: any): void {
           metrics: verdict.evidence.metrics,
         },
       }])
+    } else if (inboundReady && verdict) {
+      appendBounded(brokerFileEvents, [{
+        type: 'content_scan',
+        action: verdict.action,
+        fileName: event.fileName,
+        processId: event.processId || event.pid || 0,
+        processName: event.processName || '',
+        channel: event.channel || 'vmware',
+        timestamp: new Date().toISOString(),
+        timestampMs: Date.now(),
+        details: { reason: verdict.reason },
+      }])
     }
     const submission = verdict ? {
       ...verdict,
+      fileName: event.rawFileName || event.fileName,
       fileSize: Number(event.fileSize) >>> 0,
       fileSizeHigh: Number(event.fileSizeHigh) >>> 0,
       lastWriteTimeLow: Number(event.lastWriteTimeLow) >>> 0,
       lastWriteTimeHigh: Number(event.lastWriteTimeHigh) >>> 0,
     } : null
-    if (submission && !kernel.submitFileVerdict?.(submission)) {
-      console.warn('[SystemBroker] kernel rejected file verdict:', submission.fileName)
+    if (verdict) {
+      console.log(`[fileaudit] scan verdict action=${verdict.action} reason=${verdict.reason} path=${scanPath}`)
+      addonDebugLog('fileaudit', `scan verdict action=${verdict.action} reason=${verdict.reason} path=${scanPath}`)
+      if (verdict.evidence?.detectedType?.family === 'image') {
+        addonDebugLog('fileaudit',
+          `ocr completed chars=${verdict.evidence.metrics?.extractedTextChars || 0} languages=${(verdict.evidence.metrics?.ocrLanguages || []).join('+')} confidence=${verdict.evidence.metrics?.ocrConfidence ?? 'unknown'} keywordMatches=${verdict.evidence.metrics?.ocrKeywordMatches || 0}/${verdict.evidence.metrics?.ocrKeywordRules || 0} warnings=${(verdict.evidence.warnings || []).join(',')} path=${scanPath}`)
+      }
+    }
+    if (inboundReady && verdict && (verdict.action === 'block' || verdict.action === 'blocked' || verdict.action === 'quarantine' || verdict.action === 'quarantined')) {
+      await removeBlockedInboundFile(scanPath)
+    } else if (submission && !kernel.submitFileVerdict?.(submission)) {
+      console.warn('[fileaudit] kernel rejected file verdict:', submission.fileName)
     }
   })
 }
@@ -296,7 +357,7 @@ function scheduleAdjudication(addon: any, kernel: any, event: any): void {
 function startBrokerEventPump(kernel: any): void {
   if (eventPumpActive) return
   eventPumpActive = true
-  console.log('[SystemBroker] raw event pump started')
+  console.log('[broker] raw event pump started')
   eventPumpPromise = (async () => {
     let firstDrain = true
     while (eventPumpActive) {
@@ -309,7 +370,7 @@ function startBrokerEventPump(kernel: any): void {
       await new Promise((resolve) => setTimeout(resolve, 250))
       if (!eventPumpActive) break
       try {
-        if (firstDrain) console.log('[SystemBroker] first raw file-event drain started')
+        if (firstDrain) console.log('[broker] first raw file-event drain started')
         for (let i = 0; i < 64; ++i) {
           const rawEvent = kernel.readFileEventRaw?.()
           if (!rawEvent) break
@@ -319,7 +380,7 @@ function startBrokerEventPump(kernel: any): void {
           const addon = getAddon()
           scheduleAdjudication(addon, kernel, event)
         }
-        if (firstDrain) console.log('[SystemBroker] first raw file-event drain completed')
+        if (firstDrain) console.log('[broker] first raw file-event drain completed')
         for (let i = 0; i < 32; ++i) {
           const rawEvent = kernel.readNetEventRaw?.()
           if (!rawEvent) break
@@ -327,10 +388,10 @@ function startBrokerEventPump(kernel: any): void {
           if (!event) throw new Error('INVALID_RAW_NET_EVENT_ABI')
           appendBounded(brokerNetEvents, [event])
         }
-        if (firstDrain) console.log('[SystemBroker] first raw network-event drain completed')
+        if (firstDrain) console.log('[broker] first raw network-event drain completed')
         firstDrain = false
       } catch (error) {
-        console.warn('[SystemBroker] event drain failed:', error)
+        console.warn('[broker] event drain failed:', error)
       }
     }
   })()
@@ -446,7 +507,7 @@ function handleConnection(socket: Socket): void {
   socket.once('error', (error: NodeJS.ErrnoException) => {
     finishConnection()
     if (!['ECONNRESET', 'EPIPE'].includes(error.code || '')) {
-      console.warn('[SystemBroker] client pipe error:', error.message)
+      console.warn('[broker] client pipe error:', error.message)
     }
   })
   socket.once('close', finishConnection)
@@ -490,19 +551,19 @@ export async function startSystemBroker(): Promise<void> {
   }
   initializePolicyStore()
   startedAt = Date.now()
-  try {
-    if (isPackagedRuntime()) loadAndRestore()
-  } catch (error: any) {
-    console.error('[SystemBroker] startup restore failed:', error?.message || error)
-  }
   brokerServer = createServer(handleConnection)
-  brokerServer.on('error', (error) => console.error('[SystemBroker] pipe error:', error))
+  brokerServer.on('error', (error) => console.error('[broker] pipe error:', error))
   await new Promise<void>((resolve, reject) => {
     brokerServer!.once('listening', resolve)
     brokerServer!.once('error', reject)
     brokerServer!.listen(BROKER_PIPE_PATH)
   })
-  console.log(`[SystemBroker] listening on ${BROKER_PIPE_PATH}`)
+  console.log(`[broker] listening on ${BROKER_PIPE_PATH}`)
+  try {
+    if (isPackagedRuntime()) loadAndRestore()
+  } catch (error: any) {
+    console.error('[broker] startup restore failed:', error?.message || error)
+  }
 }
 
 export async function stopSystemBroker(): Promise<void> {

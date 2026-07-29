@@ -6,6 +6,9 @@
 #include "sni_capture.h"
 #include "../common/shared_events.h"
 
+#undef DLP_LOG
+#define DLP_LOG(level, fmt, ...) DLP_LOG_MODULE(level, "netmgr", fmt, ##__VA_ARGS__)
+
 /*++
  * SnipCaptureParseClientHello
  *

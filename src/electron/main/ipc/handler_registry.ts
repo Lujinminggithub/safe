@@ -265,7 +265,7 @@ export function registerHandlers(): void {
           startEventPolling()
           let proxyWarning: string | null = null
           try {
-            await startLocalProxy({ enabled: true, installSystemProxy: false, mitmEnabled: true })
+            await startLocalProxy({ enabled: true, installSystemProxy: true, mitmEnabled: true })
           } catch (error: any) {
             proxyWarning = error?.message || 'local proxy start failed'
           }

@@ -20,7 +20,9 @@ static CONST PCWSTR EventTypeName[] = {
     L"HttpResponse",
     L"FtpCommand",
     L"RegistryChange",
-    L"SniCapture"
+    L"SniCapture",
+    L"FileOutboundReady",
+    L"FileInboundReady"
 };
 
 // 事件类型数量
@@ -47,10 +49,16 @@ typedef enum _DEBUG_LEVEL {
 #define DLP_DEBUG_INFO    0x0004
 #define DLP_DEBUG_VERBOSE 0x0008
 
-// 日志宏
-#if defined(_DEBUG) || defined(DBG)
+extern ULONG gDlpDebugMask;
+
+// Runtime-gated in every build so field diagnostics do not require a special binary.
+#define DLP_LOG_MODULE(level, module, fmt, ...) \
+    do { \
+        if ((gDlpDebugMask & (level)) != 0) { \
+            DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_INFO_LEVEL, \
+                "[PS][" module "] " fmt "\n", ##__VA_ARGS__); \
+        } \
+    } while (0)
+
 #define DLP_LOG(level, fmt, ...) \
-    DbgPrintEx(DPFLTR_IHVDRIVER_ID, level, "[PS] " fmt "\n", ##__VA_ARGS__)
-#else
-#define DLP_LOG(level, fmt, ...) ((void)0)
-#endif
+    DLP_LOG_MODULE(level, "kernel", fmt, ##__VA_ARGS__)

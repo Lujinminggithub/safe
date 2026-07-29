@@ -15,10 +15,22 @@ Target version: `1.0.0.1`
   process token SID reported by `whoami`, not from environment variables.
 - Content inspection defaults to enabled and fail-closed for VMware outbound,
   network-share, and removable-media channels. Local writes remain audit-only.
-- VMware inbound staging paths remain inbound and are not content-blocked.
-  Outbound first reads publish a required scan event and wait for a bounded kernel
-  verdict; broker-unavailable, queue-full, identity-query, and scan-timeout cases
-  use the configured per-channel failure action.
+- VMware staging paths retain their VMware channel after Explorer takes over.
+  Both inbound and outbound staging-file reads publish a required scan event and
+  wait for a bounded kernel verdict; broker-unavailable, queue-full,
+  identity-query, and scan-timeout cases use the configured VMware failure action.
+- VMware inbound staging recognition covers user and system VMware temporary
+  roots. Release drivers expose runtime-gated DebugView policy/block diagnostics
+  through `HKLM\SYSTEM\CurrentControlSet\Services\PersonalSafer\Parameters\DebugMask`.
+  Kernel records use `[PS][driver|fltmgr|netmgr|policy|device|comm]` module tags;
+  application records use `[broker]`, `[fileaudit]`, and `[netproxy]` tags.
+- Explicit blocked-domain and blocked-URL rules now have the same block semantics
+  in the kernel and local proxy. The interactive client installs the enforcing
+  proxy while DLP is active, restores the previous user proxy configuration on
+  shutdown, and rejects blocked HTTPS hosts directly at CONNECT. UDP/443 is also
+  rejected while domain rules exist so QUIC/HTTP3 clients retry over TCP.
+- The SYSTEM broker creates its control pipe before attempting startup policy and
+  driver restore, preventing a slow restore from surfacing as pipe `ENOENT`.
 - Kernel verdicts are bound to policy generation, normalized path, file size, and
   last-write time. The content worker checks the source identity before and after
   reading so a changed file cannot reuse a stale allow verdict.
@@ -60,7 +72,21 @@ replacement for the endpoint business corpus.
 Release driver and native addon builds passed. The signed driver passed Force
 Integrity and packaged-driver hash verification. The NSIS installer was generated
 at `dist/PersonalSafer Setup 1.0.0.1.exe` with SHA-256
-`63DDE2D889D0A6C2ACAC91789C58643C4F7651E9667E8F23A2101BDC30F1D59C`.
+`F5662A872B731859CD3783001C25E00B3143F13A28E1F5FEAFEB510EE70B067B`.
+
+The VMware inbound path now covers direct destination writes as well as drag-and-drop
+staging reads. Completed VMware writes emit `EventFileInboundReady`; the SYSTEM broker
+scans the closed file and removes a blocked target. Blocked file and domain events are
+forwarded to the themed client alert dialog, and application decisions are emitted to
+DebugView through `OutputDebugString` with `[fileaudit]` or `[netproxy]` module tags.
+The packaged SYSTEM broker now passes its resource root into the content worker so
+offline Tesseract, WASM, and language data resolve under `resources`. English and
+Simplified Chinese OCR run independently, and whitespace between recognized Han
+characters is normalized before keyword matching.
+Each OCR language now runs both automatic-page and single-block segmentation;
+this covers dense screenshots and short labels. OCR diagnostics report language,
+confidence, and keyword match counts without logging extracted content. Native
+DebugView output uses Unicode so Chinese rule names are no longer mojibake.
 
 ## Remaining acceptance evidence
 

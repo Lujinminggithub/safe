@@ -77,7 +77,7 @@ async function main() {
 
     const proxyStatus = await proxy.startLocalProxy({
       enabled: true,
-      installSystemProxy: false,
+      installSystemProxy: process.env.PS_VALIDATE_SYSTEM_PROXY === '1',
       mitmEnabled: true,
       host: '127.0.0.1',
       port: 8899,
@@ -93,6 +93,13 @@ async function main() {
     if (httpResult.status !== 0) throw new Error('explicit HTTP proxy validation failed')
     const httpsResult = await runCommand('curl-https-explicit', 'curl.exe', ['--ssl-no-revoke', '-I', '--proxy', 'http://127.0.0.1:8899', '--max-time', '20', 'https://example.com/'])
     if (httpsResult.status !== 0) throw new Error('trusted explicit HTTPS proxy validation failed')
+
+    proxy.updateLocalProxyPolicy({ ...emptyPolicy, blockedDomains: ['example.com'] })
+    const blockedHttpsResult = await runCommand('curl-https-blocked-domain', 'curl.exe', ['-I', '--proxy', 'http://127.0.0.1:8899', '--max-time', '20', 'https://example.com/'])
+    if (!`${blockedHttpsResult.stdout}\n${blockedHttpsResult.stderr}`.includes('403')) {
+      throw new Error('explicit HTTPS CONNECT domain block validation failed')
+    }
+    proxy.updateLocalProxyPolicy(emptyPolicy)
 
     const edgePath = spawnSync('where.exe', ['msedge.exe'], { encoding: 'utf8' })
     if (edgePath.status === 0) {
