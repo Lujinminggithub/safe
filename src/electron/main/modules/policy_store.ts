@@ -1,7 +1,8 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
+import { isAbsolute, join, normalize } from 'node:path'
 import { getDefaultPolicy } from './mock_data'
 import { runtimePath } from './runtime'
+import { normalizeUnifiedPolicyRules, validateUnifiedPolicyRules } from './policy_matrix'
 
 type RuleLimit = { maxItems: number; maxChars: number; label: string }
 
@@ -38,6 +39,30 @@ function stringArray(value: unknown): string[] {
     : []
 }
 
+const SYNC_DIRECTORY_NAMES = [
+  'OneDrive', 'Dropbox', 'iCloudDrive', 'Nutstore', 'BaiduNetdiskDownload',
+  'BaiduNetdisk', '百度网盘', '坚果云',
+]
+
+export function discoverSyncDirectories(): string[] {
+  const roots = new Set<string>()
+  const profilesRoot = process.env.SystemDrive ? `${process.env.SystemDrive}\\Users` : 'C:\\Users'
+  try {
+    for (const entry of readdirSync(profilesRoot, { withFileTypes: true })) {
+      if (!entry.isDirectory() || /^(default|default user|public|all users)$/i.test(entry.name)) continue
+      for (const child of SYNC_DIRECTORY_NAMES) {
+        const candidate = join(profilesRoot, entry.name, child)
+        if (existsSync(candidate)) roots.add(normalize(candidate))
+      }
+    }
+  } catch {}
+  for (const variable of ['OneDrive', 'OneDriveCommercial', 'OneDriveConsumer', 'Dropbox']) {
+    const candidate = process.env[variable]
+    if (candidate && isAbsolute(candidate) && existsSync(candidate)) roots.add(normalize(candidate))
+  }
+  return [...roots].slice(0, 4)
+}
+
 export function normalizePolicy(policy: any): any {
   const defaults = getDefaultPolicy()
   const source = policy && typeof policy === 'object' ? policy : {}
@@ -63,6 +88,63 @@ export function normalizePolicy(policy: any): any {
     fileFilterEnabled: source.fileFilterEnabled !== false,
     networkFilterEnabled: source.networkFilterEnabled !== false,
     auditEnabled: source.auditEnabled !== false,
+    unifiedRules: normalizeUnifiedPolicyRules(source.unifiedRules),
+    endpointControls: {
+      usb: {
+        enabled: source.endpointControls?.usb?.enabled === true,
+        blockUnlisted: source.endpointControls?.usb?.blockUnlisted === true,
+        allowedInstanceIds: stringArray(source.endpointControls?.usb?.allowedInstanceIds).slice(0, 256),
+        allowedVidPids: stringArray(source.endpointControls?.usb?.allowedVidPids).map((value) => value.toUpperCase()).slice(0, 256),
+        allowedSerialNumbers: stringArray(source.endpointControls?.usb?.allowedSerialNumbers).slice(0, 256),
+      },
+      print: {
+        enabled: source.endpointControls?.print?.enabled === true,
+        blockedPrinterNames: stringArray(source.endpointControls?.print?.blockedPrinterNames).slice(0, 128),
+        blockedDocumentPatterns: stringArray(source.endpointControls?.print?.blockedDocumentPatterns).slice(0, 128),
+        inspectDocumentFiles: source.endpointControls?.print?.inspectDocumentFiles !== false,
+        blockWhenContentUnavailable: source.endpointControls?.print?.blockWhenContentUnavailable === true,
+      },
+      clipboard: {
+        enabled: source.endpointControls?.clipboard?.enabled === true,
+        blockedTextPatterns: stringArray(source.endpointControls?.clipboard?.blockedTextPatterns).slice(0, 128),
+        inspectFiles: source.endpointControls?.clipboard?.inspectFiles !== false,
+        blockImages: source.endpointControls?.clipboard?.blockImages === true,
+        blockFiles: source.endpointControls?.clipboard?.blockFiles === true,
+      },
+      screenshot: {
+        enabled: source.endpointControls?.screenshot?.enabled === true,
+        block: source.endpointControls?.screenshot?.block === true,
+      },
+      registry: {
+        enabled: source.endpointControls?.registry?.enabled === true,
+        targets: Array.isArray(source.endpointControls?.registry?.targets)
+          ? source.endpointControls.registry.targets.slice(0, 128).map((target: any) => ({
+            path: String(target?.path || '').trim().slice(0, 512),
+            valueName: String(target?.valueName || '').trim().slice(0, 256),
+            action: target?.action === 'block' ? 'block' : 'audit',
+          })).filter((target: any) => target.path)
+          : [],
+      },
+    },
+    applicationControl: {
+      enabled: source.applicationControl?.enabled !== false,
+      imProcessNames: stringArray(source.applicationControl?.imProcessNames ?? defaults.applicationControl.imProcessNames).slice(0, 8),
+      imTrustedPublishers: stringArray(source.applicationControl?.imTrustedPublishers ?? defaults.applicationControl.imTrustedPublishers).slice(0, 32),
+      cloudProcessNames: stringArray(source.applicationControl?.cloudProcessNames ?? defaults.applicationControl.cloudProcessNames).slice(0, 8),
+      cloudTrustedPublishers: stringArray(source.applicationControl?.cloudTrustedPublishers ?? defaults.applicationControl.cloudTrustedPublishers).slice(0, 32),
+      syncDirectories: Array.from(new Set([
+        ...stringArray(source.applicationControl?.syncDirectories).filter((value) => isAbsolute(value)),
+        ...(source.applicationControl?.autoDiscoverSyncDirectories === false ? [] : discoverSyncDirectories()),
+      ].map((value) => normalize(value)))).slice(0, 4),
+      autoDiscoverSyncDirectories: source.applicationControl?.autoDiscoverSyncDirectories !== false,
+      imNetworkFallbackBlock: source.applicationControl?.imNetworkFallbackBlock === true,
+      cloudNetworkFallbackBlock: source.applicationControl?.cloudNetworkFallbackBlock === true,
+    },
+    httpsInspection: {
+      compatibilityMode: source.httpsInspection?.compatibilityMode === 'explicit-bypass' ? 'explicit-bypass' : 'strict',
+      bypassDomains: stringArray(source.httpsInspection?.bypassDomains).slice(0, 256),
+      bypassProcessNames: stringArray(source.httpsInspection?.bypassProcessNames).slice(0, 256),
+    },
     fileActions: { ...defaults.fileActions, ...(source.fileActions || {}) },
     networkActions: { ...defaults.networkActions, ...(source.networkActions || {}) },
     blockedPorts: Array.isArray(source.blockedPorts)
@@ -79,6 +161,8 @@ export function normalizePolicy(policy: any): any {
         vmware: contentFailureAction('vmware'),
         networkShare: contentFailureAction('networkShare'),
         removable: contentFailureAction('removable'),
+        im: contentFailureAction('im'),
+        cloudDrive: contentFailureAction('cloudDrive'),
       },
       brokerTimeoutSeconds: Math.min(Math.max(Number(contentSource?.brokerTimeoutSeconds) || 5, 1), 60),
       matchAction: ['log', 'block', 'quarantine'].includes(contentSource?.matchAction)
@@ -154,6 +238,7 @@ export function validatePolicy(policy: any): string[] {
        Number(rawGeneration) > 0xffffffff)) {
     errors.push('policyGeneration must be an unsigned 32-bit integer greater than zero')
   }
+  errors.push(...validateUnifiedPolicyRules(policy?.unifiedRules))
   for (const pattern of normalized.fileContentInspection.regexPatterns) {
     try { new RegExp(pattern, 'iu') }
     catch { errors.push(`Invalid file content regular expression: ${pattern}`) }
@@ -247,6 +332,25 @@ export function persistPolicy(policy: any): any {
   return getPersistedPolicy()
 }
 
+export function persistPolicyFromSource(policy: any): { changed: boolean; policy: any } {
+  const errors = validatePolicy(policy)
+  if (errors.length > 0) throw new Error(errors.join('；'))
+  const candidate = normalizePolicy(policy)
+  const current = getPersistedPolicy()
+  if (candidate.policyGeneration < current.policyGeneration) {
+    throw new Error(`POLICY_ROLLBACK_REJECTED:${candidate.policyGeneration}<${current.policyGeneration}`)
+  }
+  if (candidate.policyGeneration === current.policyGeneration) {
+    if (JSON.stringify(candidate) !== JSON.stringify(current)) {
+      throw new Error(`POLICY_GENERATION_CONFLICT:${candidate.policyGeneration}`)
+    }
+    return { changed: false, policy: current }
+  }
+  activePolicy = candidate
+  writePolicy(activePolicy)
+  return { changed: true, policy: getPersistedPolicy() }
+}
+
 export function preparePolicyUpdate(policy: any): any {
   const currentGeneration = normalizePolicy(activePolicy || initializePolicyStore()).policyGeneration
   const requestedGeneration = Number(policy?.policyGeneration) || 0
@@ -265,6 +369,9 @@ export function toKernelPolicy(policy: any): any {
     auditEnabled: normalized.auditEnabled,
     fileActions: normalized.fileActions,
     fileContentInspection: normalized.fileContentInspection,
+    endpointControls: normalized.endpointControls,
+    applicationControl: normalized.applicationControl,
+    httpsInspection: normalized.httpsInspection,
     networkActions: normalized.networkActions,
     processWhitelist: normalized.processWhitelist,
     blockedExtensions: normalized.fileExtensions,

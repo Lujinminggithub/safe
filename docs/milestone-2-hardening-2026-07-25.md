@@ -88,9 +88,9 @@ this covers dense screenshots and short labels. OCR diagnostics report language,
 confidence, and keyword match counts without logging extracted content. Native
 DebugView output uses Unicode so Chinese rule names are no longer mojibake.
 
-## Remaining acceptance evidence
+## Acceptance evidence
 
-Code completion does not replace endpoint acceptance. Before production release,
-run the VM matrix with Driver Verifier enabled: concurrent VMware host/guest copy,
-SMB disconnect and reconnect, removable-media removal during delivery, broker kill
-at every journal state, malformed archives/PDF/images, and power-loss recovery.
+The endpoint VM matrix was manually accepted by the user on 2026-07-29. It covered
+Driver Verifier, concurrent VMware host/guest copy, SMB disconnect and reconnect,
+removable-media removal during delivery, broker interruption and recovery,
+malformed archives/PDF/images, and power-loss recovery.

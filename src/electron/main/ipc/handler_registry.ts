@@ -46,12 +46,17 @@ import {
 } from '../modules/dlp_events'
 import { getAddon, isAddonLoaded } from '../modules/native_loader'
 import {
+  getProxyCertificateStatus,
   getLocalProxyStatus,
+  repairProxyCertificateAuthority,
+  rotateProxyCertificateAuthority,
   startLocalProxy,
   stopLocalProxy,
+  uninstallProxyCertificateAuthority,
   updateLocalProxyPolicy,
 } from '../modules/local_proxy'
 import { getQuarantineCatalogInfo, listQuarantineCatalog, purgeQuarantineEntry, restoreQuarantineEntry } from '../modules/quarantine_catalog'
+import { getPolicySourceStatus, refreshPolicySource } from '../modules/policy_source'
 import {
   applyPolicyToKernel,
   getPersistedPolicy,
@@ -68,6 +73,7 @@ import {
   getNetworkMockData,
 } from '../modules/mock_data'
 import { requestBroker } from '../modules/broker_client'
+import { getEndpointControlStatus } from '../modules/endpoint_controls'
 
 declare global {
   interface BrowserWindow {
@@ -320,6 +326,7 @@ export function registerHandlers(): void {
             networkActions: persisted.networkActions,
             processWhitelist: persisted.processWhitelist,
             fileContentInspection: persisted.fileContentInspection,
+            applicationControl: persisted.applicationControl,
           }
           updateLocalProxyPolicy(transformed)
           return transformed
@@ -330,6 +337,16 @@ export function registerHandlers(): void {
     }
 
     return getPersistedPolicy()
+  })
+
+  ipcMain.handle('dlp:get-policy-source-status', async () => {
+    if (app.isPackaged) return requestBroker('policy.sourceStatus')
+    return getPolicySourceStatus()
+  })
+
+  ipcMain.handle('dlp:refresh-policy-source', async () => {
+    if (app.isPackaged) return requestBroker('policy.refresh', undefined, 65_000)
+    return refreshPolicySource()
   })
 
   ipcMain.handle('dlp:set-policy', async (_event, policy: any) => {
@@ -344,6 +361,9 @@ export function registerHandlers(): void {
           networkActions: candidatePolicy.networkActions,
           processWhitelist: candidatePolicy.processWhitelist,
           fileContentInspection: candidatePolicy.fileContentInspection,
+          endpointControls: candidatePolicy.endpointControls,
+          applicationControl: candidatePolicy.applicationControl,
+          httpsInspection: candidatePolicy.httpsInspection,
         })
         updateLocalProxyPolicy(appliedPolicy)
         return {
@@ -384,6 +404,9 @@ export function registerHandlers(): void {
           networkActions: candidatePolicy.networkActions,
           processWhitelist: candidatePolicy.processWhitelist,
           fileContentInspection: candidatePolicy.fileContentInspection,
+          endpointControls: candidatePolicy.endpointControls,
+          applicationControl: candidatePolicy.applicationControl,
+          httpsInspection: candidatePolicy.httpsInspection,
         })
         updateLocalProxyPolicy(appliedPolicy)
         return {
@@ -470,6 +493,11 @@ export function registerHandlers(): void {
   ipcMain.handle('proxy:get-status', () => getLocalProxyStatus())
   ipcMain.handle('proxy:start', (_event, config: any) => startLocalProxy(config || {}))
   ipcMain.handle('proxy:stop', () => stopLocalProxy())
+  ipcMain.handle('proxy:get-certificate-status', () => getProxyCertificateStatus())
+  ipcMain.handle('proxy:rotate-certificate-authority', () => rotateProxyCertificateAuthority())
+  ipcMain.handle('proxy:repair-certificate-authority', () => repairProxyCertificateAuthority())
+  ipcMain.handle('proxy:uninstall-certificate-authority', () => uninstallProxyCertificateAuthority())
+  ipcMain.handle('dlp:get-endpoint-control-status', () => getEndpointControlStatus())
 
   ipcMain.handle('audit:get-logs', (_event, filters?: any) => {
     if (isPolling() || getEvents(1).length > 0) {

@@ -17,6 +17,8 @@ import { isSystemBrokerMode, startSystemBroker, stopSystemBroker } from './modul
 import { requestBroker } from './modules/broker_client'
 import { createTray, setMainWindow } from './tray'
 import { createMainWindow } from './window'
+import { closeDlpTip } from './modules/dlp_tip'
+import { startEndpointControls, stopEndpointControls } from './modules/endpoint_controls'
 
 const selfCheckArgs = parseSelfCheckArgs()
 const deliverySelfCheckArgs = parseDeliverySelfCheckArgs()
@@ -120,6 +122,8 @@ app.on('before-quit', () => {
   }
   void stopDeliveryWorker()
   void stopLocalProxy()
+  closeDlpTip()
+  stopEndpointControls()
   if (systemBrokerMode) void stopSystemBroker()
 })
 
@@ -179,8 +183,6 @@ if (gotTheLock) {
       return
     }
 
-    startDeliveryWorker()
-
     const mainWindow = createMainWindow()
     registerHandlers()
 
@@ -191,7 +193,13 @@ if (gotTheLock) {
       console.error('[Tray] create tray failed:', error)
     }
 
-    void autoLoadDriver()
+    mainWindow.webContents.once('did-finish-load', () => {
+      setTimeout(() => {
+        startDeliveryWorker()
+        startEndpointControls()
+        void autoLoadDriver()
+      }, 0)
+    })
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) {

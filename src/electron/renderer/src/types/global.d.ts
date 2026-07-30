@@ -18,6 +18,9 @@ declare global {
         unloadDriver: () => Promise<any>
         getPolicy: () => Promise<any>
         setPolicy: (policy: any) => Promise<any>
+        getPolicySourceStatus: () => Promise<any>
+        getEndpointControlStatus: () => Promise<any>
+        refreshPolicySource: () => Promise<any>
         getQuarantineConfig: () => Promise<any>
         setQuarantineConfig: (config: any) => Promise<any>
         getQuarantineCatalog: (query?: any) => Promise<any[]>
@@ -30,6 +33,10 @@ declare global {
         getStatus: () => Promise<any>
         start: (config?: any) => Promise<any>
         stop: () => Promise<any>
+        getCertificateStatus: () => Promise<any>
+        rotateCertificateAuthority: () => Promise<any>
+        repairCertificateAuthority: () => Promise<any>
+        uninstallCertificateAuthority: () => Promise<any>
       }
       audit: {
         getLogs: (filters?: any) => Promise<{ available: boolean; error: string | null; logs: any[] }>

@@ -7,6 +7,7 @@
 #include <windows.h>
 #include <cwchar>
 #include <string>
+#include <algorithm>
 
 static ULONG
 PolicyActionValue(
@@ -83,6 +84,36 @@ FillWStringArray(
     return n;
 }
 
+static ULONG
+FillKernelPathArray(
+    const Napi::Array& arr,
+    WCHAR* base,
+    ULONG maxRows,
+    ULONG cellLen
+    )
+{
+    ULONG n = 0;
+    for (uint32_t i = 0; i < arr.Length() && n < maxRows; ++i) {
+        Napi::Value value = arr.Get(i);
+        if (!value.IsString()) continue;
+        std::u16string input = value.As<Napi::String>().Utf16Value();
+        std::wstring path(reinterpret_cast<const wchar_t*>(input.data()), input.size());
+        if (path.size() >= 3 && path[1] == L':' && (path[2] == L'\\' || path[2] == L'/')) {
+            WCHAR drive[3] = { (WCHAR)towupper(path[0]), L':', L'\0' };
+            WCHAR device[512] = {};
+            if (QueryDosDeviceW(drive, device, ARRAYSIZE(device)) != 0) {
+                path = std::wstring(device) + path.substr(2);
+            }
+        }
+        WCHAR* row = base + (SIZE_T)n * cellLen;
+        SIZE_T copy = std::min(path.size(), (SIZE_T)(cellLen - 1));
+        for (SIZE_T k = 0; k < copy; ++k) row[k] = (WCHAR)towlower(path[k]);
+        row[copy] = L'\0';
+        if (copy > 0) ++n;
+    }
+    return n;
+}
+
 static void
 AppendWStringArray(
     Napi::Env env,
@@ -145,6 +176,9 @@ GetPolicy(const Napi::CallbackInfo& info)
     Napi::Array blockedJsonKeys;
     Napi::Array blockedJsonPaths;
     Napi::Array blockedJsonValues;
+    Napi::Array imProcesses;
+    Napi::Array cloudProcesses;
+    Napi::Array syncDirectories;
 
     ZeroMemory(&cmd, sizeof(cmd));
     cmd.Magic = PS_POLICY_PROTOCOL_MAGIC;
@@ -194,6 +228,9 @@ GetPolicy(const Napi::CallbackInfo& info)
     blockedJsonKeys = Napi::Array::New(env);
     blockedJsonPaths = Napi::Array::New(env);
     blockedJsonValues = Napi::Array::New(env);
+    imProcesses = Napi::Array::New(env);
+    cloudProcesses = Napi::Array::New(env);
+    syncDirectories = Napi::Array::New(env);
 
     policy.Set("fileFilterEnabled", Napi::Boolean::New(env, pol->FileFilterEnabled != 0));
     policy.Set("networkFilterEnabled", Napi::Boolean::New(env, pol->NetworkFilterEnabled != 0));
@@ -208,8 +245,40 @@ GetPolicy(const Napi::CallbackInfo& info)
     failureModes.Set("vmware", FileActionName(pol->ContentFailureVmwareAction));
     failureModes.Set("networkShare", FileActionName(pol->ContentFailureNetworkShareAction));
     failureModes.Set("removable", FileActionName(pol->ContentFailureRemovableAction));
+    failureModes.Set("im", FileActionName(pol->ContentFailureImAction));
+    failureModes.Set("cloudDrive", FileActionName(pol->ContentFailureCloudDriveAction));
     contentInspection.Set("failureModeByChannel", failureModes);
     policy.Set("fileContentInspection", contentInspection);
+    Napi::Object endpointControls = Napi::Object::New(env);
+    Napi::Object registryControl = Napi::Object::New(env);
+    Napi::Array registryTargets = Napi::Array::New(env);
+    registryControl.Set("enabled", Napi::Boolean::New(env, pol->RegistryControlEnabled != 0));
+    for (ULONG i = 0; i < std::min(pol->RegistryTargetCount, (ULONG)PS_MAX_REGISTRY_TARGET); ++i) {
+        Napi::Object target = Napi::Object::New(env);
+        size_t pathLength = wcsnlen(pol->RegistryPaths[i], PS_REGISTRY_PATH_LEN);
+        size_t valueLength = wcsnlen(pol->RegistryValueNames[i], PS_REGISTRY_VALUE_LEN);
+        target.Set("path", Napi::String::New(env, reinterpret_cast<const char16_t*>(pol->RegistryPaths[i]), pathLength));
+        target.Set("valueName", Napi::String::New(env, reinterpret_cast<const char16_t*>(pol->RegistryValueNames[i]), valueLength));
+        target.Set("action", pol->RegistryActions[i] == 2 ? "block" : "audit");
+        registryTargets.Set(i, target);
+    }
+    registryControl.Set("targets", registryTargets);
+    endpointControls.Set("registry", registryControl);
+    policy.Set("endpointControls", endpointControls);
+    Napi::Object applicationControl = Napi::Object::New(env);
+    applicationControl.Set("enabled", Napi::Boolean::New(env, pol->ApplicationControlEnabled != 0));
+    applicationControl.Set("imNetworkFallbackBlock", Napi::Boolean::New(env, pol->ImNetworkFallbackBlock != 0));
+    applicationControl.Set("cloudNetworkFallbackBlock", Napi::Boolean::New(env, pol->CloudNetworkFallbackBlock != 0));
+    AppendWStringArray(env, imProcesses, &pol->ImProcesses[0][0], pol->ImProcessCount,
+        PS_MAX_IM_PROCESS, PS_PROC_LEN);
+    AppendWStringArray(env, cloudProcesses, &pol->CloudProcesses[0][0], pol->CloudProcessCount,
+        PS_MAX_CLOUD_PROCESS, PS_PROC_LEN);
+    AppendWStringArray(env, syncDirectories, &pol->SyncDirectories[0][0], pol->SyncDirectoryCount,
+        PS_MAX_SYNC_DIRECTORY, PS_SYNC_DIRECTORY_LEN);
+    applicationControl.Set("imProcessNames", imProcesses);
+    applicationControl.Set("cloudProcessNames", cloudProcesses);
+    applicationControl.Set("syncDirectories", syncDirectories);
+    policy.Set("applicationControl", applicationControl);
     Napi::Object fileActions = Napi::Object::New(env);
     fileActions.Set("create", FileActionName(pol->FileCreateAction));
     fileActions.Set("write", FileActionName(pol->FileWriteAction));
@@ -382,6 +451,8 @@ SetPolicy(const Napi::CallbackInfo& info)
     pol.ContentFailureVmwareAction = 1;
     pol.ContentFailureNetworkShareAction = 1;
     pol.ContentFailureRemovableAction = 1;
+    pol.ContentFailureImAction = 2;
+    pol.ContentFailureCloudDriveAction = 2;
     if (p.Has("fileContentInspection") && p.Get("fileContentInspection").IsObject()) {
         Napi::Object content = p.Get("fileContentInspection").As<Napi::Object>();
         pol.ContentInspectionEnabled = content.Has("enabled") && content.Get("enabled").ToBoolean().Value();
@@ -397,6 +468,8 @@ SetPolicy(const Napi::CallbackInfo& info)
             pol.ContentFailureVmwareAction = PolicyActionValue(modes, "vmware", 1);
             pol.ContentFailureNetworkShareAction = PolicyActionValue(modes, "networkShare", 1);
             pol.ContentFailureRemovableAction = PolicyActionValue(modes, "removable", 1);
+            pol.ContentFailureImAction = PolicyActionValue(modes, "im", 2);
+            pol.ContentFailureCloudDriveAction = PolicyActionValue(modes, "cloudDrive", 2);
         }
     }
     if (p.Has("fileActions") && p.Get("fileActions").IsObject()) {
@@ -423,6 +496,50 @@ SetPolicy(const Napi::CallbackInfo& info)
         pol.NetHttpAction = 1;
         pol.NetHttpsAction = 1;
         pol.NetFtpAction = 1;
+    }
+    if (p.Has("endpointControls") && p.Get("endpointControls").IsObject()) {
+        Napi::Object endpoints = p.Get("endpointControls").As<Napi::Object>();
+        if (endpoints.Has("registry") && endpoints.Get("registry").IsObject()) {
+            Napi::Object registry = endpoints.Get("registry").As<Napi::Object>();
+            pol.RegistryControlEnabled = registry.Has("enabled") && registry.Get("enabled").ToBoolean().Value();
+            if (registry.Has("targets") && registry.Get("targets").IsArray()) {
+                Napi::Array targets = registry.Get("targets").As<Napi::Array>();
+                for (uint32_t i = 0; i < targets.Length() && pol.RegistryTargetCount < PS_MAX_REGISTRY_TARGET; ++i) {
+                    Napi::Value value = targets.Get(i);
+                    if (!value.IsObject()) continue;
+                    Napi::Object target = value.As<Napi::Object>();
+                    if (!target.Has("path") || !target.Get("path").IsString()) continue;
+                    std::u16string path = target.Get("path").As<Napi::String>().Utf16Value();
+                    std::u16string name = target.Has("valueName") && target.Get("valueName").IsString()
+                        ? target.Get("valueName").As<Napi::String>().Utf16Value() : std::u16string();
+                    ULONG row = pol.RegistryTargetCount++;
+                    for (size_t j = 0; j < path.size() && j < PS_REGISTRY_PATH_LEN - 1; ++j) pol.RegistryPaths[row][j] = (WCHAR)towlower(path[j]);
+                    for (size_t j = 0; j < name.size() && j < PS_REGISTRY_VALUE_LEN - 1; ++j) pol.RegistryValueNames[row][j] = (WCHAR)towlower(name[j]);
+                    std::string action = target.Has("action") ? target.Get("action").ToString().Utf8Value() : "audit";
+                    pol.RegistryActions[row] = action == "block" ? 2 : 1;
+                }
+            }
+        }
+    }
+    if (p.Has("applicationControl") && p.Get("applicationControl").IsObject()) {
+        Napi::Object control = p.Get("applicationControl").As<Napi::Object>();
+        pol.ApplicationControlEnabled = control.Has("enabled") && control.Get("enabled").ToBoolean().Value();
+        pol.ImNetworkFallbackBlock = control.Has("imNetworkFallbackBlock") &&
+            control.Get("imNetworkFallbackBlock").ToBoolean().Value();
+        pol.CloudNetworkFallbackBlock = control.Has("cloudNetworkFallbackBlock") &&
+            control.Get("cloudNetworkFallbackBlock").ToBoolean().Value();
+        if (control.Has("imProcessNames") && control.Get("imProcessNames").IsArray()) {
+            pol.ImProcessCount = FillWStringArray(control.Get("imProcessNames").As<Napi::Array>(),
+                &pol.ImProcesses[0][0], PS_MAX_IM_PROCESS, PS_PROC_LEN);
+        }
+        if (control.Has("cloudProcessNames") && control.Get("cloudProcessNames").IsArray()) {
+            pol.CloudProcessCount = FillWStringArray(control.Get("cloudProcessNames").As<Napi::Array>(),
+                &pol.CloudProcesses[0][0], PS_MAX_CLOUD_PROCESS, PS_PROC_LEN);
+        }
+        if (control.Has("syncDirectories") && control.Get("syncDirectories").IsArray()) {
+            pol.SyncDirectoryCount = FillKernelPathArray(control.Get("syncDirectories").As<Napi::Array>(),
+                &pol.SyncDirectories[0][0], PS_MAX_SYNC_DIRECTORY, PS_SYNC_DIRECTORY_LEN);
+        }
     }
 
     if (p.Has("blockedExtensions") && p.Get("blockedExtensions").IsArray()) {

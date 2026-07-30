@@ -69,7 +69,7 @@ Assert-Contains "$root\src\kernel\policy\policy_engine.c" 'Protocol == PS_IPPROT
 Assert-Contains "$root\src\kernel\policy\policy_engine.c" 'action == ActionBlocked && !explicitRuleMatch' 'Explicit blocked-domain and URL rules can still be downgraded to audit-only.'
 Assert-Contains "$root\src\kernel\filter\fltmgr.c" 'AppData\\\\Local\\\\Temp\\\\vmware' 'VMware user-temp inbound staging coverage is incomplete.'
 Assert-Contains "$root\src\kernel\filter\fltmgr.c" 'Windows\\\\Temp\\\\vmware' 'VMware system-temp inbound staging coverage is incomplete.'
-Assert-Contains "$root\src\electron\main\modules\system_broker.ts" 'listen\(BROKER_PIPE_PATH\)[\s\S]*loadAndRestore\(\)' 'Broker startup restore still blocks control-pipe creation.'
+Assert-Contains "$root\src\electron\main\modules\system_broker.ts" 'listen\(BROKER_PIPE_PATH\)[\s\S]*initializeManagedStorage\(brokerQuarantineRoot\(\)\)[\s\S]*loadAndRestore\(true\)' 'Broker startup restore still blocks control-pipe creation.'
 Assert-Contains "$root\src\electron\main\index.ts" 'installSystemProxy: true' 'Automatic DLP startup does not route browser traffic through the enforcing proxy.'
 Assert-Contains "$root\src\electron\main\modules\local_proxy.ts" 'system-proxy-backup\.json' 'System proxy activation does not preserve the previous user configuration.'
 Assert-Contains "$root\src\electron\main\modules\local_proxy.ts" 'HTTP/1\.1 403 Forbidden' 'HTTPS CONNECT requests are not rejected before MITM setup.'
@@ -79,8 +79,9 @@ Assert-Contains "$root\src\kernel\policy\policy_engine.c" 'DLP_LOG_MODULE\(DLP_D
 Assert-Contains "$root\src\electron\main\modules\system_broker.ts" '\[fileaudit\] scan verdict' 'Application content verdict logs are missing the fileaudit module tag.'
 Assert-Contains "$root\src\electron\main\modules\local_proxy.ts" '\[netproxy\]' 'Application proxy logs are missing the netproxy module tag.'
 Assert-Contains "$root\src\native\src\native_entry.cpp" 'OutputDebugStringW' 'Unicode application-layer DebugView output is missing.'
-Assert-Contains "$root\src\electron\main\modules\dlp_events.ts" "webContents\.send\('dlp:alert'" 'Blocked events are not sent to the client alert UI.'
-Assert-Contains "$root\src\electron\renderer\src\App.vue" '<AppErrorDialog' 'The themed DLP alert dialog is missing.'
+Assert-Contains "$root\src\electron\main\modules\dlp_events.ts" 'showDlpTip' 'Blocked events are not sent to the desktop tip UI.'
+Assert-Contains "$root\src\electron\main\modules\dlp_tip.ts" 'durationSeconds: 30|durationSeconds\) \|\| 30' 'The desktop DLP tip does not provide a 30-second timeout.'
+Assert-Contains "$root\src\electron\main\modules\dlp_tip.ts" 'showInactive\(\)' 'The desktop DLP tip can steal focus from the active application.'
 
 $artifacts = @(
     "$root\build\kernel\x64\Release\PersonalSafer.sys",

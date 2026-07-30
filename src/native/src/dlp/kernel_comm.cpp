@@ -68,6 +68,8 @@ static const char* FileChannelToStr(FILE_OPERATION_CHANNEL channel) {
         case FileChannelVmware: return "vmware";
         case FileChannelNetworkShare: return "network_share";
         case FileChannelRemovable: return "removable";
+        case FileChannelIm: return "im";
+        case FileChannelCloudDrive: return "cloud_drive";
         default: return "unknown";
     }
 }
@@ -124,6 +126,13 @@ static std::vector<DeviceDriveMapping> BuildDeviceDriveMappings() {
 
 static std::wstring NormalizeFilePath(const std::wstring& input) {
     if (input.empty()) return input;
+
+    if (_wcsnicmp(input.c_str(), L"\\\\?\\GLOBALROOT\\", 15) == 0) {
+        return NormalizeFilePath(input.substr(14));
+    }
+    if (_wcsnicmp(input.c_str(), L"GLOBALROOT\\", 11) == 0) {
+        return NormalizeFilePath(input.substr(10));
+    }
 
     if (_wcsnicmp(input.c_str(), L"\\??\\UNC\\", 8) == 0) {
         return L"\\\\" + input.substr(8);

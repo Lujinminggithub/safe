@@ -3,6 +3,8 @@ import { join } from 'node:path'
 import { mkdirSync } from 'node:fs'
 import { unlink } from 'node:fs/promises'
 import { spawnSync } from 'node:child_process'
+import { availableParallelism } from 'node:os'
+import { IndependentTaskPool } from './independent_task_pool'
 import { BROKER_PIPE_PATH, BROKER_PROTOCOL_VERSION, type BrokerRequest, type BrokerResponse } from './broker_protocol'
 import { getAddon, isAddonLoaded } from './native_loader'
 import { applyPolicyToKernel, getPersistedPolicy, initializePolicyStore, normalizePolicy, persistPolicy, preparePolicyUpdate } from './policy_store'
@@ -10,15 +12,24 @@ import { getTrustedUnlockInfo, trustedUnlock } from './trusted_unlock'
 import { adjudicateFile, invalidateFileVerdicts } from './file_content_adjudicator'
 import { processOutboundReady, pruneDeliveredTransactions, recoverOutboundTransactions } from './outbound_delivery'
 import { isPackagedRuntime, quitRuntime, runtimeResourcesPath } from './runtime'
+import { resolveProcessIdentity } from './process_identity'
+import {
+  getPolicySourceStatus,
+  refreshPolicySource,
+  restoreCachedPolicyFromSource,
+  startPolicySource,
+  stopPolicySource,
+} from './policy_source'
 
 let brokerServer: Server | null = null
 let startedAt = 0
 let eventPumpActive = false
 let eventPumpPromise: Promise<void> | null = null
 let deliveryQueue: Promise<void> = Promise.resolve()
-const realtimeScanTasks: Array<() => Promise<void>> = []
-let activeRealtimeScans = 0
-const MAX_REALTIME_SCANS = 2
+const MAX_REALTIME_SCANS = Math.max(4, Math.min(8, availableParallelism()))
+const realtimeScanPool = new IndependentTaskPool(MAX_REALTIME_SCANS,
+  (fileName, waitMs, active, concurrency) => addonDebugLog('fileaudit',
+    `scan dequeued waitMs=${waitMs} active=${active}/${concurrency} path=${fileName}`))
 let localSystemIdentity: boolean | null = null
 let recoveryStarted = false
 const brokerFileEvents: any[] = []
@@ -34,7 +45,7 @@ const eventTypes = [
 ]
 const actions = ['allowed', 'blocked', 'logged', 'quarantined']
 const directions = ['unknown', 'local', 'inbound', 'outbound']
-const channels = ['unknown', 'local', 'vmware', 'network_share', 'removable']
+const channels = ['unknown', 'local', 'vmware', 'network_share', 'removable', 'im', 'cloud_drive']
 
 function enumValue(values: string[], value: number, fallback = 'unknown'): string {
   return values[value] || fallback
@@ -137,22 +148,11 @@ function isRunningAsLocalSystem(): boolean {
   return localSystemIdentity
 }
 
-function pumpRealtimeScans(): void {
-  while (activeRealtimeScans < MAX_REALTIME_SCANS && realtimeScanTasks.length > 0) {
-    const task = realtimeScanTasks.shift()!
-    activeRealtimeScans++
-    void task().catch((error) => {
-      console.warn('[fileaudit] file adjudication failed:', error)
-    }).finally(() => {
-      activeRealtimeScans--
-      pumpRealtimeScans()
-    })
-  }
-}
-
-function enqueueRealtimeScan(task: () => Promise<void>): void {
-  realtimeScanTasks.push(task)
-  pumpRealtimeScans()
+function enqueueRealtimeScan(fileName: string, task: () => Promise<void>): void {
+  void realtimeScanPool.enqueue(fileName, task).catch((error: any) => {
+    console.warn(`[fileaudit] file adjudication failed path=${fileName}:`, error)
+    addonDebugLog('fileaudit', `scan failed path=${fileName} error=${error?.message || String(error)}`)
+  })
 }
 
 export function isSystemBrokerMode(): boolean {
@@ -177,6 +177,7 @@ function requireKernel(): { addon: any; kernel: any } {
 function initializeManagedStorage(quarantineRoot: string): void {
   const dataRoot = join(process.env.ProgramData || 'C:\\ProgramData', 'PersonalSafer')
   const managedDirectories = [
+    join(dataRoot, 'config'),
     join(quarantineRoot, 'OutboundStaging'),
     join(quarantineRoot, 'Blocked'),
     join(dataRoot, 'OutboundTransactions'),
@@ -200,15 +201,15 @@ function initializeManagedStorage(quarantineRoot: string): void {
   }
 }
 
-function loadAndRestore(): any {
+function brokerQuarantineRoot(): string {
+  return join(process.env.ProgramData || 'C:\\ProgramData', 'PersonalSafer', 'Quarantine')
+}
+
+function loadAndRestore(storageInitialized = false): any {
   const addon = getAddon()
   if (!addon || !isAddonLoaded()) throw new Error('NATIVE_ADDON_UNAVAILABLE')
-  const quarantineRoot = join(
-    process.env.ProgramData || 'C:\\ProgramData',
-    'PersonalSafer',
-    'Quarantine',
-  )
-  initializeManagedStorage(quarantineRoot)
+  const quarantineRoot = brokerQuarantineRoot()
+  if (!storageInitialized) initializeManagedStorage(quarantineRoot)
   const loadResult = addon.dlp.driver_loader.load(driverPath())
   if (!loadResult?.success) throw new Error(loadResult?.error || 'DRIVER_LOAD_FAILED')
   const { kernel } = requireKernel()
@@ -273,13 +274,24 @@ function scheduleAdjudication(addon: any, kernel: any, event: any): void {
     return
   }
   const inboundReady = event?.type === 'file_inbound_ready'
-  if (!event?.fileName || event.channel !== 'vmware' ||
-      (!inboundReady && event.type !== 'file_read')) return
-  enqueueRealtimeScan(async () => {
-    const scanPath = scanPathForRawPath(event.rawFileName || event.fileName)
+  const inspectableReadChannels = new Set(['vmware', 'im', 'cloud_drive'])
+  if (!event?.fileName ||
+      (inboundReady ? event.channel !== 'vmware' :
+        event.type !== 'file_read' || !inspectableReadChannels.has(event.channel))) return
+  const scanPath = scanPathForRawPath(event.rawFileName || event.fileName)
+  enqueueRealtimeScan(scanPath, async () => {
+    const processIdentity = resolveProcessIdentity(
+      Number(event.processId || event.pid) || 0,
+      event.processName || '',
+    )
     console.log(`[fileaudit] scan request direction=${event.direction} channel=${event.channel} path=${scanPath}`)
     addonDebugLog('fileaudit', `scan request direction=${event.direction} channel=${event.channel} path=${scanPath}`)
-    let verdict = await adjudicateFile(scanPath, event.channel || 'local')
+    let verdict = await adjudicateFile(scanPath, event.channel || 'local', {
+      processId: Number(event.processId || event.pid) || 0,
+      processName: event.processName || '',
+      direction: event.direction || 'unknown',
+      identity: processIdentity,
+    })
     if (!inboundReady && verdict?.evidence?.sourceIdentity) {
       const identity = verdict.evidence.sourceIdentity
       const size = (BigInt(Number(event.fileSizeHigh) >>> 0) << 32n) |
@@ -288,7 +300,7 @@ function scheduleAdjudication(addon: any, kernel: any, event: any): void {
         BigInt(Number(event.lastWriteTimeLow) >>> 0)
       if (BigInt(identity.size) !== size || BigInt(identity.lastWriteFileTime) !== lastWrite) {
         const failureAction = getPersistedPolicy().fileContentInspection
-          ?.failureModeByChannel?.vmware || 'block'
+          ?.failureModeByChannel?.[event.channel === 'cloud_drive' ? 'cloudDrive' : event.channel] || 'block'
         verdict = {
           fileName: event.fileName,
           policyGeneration: getPersistedPolicy().policyGeneration,
@@ -315,6 +327,8 @@ function scheduleAdjudication(addon: any, kernel: any, event: any): void {
           classification: verdict.evidence.classification,
           warnings: verdict.evidence.warnings,
           metrics: verdict.evidence.metrics,
+          identity: verdict.processIdentity,
+          reason: verdict.reason,
         },
       }])
     } else if (inboundReady && verdict) {
@@ -346,7 +360,7 @@ function scheduleAdjudication(addon: any, kernel: any, event: any): void {
           `ocr completed chars=${verdict.evidence.metrics?.extractedTextChars || 0} languages=${(verdict.evidence.metrics?.ocrLanguages || []).join('+')} confidence=${verdict.evidence.metrics?.ocrConfidence ?? 'unknown'} keywordMatches=${verdict.evidence.metrics?.ocrKeywordMatches || 0}/${verdict.evidence.metrics?.ocrKeywordRules || 0} warnings=${(verdict.evidence.warnings || []).join(',')} path=${scanPath}`)
       }
     }
-    if (inboundReady && verdict && (verdict.action === 'block' || verdict.action === 'blocked' || verdict.action === 'quarantine' || verdict.action === 'quarantined')) {
+    if (inboundReady && verdict && (verdict.action === 'block' || verdict.action === 'quarantine')) {
       await removeBlockedInboundFile(scanPath)
     } else if (submission && !kernel.submitFileVerdict?.(submission)) {
       console.warn('[fileaudit] kernel rejected file verdict:', submission.fileName)
@@ -410,6 +424,7 @@ async function dispatch(request: BrokerRequest): Promise<any> {
         addonLoaded: isAddonLoaded(),
         connection,
         trustedUnlock: getTrustedUnlockInfo(),
+        policySource: getPolicySourceStatus(),
       }
     }
     case 'driver.load':
@@ -441,6 +456,10 @@ async function dispatch(request: BrokerRequest): Promise<any> {
         ...getPersistedPolicy(),
         ...(addon.dlp.policy_manager.getPolicy?.() || {}),
         fileContentInspection: getPersistedPolicy().fileContentInspection,
+        applicationControl: getPersistedPolicy().applicationControl,
+        endpointControls: getPersistedPolicy().endpointControls,
+        unifiedRules: getPersistedPolicy().unifiedRules,
+        httpsInspection: getPersistedPolicy().httpsInspection,
       }
     }
     case 'policy.set': {
@@ -452,11 +471,19 @@ async function dispatch(request: BrokerRequest): Promise<any> {
         ...candidate,
         ...(result.policy || {}),
         fileContentInspection: candidate.fileContentInspection,
+        applicationControl: candidate.applicationControl,
+        endpointControls: candidate.endpointControls,
+        unifiedRules: candidate.unifiedRules,
+        httpsInspection: candidate.httpsInspection,
       })
       invalidateFileVerdicts()
       requireKernel().kernel.sendContentHeartbeat?.(persisted.policyGeneration)
       return { ...result, policy: persisted }
     }
+    case 'policy.sourceStatus':
+      return getPolicySourceStatus()
+    case 'policy.refresh':
+      return refreshPolicySource()
     case 'quarantine.get':
       return requireKernel().kernel.getQuarantineConfig?.()
     case 'quarantine.set': {
@@ -560,10 +587,23 @@ export async function startSystemBroker(): Promise<void> {
   })
   console.log(`[broker] listening on ${BROKER_PIPE_PATH}`)
   try {
-    if (isPackagedRuntime()) loadAndRestore()
+    if (isPackagedRuntime()) {
+      initializeManagedStorage(brokerQuarantineRoot())
+      const cacheRestore = restoreCachedPolicyFromSource()
+      if (cacheRestore.error) console.warn('[broker] policy source cache restore failed:', cacheRestore.error)
+      loadAndRestore(true)
+    }
   } catch (error: any) {
     console.error('[broker] startup restore failed:', error?.message || error)
   }
+  startPolicySource(async (policy) => {
+    const { addon, kernel } = requireKernel()
+    const result = applyPolicyToKernel(addon, policy)
+    if (!result.success) throw new Error(result.error || 'POLICY_SOURCE_APPLY_FAILED')
+    invalidateFileVerdicts()
+    kernel.sendContentHeartbeat?.(policy.policyGeneration)
+    addonDebugLog('broker', `central policy applied generation=${policy.policyGeneration}`)
+  })
 }
 
 export async function stopSystemBroker(): Promise<void> {
@@ -571,6 +611,7 @@ export async function stopSystemBroker(): Promise<void> {
   brokerServer = null
   if (!server) return
   eventPumpActive = false
+  stopPolicySource()
   await new Promise<void>((resolve) => server.close(() => resolve()))
   if (eventPumpPromise) {
     try { await eventPumpPromise } catch {}

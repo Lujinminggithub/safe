@@ -44,6 +44,12 @@ PolicyEngineCleanup(VOID);
 BOOLEAN
 PolicyEngineIsAuditEnabled(VOID);
 
+ULONG
+PolicyEngineQueryRegistryAction(
+    _In_ PCUNICODE_STRING KeyPath,
+    _In_opt_ PCUNICODE_STRING ValueName
+);
+
 NTSTATUS
 PolicyEngineSetPolicy(
     _In_ PPOLICY_COMMAND Command
@@ -98,11 +104,18 @@ PolicyEngineShouldStageOutbound(
 );
 
 BOOLEAN
-PolicyEngineShouldInspectVmwareRead(
+PolicyEngineShouldInspectOutboundRead(
     _In_ ULONG ProcessId,
     _In_ PCWSTR ProcessName,
     _In_ FILE_OPERATION_DIRECTION Direction,
     _In_ FILE_OPERATION_CHANNEL Channel
+);
+
+FILE_OPERATION_CHANNEL
+PolicyEngineClassifyApplicationChannel(
+    _In_ PCWSTR ProcessName,
+    _In_ PCWSTR FileName,
+    _In_ DLP_EVENT_TYPE EventType
 );
 
 BOOLEAN

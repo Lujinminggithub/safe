@@ -24,6 +24,9 @@ const api = {
     unloadDriver: () => ipcRenderer.invoke('dlp:unload-driver'),
     getPolicy: () => ipcRenderer.invoke('dlp:get-policy'),
     setPolicy: (policy: any) => ipcRenderer.invoke('dlp:set-policy', toIpcDto(policy)),
+    getPolicySourceStatus: () => ipcRenderer.invoke('dlp:get-policy-source-status'),
+    getEndpointControlStatus: () => ipcRenderer.invoke('dlp:get-endpoint-control-status'),
+    refreshPolicySource: () => ipcRenderer.invoke('dlp:refresh-policy-source'),
     getQuarantineConfig: () => ipcRenderer.invoke('dlp:get-quarantine-config'),
     setQuarantineConfig: (config: any) => ipcRenderer.invoke('dlp:set-quarantine-config', config),
     getQuarantineCatalog: (query?: any) => ipcRenderer.invoke('dlp:get-quarantine-catalog', query),
@@ -41,6 +44,10 @@ const api = {
     getStatus: () => ipcRenderer.invoke('proxy:get-status'),
     start: (config?: any) => ipcRenderer.invoke('proxy:start', config),
     stop: () => ipcRenderer.invoke('proxy:stop'),
+    getCertificateStatus: () => ipcRenderer.invoke('proxy:get-certificate-status'),
+    rotateCertificateAuthority: () => ipcRenderer.invoke('proxy:rotate-certificate-authority'),
+    repairCertificateAuthority: () => ipcRenderer.invoke('proxy:repair-certificate-authority'),
+    uninstallCertificateAuthority: () => ipcRenderer.invoke('proxy:uninstall-certificate-authority'),
   },
 
   audit: {

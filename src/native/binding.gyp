@@ -15,6 +15,8 @@
         "src/dlp/file_filter_handler.cpp",
         "src/dlp/net_filter_handler.cpp",
         "src/dlp/policy_manager.cpp",
+        "src/dlp/identity_resolver.cpp",
+        "src/dlp/endpoint_control.cpp",
         "src/audit/file_audit.cpp",
         "src/audit/net_audit.cpp",
         "src/common/event_buffer.cpp",
@@ -40,6 +42,12 @@
             "-lfwpuclnt.lib"
             ,"-lwtsapi32.lib"
             ,"-ladvapi32.lib"
+            ,"-lcrypt32.lib"
+            ,"-lwintrust.lib"
+            ,"-lsetupapi.lib"
+            ,"-lcfgmgr32.lib"
+            ,"-lwinspool.lib"
+            ,"-lshell32.lib"
           ],
           "msvs_settings": {
             "VCCLCompilerTool": {

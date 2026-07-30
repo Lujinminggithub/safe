@@ -1,16 +1,21 @@
 import { app, safeStorage } from 'electron'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
-import { randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { createHash, randomBytes } from 'node:crypto'
+import { once } from 'node:events'
 import * as http from 'node:http'
 import * as http2 from 'node:http2'
 import * as https from 'node:https'
 import * as net from 'node:net'
-import { join } from 'node:path'
+import { basename, extname, join } from 'node:path'
 import * as tls from 'node:tls'
 import { gunzipSync, inflateSync } from 'node:zlib'
 import { recordExternalNetEvent } from './dlp_events'
 import { getAddon, isAddonLoaded } from './native_loader'
+import { evaluateUnifiedPolicy } from './policy_matrix'
+import { resolveProcessIdentity, type ProcessIdentity } from './process_identity'
+import { adjudicateFile } from './file_content_adjudicator'
+import { parseMultipartFileParts } from './multipart_upload'
 
 type DlpPolicyLike = {
   blockedDomains?: string[]
@@ -21,6 +26,14 @@ type DlpPolicyLike = {
   blockedJsonKeys?: string[]
   blockedJsonPaths?: string[]
   blockedJsonValues?: string[]
+  unifiedRules?: any[]
+  httpsInspection?: { compatibilityMode?: string; bypassDomains?: string[]; bypassProcessNames?: string[] }
+  applicationControl?: {
+    enabled?: boolean
+    imProcessNames?: string[]
+    cloudProcessNames?: string[]
+  }
+  fileContentInspection?: any
 }
 
 export type LocalProxyConfig = {
@@ -42,6 +55,7 @@ type ProxyState = {
   certDir: string
   leafCache: Map<string, tls.SecureContext>
   connections: Set<net.Socket>
+  http2Sessions: Map<string, http2.ClientHttp2Session>
 }
 
 type InspectionResult = {
@@ -59,13 +73,16 @@ type JsonSemantic = {
 type ProcessInfo = {
   pid: number
   processName: string
+  identity: ProcessIdentity
+  mapped: boolean
 }
 
 type UpstreamResponse = {
   statusCode: number
   headers: Record<string, string | string[]>
   trailers: Record<string, string | string[]>
-  body: Buffer
+  bodyStream: AsyncIterable<any>
+  destroy: () => void
 }
 
 type GenericRequest = {
@@ -80,6 +97,8 @@ type GenericRequest = {
 
 type GenericResponse = {
   writeHead: (statusCode: number, headers?: Record<string, any>) => GenericResponse
+  write?: (chunk: any) => boolean
+  once?: (event: string, listener: (...args: any[]) => void) => GenericResponse
   end: (chunk?: any) => void
 }
 
@@ -93,6 +112,7 @@ type WebSocketMessageState = {
   compressed: boolean
   chunks: Buffer[]
   rawFrames: Buffer[]
+  totalBytes: number
 }
 
 type WebSocketCompressionOptions = {
@@ -103,8 +123,17 @@ type WebSocketCompressionOptions = {
 
 const ROOT_CA_SUBJECT = 'CN=PersonalSafer Local Root CA V2'
 const LEGACY_ROOT_CA_SUBJECT = 'CN=PersonalSafer Local Root CA'
-const MAX_CAPTURE_BYTES = 16 * 1024 * 1024
+const MAX_CAPTURE_BYTES = 8 * 1024 * 1024
+const MAX_REQUEST_CAPTURE_BYTES = 32 * 1024 * 1024
+const MAX_DECODED_INSPECTION_BYTES = 16 * 1024 * 1024
+const MAX_UPLOAD_SESSION_BYTES = 32 * 1024 * 1024
+const UPLOAD_SESSION_TTL_MS = 10 * 60_000
+type UploadSession = { chunks: Array<{ start: number; data: Buffer }>; bytes: number; expiresAt: number; fileName: string }
+const uploadSessions = new Map<string, UploadSession>()
 let certificatePassword: string | null = null
+let rootCertificateCheckedAt = 0
+let certificateDirectorySecured = false
+let firefoxEnterpriseRootsPrevious: { exists: boolean; value: number } | null = null
 
 const state: ProxyState = {
   running: false,
@@ -123,6 +152,7 @@ const state: ProxyState = {
   certDir: '',
   leafCache: new Map(),
   connections: new Set(),
+  http2Sessions: new Map(),
 }
 
 function getCertDir(): string {
@@ -130,7 +160,24 @@ function getCertDir(): string {
     state.certDir = join(app.getPath('userData'), 'mitm-v2')
   }
   mkdirSync(state.certDir, { recursive: true })
+  secureCertificateDirectory(state.certDir)
   return state.certDir
+}
+
+function secureCertificateDirectory(directory: string): void {
+  if (certificateDirectorySecured) return
+  const identity = resolveProcessIdentity(process.pid)
+  if (!identity.userSid) throw new Error('MITM_CERTIFICATE_DIRECTORY_IDENTITY_UNAVAILABLE')
+  const icacls = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'icacls.exe')
+  execFileSync(icacls, [
+    directory,
+    '/inheritance:r',
+    '/grant:r',
+    `*${identity.userSid}:(OI)(CI)F`,
+    '*S-1-5-18:(OI)(CI)F',
+    '/T', '/C', '/Q',
+  ], { stdio: 'ignore', windowsHide: true })
+  certificateDirectorySecured = true
 }
 
 function psQuote(value: string): string {
@@ -209,6 +256,105 @@ function getRootCerPath(): string {
   return join(getCertDir(), 'root.cer')
 }
 
+function certificateLifecyclePath(): string {
+  return join(getCertDir(), 'lifecycle.json')
+}
+
+const FIREFOX_CERTIFICATE_POLICY_KEY = 'HKCU\\Software\\Policies\\Mozilla\\Firefox\\Certificates'
+
+function queryFirefoxEnterpriseRoots(): { exists: boolean; value: number } {
+  try {
+    const output = execFileSync('reg.exe', ['query', FIREFOX_CERTIFICATE_POLICY_KEY, '/v', 'ImportEnterpriseRoots'], {
+      encoding: 'utf8', windowsHide: true,
+    })
+    const match = /ImportEnterpriseRoots\s+REG_DWORD\s+(0x[0-9a-f]+|\d+)/i.exec(output)
+    return { exists: !!match, value: match ? Number.parseInt(match[1], 0) : 0 }
+  } catch { return { exists: false, value: 0 } }
+}
+
+function enableFirefoxEnterpriseRoots(): void {
+  if (!firefoxEnterpriseRootsPrevious) firefoxEnterpriseRootsPrevious = queryFirefoxEnterpriseRoots()
+  execFileSync('reg.exe', ['add', FIREFOX_CERTIFICATE_POLICY_KEY, '/v', 'ImportEnterpriseRoots', '/t', 'REG_DWORD', '/d', '1', '/f'], {
+    stdio: 'ignore', windowsHide: true,
+  })
+}
+
+function restoreFirefoxEnterpriseRoots(previous: { exists: boolean; value: number } | null): void {
+  if (previous?.exists) {
+    execFileSync('reg.exe', ['add', FIREFOX_CERTIFICATE_POLICY_KEY, '/v', 'ImportEnterpriseRoots', '/t', 'REG_DWORD', '/d', String(previous.value), '/f'], { stdio: 'ignore', windowsHide: true })
+  } else {
+    try { execFileSync('reg.exe', ['delete', FIREFOX_CERTIFICATE_POLICY_KEY, '/v', 'ImportEnterpriseRoots', '/f'], { stdio: 'ignore', windowsHide: true }) } catch {}
+  }
+}
+
+type CertificateStoreStatus = {
+  exists: boolean
+  thumbprint?: string
+  notBefore?: string
+  notAfter?: string
+  hasPrivateKey?: boolean
+  trustedRoot?: boolean
+  trustedPublisher?: boolean
+}
+
+function queryRootCertificateStatus(): CertificateStoreStatus {
+  const output = runPowerShellOutput(`
+$subject = ${psQuote(ROOT_CA_SUBJECT)}
+$cert = Get-ChildItem Cert:\\CurrentUser\\My | Where-Object { $_.Subject -eq $subject } | Sort-Object NotAfter -Descending | Select-Object -First 1
+if ($cert) {
+  [pscustomobject]@{
+    exists = $true
+    thumbprint = $cert.Thumbprint
+    notBefore = $cert.NotBefore.ToUniversalTime().ToString('o')
+    notAfter = $cert.NotAfter.ToUniversalTime().ToString('o')
+    hasPrivateKey = [bool]$cert.HasPrivateKey
+    trustedRoot = [bool](Get-ChildItem Cert:\\CurrentUser\\Root | Where-Object { $_.Thumbprint -eq $cert.Thumbprint })
+    trustedPublisher = [bool](Get-ChildItem Cert:\\CurrentUser\\TrustedPublisher | Where-Object { $_.Thumbprint -eq $cert.Thumbprint })
+  } | ConvertTo-Json -Compress
+} else {
+  [pscustomobject]@{ exists = $false } | ConvertTo-Json -Compress
+}
+`)
+  return JSON.parse(output) as CertificateStoreStatus
+}
+
+function writeCertificateLifecycle(event: string, status: CertificateStoreStatus, additionalPreviousThumbprints: string[] = []): void {
+  let previous: any = null
+  try { previous = JSON.parse(readFileSync(certificateLifecyclePath(), 'utf8')) } catch {}
+  const rootCerPath = getRootCerPath()
+  const rootCerSha256 = existsSync(rootCerPath)
+    ? createHash('sha256').update(readFileSync(rootCerPath)).digest('hex')
+    : null
+  writeFileSync(certificateLifecyclePath(), JSON.stringify({
+    version: 1,
+    subject: ROOT_CA_SUBJECT,
+    event,
+    updatedAt: new Date().toISOString(),
+    createdAt: previous?.createdAt || new Date().toISOString(),
+    previousThumbprints: Array.from(new Set([
+      ...(Array.isArray(previous?.previousThumbprints) ? previous.previousThumbprints : []),
+      ...(previous?.thumbprint && previous.thumbprint !== status.thumbprint ? [previous.thumbprint] : []),
+      ...additionalPreviousThumbprints.filter((thumbprint) => thumbprint && thumbprint !== status.thumbprint),
+    ])),
+    ...status,
+    rootCerSha256,
+    privateKeyProtection: 'Windows CurrentUser certificate store; non-exportable root key',
+    firefoxEnterpriseRootsPrevious: previous?.firefoxEnterpriseRootsPrevious || firefoxEnterpriseRootsPrevious,
+  }, null, 2), { encoding: 'utf8', mode: 0o600 })
+}
+
+function removeRootCertificateFromStores(): void {
+  runPowerShell(`
+$subject = ${psQuote(ROOT_CA_SUBJECT)}
+$legacySubject = ${psQuote(LEGACY_ROOT_CA_SUBJECT)}
+$my = Get-ChildItem Cert:\\CurrentUser\\My
+$my | Where-Object { $_.Issuer -eq $subject -or $_.Subject -eq $subject -or $_.Subject -eq $legacySubject } | Remove-Item -Force
+@('Cert:\\CurrentUser\\Root','Cert:\\CurrentUser\\TrustedPublisher') | ForEach-Object {
+  Get-ChildItem $_ | Where-Object { $_.Subject -eq $subject -or $_.Subject -eq $legacySubject } | Remove-Item -Force
+}
+`)
+}
+
 function getCertificatePasswordPath(): string {
   return join(getCertDir(), 'pfx-password.dpapi')
 }
@@ -234,6 +380,7 @@ function getLeafPfxPath(hostname: string): string {
 }
 
 function ensureRootCertificate(): void {
+  if (Date.now() - rootCertificateCheckedAt < 10 * 60_000 && existsSync(getRootCerPath())) return
   const rootCerPath = getRootCerPath()
   const legacyPfxPath = join(app.getPath('userData'), 'mitm', 'root.pfx')
   if (existsSync(legacyPfxPath)) unlinkSync(legacyPfxPath)
@@ -246,6 +393,11 @@ $legacySubject = ${psQuote(LEGACY_ROOT_CA_SUBJECT)}
 $subject = ${psQuote(ROOT_CA_SUBJECT)}
 $rootCer = ${psQuote(rootCerPath)}
 $cert = Get-ChildItem Cert:\\CurrentUser\\My | Where-Object { $_.Subject -eq $subject } | Sort-Object NotAfter -Descending | Select-Object -First 1
+if ($cert -and $cert.NotAfter -lt (Get-Date).AddDays(90)) {
+  @('Cert:\\CurrentUser\\Root','Cert:\\CurrentUser\\TrustedPublisher') | ForEach-Object { Get-ChildItem $_ | Where-Object { $_.Thumbprint -eq $cert.Thumbprint } | Remove-Item -Force }
+  $cert | Remove-Item -Force
+  $cert = $null
+}
 if (-not $cert) {
   $cert = New-SelfSignedCertificate -Type Custom -Subject $subject -KeyAlgorithm RSA -KeyLength 3072 -HashAlgorithm SHA256 -KeyExportPolicy NonExportable -KeyUsage CertSign, CRLSign, DigitalSignature -TextExtension @('2.5.29.19={critical}{text}CA=true') -CertStoreLocation 'Cert:\\CurrentUser\\My' -NotAfter (Get-Date).AddYears(5)
 }
@@ -263,6 +415,9 @@ Export-Certificate -Cert $cert -FilePath $rootCer -Force | Out-Null
   } catch {
     // Ignore duplicate import failures.
   }
+  rootCertificateCheckedAt = Date.now()
+  enableFirefoxEnterpriseRoots()
+  writeCertificateLifecycle('ensure', queryRootCertificateStatus())
 }
 
 function ensureLeafCertificate(hostname: string): string {
@@ -339,18 +494,13 @@ function isInspectableContentType(contentType: string): boolean {
 }
 
 function decodeBodyPreview(body: Buffer, contentEncoding: string): string {
-  try {
-    const encoding = contentEncoding.toLowerCase()
-    if (encoding === 'gzip') {
-      return gunzipSync(body).toString('utf8')
-    }
-    if (encoding === 'deflate') {
-      return inflateSync(body).toString('utf8')
-    }
-  } catch {
-    return body.toString('utf8')
+  const encoding = contentEncoding.toLowerCase()
+  if (encoding === 'gzip') {
+    return gunzipSync(body, { maxOutputLength: MAX_DECODED_INSPECTION_BYTES }).toString('utf8')
   }
-
+  if (encoding === 'deflate') {
+    return inflateSync(body, { maxOutputLength: MAX_DECODED_INSPECTION_BYTES }).toString('utf8')
+  }
   return body.toString('utf8')
 }
 
@@ -609,6 +759,112 @@ function inspectTextualBody(bodyText: string, contentType: string): JsonSemantic
   return semantic
 }
 
+function applicationChannel(processInfo: ProcessInfo): 'network' | 'im' | 'cloud_drive' {
+  const processName = processInfo.processName.toLowerCase()
+  const control: any = (state.policy as any).applicationControl
+  if (control?.enabled !== false && (control?.imProcessNames || [])
+    .some((name: string) => name.toLowerCase() === processName)) return 'im'
+  if (control?.enabled !== false && (control?.cloudProcessNames || [])
+    .some((name: string) => name.toLowerCase() === processName)) return 'cloud_drive'
+  return 'network'
+}
+
+async function adjudicateUploadBuffer(data: Buffer, fileName: string,
+  processInfo: ProcessInfo): Promise<InspectionResult> {
+  const extension = extname(fileName).replace(/[^a-z0-9.]/gi, '').slice(0, 16)
+  const directory = join(app.getPath('userData'), 'upload-inspection')
+  mkdirSync(directory, { recursive: true })
+  const temporary = join(directory, `${Date.now()}-${randomBytes(8).toString('hex')}${extension}`)
+  try {
+    writeFileSync(temporary, data, { flag: 'wx' })
+    const channel = applicationChannel(processInfo)
+    const verdict = await adjudicateFile(temporary, channel, {
+      processId: processInfo.pid,
+      processName: processInfo.processName,
+      direction: 'outbound',
+      identity: processInfo.identity,
+    })
+    return verdict && (verdict.action === 'block' || verdict.action === 'quarantine')
+      ? { blocked: true, reason: `upload:${fileName};${verdict.reason}` }
+      : { blocked: false, reason: `upload:${fileName};${verdict?.reason || 'inspection-disabled'}` }
+  } catch (error: any) {
+    const policy: any = state.policy
+    const channel = applicationChannel(processInfo)
+    const failureKey = channel === 'cloud_drive' ? 'cloudDrive' : channel
+    const failure = policy.fileContentInspection?.failureModeByChannel?.[failureKey] ||
+      (policy.fileContentInspection?.failureMode === 'closed' ? 'block' : 'log')
+    return { blocked: failure === 'block', reason: `upload-scan-failed:${fileName};${error?.message || error}` }
+  } finally {
+    try { unlinkSync(temporary) } catch {}
+  }
+}
+
+function headerValue(headers: http.IncomingHttpHeaders, ...names: string[]): string {
+  for (const name of names) {
+    const value = headers[name]
+    if (Array.isArray(value)) return value[0] || ''
+    if (value !== undefined) return String(value)
+  }
+  return ''
+}
+
+async function inspectUploadRequest(targetUrl: URL, req: GenericRequest, body: Buffer,
+  processInfo: ProcessInfo): Promise<InspectionResult> {
+  if (!['POST', 'PUT', 'PATCH'].includes(String(req.method || '').toUpperCase()) || body.length === 0) {
+    return { blocked: false }
+  }
+  const contentType = String(req.headers['content-type'] || '')
+  if (/^multipart\/form-data\b/i.test(contentType)) {
+    const parts = parseMultipartFileParts(contentType, body)
+    if (parts.length === 0 && body.indexOf(Buffer.from('filename=', 'latin1')) >= 0) {
+      return { blocked: true, reason: 'multipart-file-parse-failed' }
+    }
+    for (const part of parts) {
+      const decision = await adjudicateUploadBuffer(part.data, part.fileName, processInfo)
+      if (decision.blocked) return decision
+    }
+    return { blocked: false, reason: parts.length ? `multipart-files:${parts.length}` : 'multipart-no-files' }
+  }
+
+  const contentRange = headerValue(req.headers, 'content-range')
+  const range = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(contentRange)
+  const uploadId = headerValue(req.headers, 'x-upload-id', 'upload-id', 'x-goog-upload-id', 'x-ms-client-request-id')
+  if (!range && !uploadId) return { blocked: false }
+  const disposition = headerValue(req.headers, 'content-disposition')
+  const fileName = /filename="([^"]+)"/i.exec(disposition)?.[1] ||
+    headerValue(req.headers, 'x-file-name', 'x-upload-file-name') || basename(targetUrl.pathname) || 'upload.bin'
+  const sessionKey = `${processInfo.pid}:${targetUrl.host}:${uploadId || targetUrl.pathname}:${fileName}`
+  const now = Date.now()
+  for (const [key, session] of uploadSessions) if (session.expiresAt <= now) uploadSessions.delete(key)
+  const session = uploadSessions.get(sessionKey) || { chunks: [], bytes: 0, expiresAt: now + UPLOAD_SESSION_TTL_MS, fileName }
+  const chunkStart = range ? Number(range[1]) : session.bytes
+  const existingChunk = session.chunks.find((chunk) => chunk.start === chunkStart)
+  const projectedBytes = session.bytes - (existingChunk?.data.length || 0) + body.length
+  if (projectedBytes > MAX_UPLOAD_SESSION_BYTES) {
+    uploadSessions.delete(sessionKey)
+    return { blocked: true, reason: `upload-session-limit:${fileName}` }
+  }
+  if (!existingChunk) session.chunks.push({ start: chunkStart, data: body })
+  else {
+    session.bytes -= existingChunk.data.length
+    existingChunk.data = body
+  }
+  session.bytes += body.length
+  session.expiresAt = now + UPLOAD_SESSION_TTL_MS
+  uploadSessions.set(sessionKey, session)
+  const complete = range ? range[3] !== '*' && Number(range[2]) + 1 >= Number(range[3]) :
+    /finalize|complete/i.test(headerValue(req.headers, 'x-goog-upload-command', 'x-upload-command'))
+  if (!complete) return { blocked: false, reason: `upload-chunk-associated:${session.bytes}` }
+  uploadSessions.delete(sessionKey)
+  const ordered = session.chunks.sort((left, right) => left.start - right.start)
+  let expectedStart = 0
+  for (const chunk of ordered) {
+    if (chunk.start !== expectedStart) return { blocked: true, reason: `upload-chunk-gap:${fileName}` }
+    expectedStart += chunk.data.length
+  }
+  return adjudicateUploadBuffer(Buffer.concat(ordered.map((chunk) => chunk.data), session.bytes), session.fileName, processInfo)
+}
+
 function evaluateProxyPolicy(
   targetUrl: URL,
   headers: http.IncomingHttpHeaders | Record<string, string | string[]>,
@@ -672,6 +928,24 @@ function evaluateProxyPolicy(
   return { blocked: false }
 }
 
+function applyUnifiedNetworkPolicy(
+  decision: InspectionResult,
+  processInfo: ProcessInfo,
+  direction: 'inbound' | 'outbound'
+): InspectionResult {
+  const matrix = evaluateUnifiedPolicy(state.policy.unifiedRules, {
+    channel: 'network',
+    direction,
+    identity: processInfo.identity,
+    processName: processInfo.processName,
+  }, decision.blocked ? 'block' : 'allow')
+  if (!matrix.ruleId) return decision
+  return {
+    blocked: matrix.action === 'block' || matrix.action === 'quarantine',
+    reason: matrix.explanation,
+  }
+}
+
 function requiresHttpsMitm(): boolean {
   const policy = state.policy
   return [
@@ -683,6 +957,15 @@ function requiresHttpsMitm(): boolean {
     policy.blockedJsonPaths,
     policy.blockedJsonValues,
   ].some((rules) => Array.isArray(rules) && rules.length > 0)
+}
+
+function shouldBypassHttpsInspection(host: string, processInfo: ProcessInfo): boolean {
+  const config = state.policy.httpsInspection
+  if (config?.compatibilityMode !== 'explicit-bypass') return false
+  const domainBypass = (config.bypassDomains || []).some((rule) => domainMatches(host, rule))
+  const processName = processInfo.processName.toLowerCase()
+  const processBypass = (config.bypassProcessNames || []).some((name) => name.toLowerCase() === processName)
+  return domainBypass || processBypass
 }
 
 async function readBody(stream: AsyncIterable<any>, maxBytes: number): Promise<Buffer> {
@@ -719,10 +1002,15 @@ function lookupSocketProcess(socket: net.Socket): ProcessInfo {
     return cached
   }
 
-  const fallback: ProcessInfo = { pid: process.pid, processName: 'local_proxy' }
+  const fallbackIdentity = resolveProcessIdentity(0, 'unknown')
+  const fallback: ProcessInfo = {
+    pid: 0,
+    processName: 'unknown',
+    identity: fallbackIdentity,
+    mapped: false,
+  }
   const addon = getAddon()
   if (!addon || !isAddonLoaded() || !addon.dlp?.kernel_comm?.lookupConnectionProcess) {
-    ;(socket as any).__psProcessInfo = fallback
     return fallback
   }
 
@@ -732,7 +1020,6 @@ function lookupSocketProcess(socket: net.Socket): ProcessInfo {
   const localPort = socket.localPort || 0
 
   if (!remoteAddress || !localAddress || !remotePort || !localPort) {
-    ;(socket as any).__psProcessInfo = fallback
     return fallback
   }
 
@@ -743,9 +1030,16 @@ function lookupSocketProcess(socket: net.Socket): ProcessInfo {
     remotePort: localPort,
   })
 
+  const mappedPid = Number(mapped?.pid || 0)
+  if (!mappedPid) return fallback
   const result: ProcessInfo = {
-    pid: Number(mapped?.pid || process.pid),
-    processName: String(mapped?.processName || 'local_proxy'),
+    pid: mappedPid,
+    processName: String(mapped?.processName || 'unknown'),
+    identity: resolveProcessIdentity(
+      mappedPid,
+      String(mapped?.processName || 'unknown'),
+    ),
+    mapped: true,
   }
   ;(socket as any).__psProcessInfo = result
   return result
@@ -865,13 +1159,20 @@ function recordProxyAudit(
   remotePort: number,
   details?: string
 ): void {
+  const identityDetails = [
+    `TARGET ${url}`,
+    `RULE ${details || 'allow'}`,
+    processInfo.identity.userName || processInfo.identity.userSid
+      ? `USER ${processInfo.identity.userName || processInfo.identity.userSid}` : '',
+    processInfo.identity.publisher ? `PUBLISHER ${processInfo.identity.publisher}` : '',
+  ].filter(Boolean).join(' | ')
   recordExternalNetEvent({
     type,
     action,
     processName: processInfo.processName || 'local_proxy',
-    processId: processInfo.pid || process.pid,
+    processId: processInfo.pid,
     url,
-    details: details || url,
+    details: identityDetails,
     timestamp: new Date().toISOString(),
     timestampMs: Date.now(),
     remotePort,
@@ -891,7 +1192,7 @@ function recordWebSocketAudit(
     type: 'websocket_message',
     action,
     processName: processInfo.processName || 'local_proxy',
-    processId: processInfo.pid || process.pid,
+    processId: processInfo.pid,
     url,
     details: details || url,
     timestamp: new Date().toISOString(),
@@ -925,18 +1226,19 @@ async function proxyViaHttp1(
         rejectUnauthorized: true,
         servername: targetUrl.hostname,
       },
-      async (upstreamRes) => {
-        try {
-          const body = await readBody(upstreamRes, MAX_CAPTURE_BYTES)
-          resolve({
-            statusCode: upstreamRes.statusCode || 200,
-            headers: filterDownstreamHeaders(upstreamRes.headers as Record<string, string | string[]>),
-            trailers: filterDownstreamHeaders(upstreamRes.trailers as Record<string, string | string[]>),
-            body,
-          })
-        } catch (error) {
-          reject(error)
-        }
+      (upstreamRes) => {
+        const trailers: Record<string, string | string[]> = {}
+        upstreamRes.once('end', () => Object.assign(
+          trailers,
+          filterDownstreamHeaders(upstreamRes.trailers as Record<string, string | string[]>),
+        ))
+        resolve({
+          statusCode: upstreamRes.statusCode || 200,
+          headers: filterDownstreamHeaders(upstreamRes.headers as Record<string, string | string[]>),
+          trailers,
+          bodyStream: upstreamRes,
+          destroy: () => upstreamRes.destroy(),
+        })
       }
     )
 
@@ -956,10 +1258,21 @@ async function proxyViaHttp2(
   const origin = `${targetUrl.protocol}//${targetUrl.host}`
 
   return new Promise<UpstreamResponse>((resolve, reject) => {
-    const session = http2.connect(origin, {
-      rejectUnauthorized: true,
-      servername: targetUrl.hostname,
-    })
+    let session = state.http2Sessions.get(origin)
+    if (!session || session.closed || session.destroyed) {
+      session = http2.connect(origin, {
+        rejectUnauthorized: true,
+        servername: targetUrl.hostname,
+      })
+      state.http2Sessions.set(origin, session)
+      const ownedSession = session
+      session.once('close', () => {
+        if (state.http2Sessions.get(origin) === ownedSession) state.http2Sessions.delete(origin)
+      })
+      session.on('error', () => {
+        if (!ownedSession.destroyed) ownedSession.destroy()
+      })
+    }
     const headers: http2.OutgoingHttpHeaders = {
       ':method': req.method || 'GET',
       ':path': `${targetUrl.pathname}${targetUrl.search}`,
@@ -967,24 +1280,15 @@ async function proxyViaHttp2(
       ':authority': targetUrl.host,
       ...filterUpstreamHeaders(req.headers, 'http2'),
     }
-    const bodyChunks: Buffer[] = []
     const trailers: Record<string, string | string[]> = {}
-    let responseHeaders: Record<string, string | string[]> = {}
-    let statusCode = 200
-    let finished = false
-
-    const finish = (error?: any, response?: UpstreamResponse) => {
-      if (finished) return
-      finished = true
-      try { session.close() } catch { /* ignore */ }
-      if (error) reject(error)
-      else if (response) resolve(response)
+    let settled = false
+    const failBeforeHeaders = (error: any) => {
+      if (!settled) reject(error)
     }
-
-    session.on('error', finish)
 
     const stream = session.request(headers)
     stream.on('response', (headersMap) => {
+      let statusCode = 200
       const normalized: Record<string, string | string[]> = {}
       for (const [key, value] of Object.entries(headersMap)) {
         if (key === ':status') {
@@ -993,7 +1297,14 @@ async function proxyViaHttp2(
           normalized[key] = value
         }
       }
-      responseHeaders = filterDownstreamHeaders(normalized)
+      settled = true
+      resolve({
+        statusCode,
+        headers: filterDownstreamHeaders(normalized),
+        trailers,
+        bodyStream: stream,
+        destroy: () => stream.destroy(),
+      })
     })
     stream.on('trailers', (headersMap) => {
       for (const [key, value] of Object.entries(headersMap)) {
@@ -1002,18 +1313,7 @@ async function proxyViaHttp2(
         }
       }
     })
-    stream.on('data', (chunk) => {
-      bodyChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
-    })
-    stream.on('end', () => {
-      finish(undefined, {
-        statusCode,
-        headers: responseHeaders,
-        trailers: filterDownstreamHeaders(trailers),
-        body: Buffer.concat(bodyChunks),
-      })
-    })
-    stream.on('error', finish)
+    stream.on('error', failBeforeHeaders)
     if (requestBody.length > 0) {
       stream.write(requestBody)
     }
@@ -1037,6 +1337,26 @@ async function proxyUpstream(
   return proxyViaHttp1(targetUrl, req, requestBody)
 }
 
+function hasResponseBodyRules(): boolean {
+  return [
+    state.policy.blockedHttpBodyPatterns,
+    state.policy.blockedJsonKeys,
+    state.policy.blockedJsonPaths,
+    state.policy.blockedJsonValues,
+  ].some((rules) => Array.isArray(rules) && rules.length > 0)
+}
+
+async function streamDownstreamBody(res: GenericResponse, bodyStream: AsyncIterable<any>): Promise<void> {
+  if (!res.write) {
+    res.end(await readBody(bodyStream, MAX_CAPTURE_BYTES))
+    return
+  }
+  for await (const chunk of bodyStream) {
+    if (!res.write(chunk) && res.once) await once(res as any, 'drain')
+  }
+  res.end()
+}
+
 async function handleProxyRequest(
   req: GenericRequest,
   res: GenericResponse,
@@ -1044,24 +1364,30 @@ async function handleProxyRequest(
 ): Promise<void> {
   let targetUrl: URL
   let requestBody: Buffer<ArrayBufferLike> = Buffer.alloc(0)
+  const processInfo = lookupSocketProcess(req.socket)
 
   try {
     targetUrl = buildTargetUrl(req, forcedScheme)
-    requestBody = await readBody(req as any, MAX_CAPTURE_BYTES)
+    requestBody = await readBody(req as any, MAX_REQUEST_CAPTURE_BYTES)
     console.log(`[netproxy] request ${req.method || 'GET'} ${targetUrl.toString()} transparent=${(req.socket as any).__psTransparent ? 'yes' : 'no'}`)
   } catch (error: any) {
-    res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' })
-    res.end(error?.message || 'invalid proxy request')
+    const reason = error?.message || 'invalid proxy request'
+    const payloadLimit = String(reason).startsWith('payload too large:')
+    if (payloadLimit) {
+      recordProxyAudit('http_request', 'blocked', String(req.url || 'unknown-target'), processInfo,
+        Number((req.socket as any)?.remotePort) || 0, `request-limit:${reason}`)
+    }
+    res.writeHead(payloadLimit ? 413 : 400, { 'content-type': 'text/plain; charset=utf-8' })
+    res.end(reason)
     return
   }
 
-  const processInfo = lookupSocketProcess(req.socket)
   const requestContentType = String(req.headers['content-type'] || '')
   const requestText =
     requestBody.length > 0 && isInspectableContentType(requestContentType)
       ? requestBody.toString('utf8')
       : ''
-  const requestDecision = evaluateProxyPolicy(
+  let requestDecision = applyUnifiedNetworkPolicy(evaluateProxyPolicy(
     targetUrl,
     req.headers,
     requestText,
@@ -1071,7 +1397,12 @@ async function handleProxyRequest(
     state.policy.blockedJsonKeys || [],
     state.policy.blockedJsonPaths || [],
     state.policy.blockedJsonValues || []
-  )
+  ), processInfo, 'outbound')
+
+  if (!requestDecision.blocked) {
+    const uploadDecision = await inspectUploadRequest(targetUrl, req, requestBody, processInfo)
+    if (uploadDecision.blocked) requestDecision = uploadDecision
+  }
 
   recordProxyAudit(
     'http_request',
@@ -1098,24 +1429,66 @@ async function handleProxyRequest(
 
   const responseContentType = String(upstream.headers['content-type'] || '')
   const responseEncoding = String(upstream.headers['content-encoding'] || '')
-  const responseText =
-    upstream.body.length > 0 && isInspectableContentType(responseContentType)
-      ? decodeBodyPreview(upstream.body, responseEncoding)
+  const headerDecision = applyUnifiedNetworkPolicy(evaluateProxyPolicy(
+    targetUrl,
+    upstream.headers,
+    '',
+    responseContentType,
+    state.policy.blockedHttpHeaders || [],
+    [], [], [], []
+  ), processInfo, 'inbound')
+
+  if (headerDecision.blocked) {
+    upstream.destroy()
+    recordProxyAudit('http_response', 'blocked', targetUrl.toString(), processInfo,
+      targetUrl.port ? Number(targetUrl.port) : (targetUrl.protocol === 'https:' ? 443 : 80), headerDecision.reason)
+    respondBlocked(res, headerDecision.reason || 'response-header-policy')
+    return
+  }
+
+  const inspectBody = hasResponseBodyRules() && isInspectableContentType(responseContentType)
+  const inspectTrailers = (state.policy.blockedHttpTrailers || []).length > 0
+  if (!inspectBody && !inspectTrailers) {
+    recordProxyAudit('http_response', 'logged', targetUrl.toString(), processInfo,
+      targetUrl.port ? Number(targetUrl.port) : (targetUrl.protocol === 'https:' ? 443 : 80))
+    res.writeHead(upstream.statusCode, upstream.headers)
+    try { await streamDownstreamBody(res, upstream.bodyStream) }
+    catch { upstream.destroy(); try { res.end() } catch {} }
+    return
+  }
+
+  let responseBody: Buffer
+  try {
+    responseBody = await readBody(upstream.bodyStream, MAX_CAPTURE_BYTES)
+  } catch {
+    upstream.destroy()
+    recordProxyAudit('http_response', 'blocked', targetUrl.toString(), processInfo,
+      targetUrl.port ? Number(targetUrl.port) : (targetUrl.protocol === 'https:' ? 443 : 80), 'response-inspection-limit')
+    respondBlocked(res, 'response-inspection-limit')
+    return
+  }
+  let responseText = ''
+  try {
+    responseText = inspectBody && responseBody.length > 0
+      ? decodeBodyPreview(responseBody, responseEncoding)
       : ''
-  const responseDecision = evaluateProxyPolicy(
+  } catch {
+    recordProxyAudit('http_response', 'blocked', targetUrl.toString(), processInfo,
+      targetUrl.port ? Number(targetUrl.port) : (targetUrl.protocol === 'https:' ? 443 : 80), 'response-decoding-limit')
+    respondBlocked(res, 'response-decoding-limit')
+    return
+  }
+  const responseDecision = applyUnifiedNetworkPolicy(evaluateProxyPolicy(
     targetUrl,
     { ...upstream.headers, ...upstream.trailers },
     responseText,
     responseContentType,
-    [
-      ...(state.policy.blockedHttpHeaders || []),
-      ...(state.policy.blockedHttpTrailers || []),
-    ],
+    state.policy.blockedHttpTrailers || [],
     state.policy.blockedHttpBodyPatterns || [],
     state.policy.blockedJsonKeys || [],
     state.policy.blockedJsonPaths || [],
     state.policy.blockedJsonValues || []
-  )
+  ), processInfo, 'inbound')
 
   recordProxyAudit(
     'http_response',
@@ -1133,10 +1506,10 @@ async function handleProxyRequest(
 
   const downstreamHeaders = {
     ...upstream.headers,
-    'content-length': String(upstream.body.length),
+    'content-length': String(responseBody.length),
   }
   res.writeHead(upstream.statusCode, downstreamHeaders)
-  res.end(upstream.body)
+  res.end(responseBody)
 }
 
 function buildUpgradeRequest(targetUrl: URL, req: http.IncomingMessage): Buffer {
@@ -1151,6 +1524,13 @@ function buildUpgradeRequest(targetUrl: URL, req: http.IncomingMessage): Buffer 
     const lowered = name.toLowerCase()
     if (lowered === 'proxy-connection') continue
     if (lowered === 'host') hasHost = true
+    if (lowered === 'sec-websocket-extensions') {
+      const extensions = value.split(',')
+        .map((item) => item.trim())
+        .filter((item) => item && !/^permessage-deflate(?:\s*;|$)/i.test(item))
+      if (extensions.length > 0) lines.push(`${name}: ${extensions.join(', ')}`)
+      continue
+    }
     lines.push(`${name}: ${value}`)
   }
 
@@ -1184,7 +1564,7 @@ function inspectWebSocketTextMessage(
   const contentType = text.trim().startsWith('{') || text.trim().startsWith('[')
     ? 'application/json'
     : 'text/plain'
-  const result = evaluateProxyPolicy(
+  const result = applyUnifiedNetworkPolicy(evaluateProxyPolicy(
     targetUrl,
     {},
     text,
@@ -1194,7 +1574,7 @@ function inspectWebSocketTextMessage(
     state.policy.blockedJsonKeys || [],
     state.policy.blockedJsonPaths || [],
     state.policy.blockedJsonValues || []
-  )
+  ), processInfo, direction === 'c2s' ? 'outbound' : 'inbound')
 
   recordWebSocketAudit(
     result.blocked ? 'blocked' : 'logged',
@@ -1204,6 +1584,23 @@ function inspectWebSocketTextMessage(
     `${direction} ${text.slice(0, 256)}`
   )
   return result
+}
+
+function inspectWebSocketBinaryMessage(
+  content: Buffer,
+  targetUrl: URL,
+  processInfo: ProcessInfo,
+  remotePort: number,
+  direction: 'c2s' | 's2c'
+): InspectionResult {
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(content)
+    return inspectWebSocketTextMessage(text, targetUrl, processInfo, remotePort, direction)
+  } catch {
+    recordWebSocketAudit('logged', `WS ${targetUrl.toString()}`, processInfo, remotePort,
+      `${direction} binary bytes=${content.length} encoding=non-utf8`)
+    return { blocked: false }
+  }
 }
 
 function parseWebSocketCompressionOptions(headerText: string): WebSocketCompressionOptions {
@@ -1302,10 +1699,16 @@ function attachWebSocketInspector(
 
       if (opcode === 0x1 || (opcode === 0x0 && messageState?.opcode === 0x1)) {
         if (opcode === 0x1) {
-          messageState = { opcode: 0x1, compressed: rsv1, chunks: [payload], rawFrames: [Buffer.from(rawFrame)] }
+          messageState = { opcode: 0x1, compressed: rsv1, chunks: [payload], rawFrames: [Buffer.from(rawFrame)], totalBytes: payload.length }
         } else if (messageState) {
           messageState.chunks.push(payload)
           messageState.rawFrames.push(Buffer.from(rawFrame))
+          messageState.totalBytes += payload.length
+        }
+
+        if (messageState && messageState.totalBytes > MAX_CAPTURE_BYTES) {
+          closeBoth('websocket-message-too-large')
+          return
         }
 
         if (fin && messageState) {
@@ -1343,13 +1746,28 @@ function attachWebSocketInspector(
         }
       } else if (opcode === 0x2 || (opcode === 0x0 && messageState?.opcode === 0x2)) {
         if (opcode === 0x2) {
-          messageState = { opcode: 0x2, compressed: rsv1, chunks: [payload], rawFrames: [Buffer.from(rawFrame)] }
+          messageState = { opcode: 0x2, compressed: rsv1, chunks: [payload], rawFrames: [Buffer.from(rawFrame)], totalBytes: payload.length }
         } else if (messageState) {
           messageState.chunks.push(payload)
           messageState.rawFrames.push(Buffer.from(rawFrame))
+          messageState.totalBytes += payload.length
+        }
+        if (messageState && messageState.totalBytes > MAX_CAPTURE_BYTES) {
+          closeBoth('websocket-message-too-large')
+          return
         }
         if (fin) {
           if (messageState) {
+            let content: Buffer<ArrayBufferLike> = Buffer.concat(messageState.chunks)
+            if (messageState.compressed && compression.perMessageDeflate) {
+              try { content = inflatePerMessageDeflateMessage(content) }
+              catch { closeBoth('websocket-permessage-deflate'); return }
+            }
+            const result = inspectWebSocketBinaryMessage(content, targetUrl, processInfo, remotePort, direction)
+            if (result.blocked) {
+              closeBoth(result.reason || 'websocket-policy')
+              return
+            }
             for (const frame of messageState.rawFrames) {
               destination.write(frame)
             }
@@ -1384,7 +1802,7 @@ function handleUpgrade(
   const targetUrl = buildTargetUrl(req as GenericRequest, forcedScheme)
   const processInfo = lookupSocketProcess(clientSocket)
   console.log(`[netproxy] upgrade request ${req.method || 'GET'} ${targetUrl.toString()} scheme=${forcedScheme || 'http'} transparent=${(clientSocket as any).__psTransparent ? 'yes' : 'no'}`)
-  const decision = evaluateProxyPolicy(
+  const decision = applyUnifiedNetworkPolicy(evaluateProxyPolicy(
     targetUrl,
     req.headers,
     '',
@@ -1394,7 +1812,7 @@ function handleUpgrade(
     [],
     [],
     []
-  )
+  ), processInfo, 'outbound')
 
   recordProxyAudit(
     'http_request',
@@ -1588,16 +2006,67 @@ function syncKernelRedirectConfig(enabled: boolean): void {
   console.log(`[netproxy] kernel redirect ${enabled ? 'enabled' : 'disabled'} endpoint=${state.config.host}:${state.config.port} pid=${process.pid}`)
 }
 
+function parseClientHelloSni(data: Buffer): string {
+  try {
+    if (data.length < 9 || data[0] !== 0x16 || data[5] !== 0x01) return ''
+    let offset = 9 + 2 + 32
+    if (offset >= data.length) return ''
+    offset += 1 + data[offset]
+    if (offset + 2 > data.length) return ''
+    offset += 2 + data.readUInt16BE(offset)
+    if (offset >= data.length) return ''
+    offset += 1 + data[offset]
+    if (offset + 2 > data.length) return ''
+    const extensionsEnd = Math.min(data.length, offset + 2 + data.readUInt16BE(offset))
+    offset += 2
+    while (offset + 4 <= extensionsEnd) {
+      const type = data.readUInt16BE(offset)
+      const length = data.readUInt16BE(offset + 2)
+      offset += 4
+      if (offset + length > extensionsEnd) return ''
+      if (type === 0 && length >= 5) {
+        let nameOffset = offset + 2
+        const listEnd = Math.min(offset + length, nameOffset + data.readUInt16BE(offset))
+        while (nameOffset + 3 <= listEnd) {
+          const nameType = data[nameOffset]
+          const nameLength = data.readUInt16BE(nameOffset + 1)
+          nameOffset += 3
+          if (nameOffset + nameLength > listEnd) return ''
+          if (nameType === 0) return data.subarray(nameOffset, nameOffset + nameLength).toString('ascii').toLowerCase()
+          nameOffset += nameLength
+        }
+      }
+      offset += length
+    }
+  } catch {}
+  return ''
+}
+
 function dispatchIncomingSocket(socket: net.Socket): void {
   socket.once('data', (firstChunk: Buffer) => {
     const firstByte = firstChunk[0]
     const isTls = firstByte === 0x16 || firstByte === 0x80
-    socket.unshift(firstChunk)
     console.log(`[netproxy] ingress ${isTls ? 'tls' : 'http'} remote=${normalizeAddress(socket.remoteAddress)}:${socket.remotePort} local=${normalizeAddress(socket.localAddress)}:${socket.localPort} transparent=${(socket as any).__psTransparent ? 'yes' : 'no'}`)
 
     if (isTls) {
+      const processInfo = lookupSocketProcess(socket)
+      const destination = ((socket as any).__psOriginalDestination as OriginalDestination | undefined) ||
+        queryTransparentOriginalDestination(socket, processInfo) || undefined
+      const sni = parseClientHelloSni(firstChunk)
+      if (destination && sni && shouldBypassHttpsInspection(sni, processInfo)) {
+        const upstream = net.connect(destination.port, destination.address, () => {
+          recordProxyAudit('network_connect', 'logged', `TLS ${sni}`, processInfo, destination.port, 'https-transparent-compatibility-bypass')
+          upstream.write(firstChunk)
+          socket.pipe(upstream)
+          upstream.pipe(socket)
+        })
+        upstream.on('error', () => socket.destroy())
+        return
+      }
+      socket.unshift(firstChunk)
       ;(state.httpsServer as any)?.emit('connection', socket)
     } else {
+      socket.unshift(firstChunk)
       state.httpServer?.emit('connection', socket)
     }
   })
@@ -1617,7 +2086,6 @@ function attachProxyServers(): void {
     socket.once('close', () => state.connections.delete(socket))
     const processInfo = lookupSocketProcess(socket)
     const originalDestination = queryTransparentOriginalDestination(socket, processInfo)
-    ;(socket as any).__psProcessInfo = processInfo
     if (originalDestination) {
       ;(socket as any).__psTransparent = true
       ;(socket as any).__psOriginalDestination = originalDestination
@@ -1642,15 +2110,20 @@ function attachProxyServers(): void {
 
     const blockedDomain = (state.policy.blockedDomains || [])
       .find((rule) => domainMatches(host, rule))
-    if (blockedDomain) {
-      recordProxyAudit('network_connect', 'blocked', `domain:${blockedDomain}`, processInfo, port)
+    const connectDecision = applyUnifiedNetworkPolicy({
+      blocked: !!blockedDomain,
+      reason: blockedDomain ? `domain:${blockedDomain}` : undefined,
+    }, processInfo, 'outbound')
+    if (connectDecision.blocked) {
+      recordProxyAudit('network_connect', 'blocked', `domain:${host}`, processInfo, port, connectDecision.reason)
       clientSocket.end(
         'HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'
       )
       return
     }
 
-    const shouldMitmPort = requiresHttpsMitm() && (
+    const compatibilityBypass = shouldBypassHttpsInspection(host, processInfo)
+    const shouldMitmPort = !compatibilityBypass && requiresHttpsMitm() && (
       port === 443 ||
       port === 18443 ||
       (host === '127.0.0.1' && port >= 1024)
@@ -1658,7 +2131,8 @@ function attachProxyServers(): void {
 
     if (!state.config.mitmEnabled || !shouldMitmPort) {
       const upstream = net.connect(port, host, () => {
-        recordProxyAudit('network_connect', 'logged', `CONNECT ${authority}`, processInfo, port)
+        recordProxyAudit('network_connect', 'logged', `CONNECT ${authority}`, processInfo, port,
+          compatibilityBypass ? 'https-compatibility-bypass' : 'tunnel-no-inspection-rules')
         clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
         if (head.length > 0) upstream.write(head)
         upstream.pipe(clientSocket)
@@ -1695,7 +2169,40 @@ function attachProxyServers(): void {
 }
 
 export function updateLocalProxyPolicy(policy: DlpPolicyLike): void {
+  const previousFingerprint = JSON.stringify({
+    blockedDomains: state.policy.blockedDomains || [],
+    blockedUrls: state.policy.blockedUrls || [],
+    blockedHttpHeaders: state.policy.blockedHttpHeaders || [],
+    blockedHttpTrailers: state.policy.blockedHttpTrailers || [],
+    blockedHttpBodyPatterns: state.policy.blockedHttpBodyPatterns || [],
+    blockedJsonKeys: state.policy.blockedJsonKeys || [],
+    blockedJsonPaths: state.policy.blockedJsonPaths || [],
+    blockedJsonValues: state.policy.blockedJsonValues || [],
+    unifiedRules: state.policy.unifiedRules || [],
+    httpsInspection: state.policy.httpsInspection || {},
+  })
+  const nextFingerprint = JSON.stringify({
+    blockedDomains: policy.blockedDomains || [],
+    blockedUrls: policy.blockedUrls || [],
+    blockedHttpHeaders: policy.blockedHttpHeaders || [],
+    blockedHttpTrailers: policy.blockedHttpTrailers || [],
+    blockedHttpBodyPatterns: policy.blockedHttpBodyPatterns || [],
+    blockedJsonKeys: policy.blockedJsonKeys || [],
+    blockedJsonPaths: policy.blockedJsonPaths || [],
+    blockedJsonValues: policy.blockedJsonValues || [],
+    unifiedRules: policy.unifiedRules || [],
+    httpsInspection: policy.httpsInspection || {},
+  })
   state.policy = { ...policy }
+  if (state.running && previousFingerprint !== nextFingerprint) {
+    for (const socket of state.connections) socket.destroy()
+    state.connections.clear()
+    for (const session of state.http2Sessions.values()) {
+      try { session.destroy() } catch {}
+    }
+    state.http2Sessions.clear()
+    console.log('[netproxy] active connections reset after policy update')
+  }
 }
 
 export function getLocalProxyStatus(): Record<string, unknown> {
@@ -1704,6 +2211,87 @@ export function getLocalProxyStatus(): Record<string, unknown> {
     config: { ...state.config },
     rootCertificatePath: getRootCerPath(),
   }
+}
+
+export function getProxyCertificateStatus(): Record<string, unknown> {
+  try {
+    const store = queryRootCertificateStatus()
+    let lifecycle: any = null
+    try { lifecycle = JSON.parse(readFileSync(certificateLifecyclePath(), 'utf8')) } catch {}
+    return {
+      available: true,
+      ...store,
+      subject: ROOT_CA_SUBJECT,
+      rootCertificatePath: getRootCerPath(),
+      lifecyclePath: certificateLifecyclePath(),
+      lifecycle,
+      rotationDue: !!store.notAfter && Date.parse(store.notAfter) <= Date.now() + 90 * 86400_000,
+      privateKeyExportable: false,
+      firefoxEnterpriseRoots: queryFirefoxEnterpriseRoots().value === 1,
+    }
+  } catch (error: any) {
+    return { available: false, error: error?.message || String(error) }
+  }
+}
+
+function resetCertificateRuntime(): void {
+  certificatePassword = null
+  rootCertificateCheckedAt = 0
+  certificateDirectorySecured = false
+  state.leafCache.clear()
+  state.certDir = ''
+}
+
+function removeCertificateDirectory(): void {
+  const directory = state.certDir || join(app.getPath('userData'), 'mitm-v2')
+  const expected = join(app.getPath('userData'), 'mitm-v2')
+  if (directory.toLowerCase() !== expected.toLowerCase()) {
+    throw new Error(`MITM_CERTIFICATE_DIRECTORY_INVALID:${directory}`)
+  }
+  if (existsSync(directory)) rmSync(directory, { recursive: true, force: true })
+  resetCertificateRuntime()
+}
+
+export async function rotateProxyCertificateAuthority(): Promise<Record<string, unknown>> {
+  const wasRunning = state.running
+  const previousConfig = { ...state.config }
+  const previousStatus = getProxyCertificateStatus() as CertificateStoreStatus
+  try {
+    if (wasRunning) await stopLocalProxy()
+    try {
+      const lifecycle = JSON.parse(readFileSync(certificateLifecyclePath(), 'utf8'))
+      firefoxEnterpriseRootsPrevious = lifecycle?.firefoxEnterpriseRootsPrevious || firefoxEnterpriseRootsPrevious
+    } catch {}
+    removeRootCertificateFromStores()
+    removeCertificateDirectory()
+    ensureRootCertificate()
+    ensureLeafCertificate('localhost')
+    const result = getProxyCertificateStatus()
+    writeCertificateLifecycle('rotate', result as CertificateStoreStatus,
+      previousStatus.thumbprint ? [previousStatus.thumbprint] : [])
+    return result
+  } finally {
+    if (wasRunning && !state.running) await startLocalProxy(previousConfig)
+  }
+}
+
+export async function repairProxyCertificateAuthority(): Promise<Record<string, unknown>> {
+  rootCertificateCheckedAt = 0
+  ensureRootCertificate()
+  ensureLeafCertificate('localhost')
+  const result = getProxyCertificateStatus()
+  writeCertificateLifecycle('repair', result as CertificateStoreStatus)
+  return result
+}
+
+export async function uninstallProxyCertificateAuthority(): Promise<Record<string, unknown>> {
+  if (state.running) await stopLocalProxy()
+  let lifecycle: any = null
+  try { lifecycle = JSON.parse(readFileSync(certificateLifecyclePath(), 'utf8')) } catch {}
+  removeRootCertificateFromStores()
+  restoreFirefoxEnterpriseRoots(lifecycle?.firefoxEnterpriseRootsPrevious || firefoxEnterpriseRootsPrevious)
+  removeCertificateDirectory()
+  return { success: true, installed: false, subject: ROOT_CA_SUBJECT }
 }
 
 export async function startLocalProxy(config?: LocalProxyConfig): Promise<Record<string, unknown>> {
@@ -1770,6 +2358,10 @@ export async function stopLocalProxy(): Promise<Record<string, unknown>> {
     socket.destroy()
   }
   state.connections.clear()
+  for (const session of state.http2Sessions.values()) {
+    try { session.close() } catch {}
+  }
+  state.http2Sessions.clear()
 
   await Promise.all([
     new Promise<void>((resolve) => state.frontServer?.close(() => resolve()) ?? resolve()),

@@ -42,6 +42,8 @@ Napi::Object InitDriverLoaderAddon(Napi::Env env, Napi::Object exports);
 Napi::Object InitFileFilterHandlerAddon(Napi::Env env, Napi::Object exports);
 Napi::Object InitNetFilterHandlerAddon(Napi::Env env, Napi::Object exports);
 Napi::Object InitPolicyManagerAddon(Napi::Env env, Napi::Object exports);
+Napi::Object InitIdentityResolverAddon(Napi::Env env, Napi::Object exports);
+Napi::Object InitEndpointControlAddon(Napi::Env env, Napi::Object exports);
 
 // Forward declarations for audit sub-module initializers.
 // "audit" is also a nested namespace (audit.file_audit, audit.net_audit).
@@ -87,6 +89,14 @@ Napi::Object InitDlpAddon(Napi::Env env, Napi::Object exports) {
     Napi::Object policyManager = Napi::Object::New(env);
     InitPolicyManagerAddon(env, policyManager);
     exports.Set("policy_manager", policyManager);
+
+    Napi::Object identityResolver = Napi::Object::New(env);
+    InitIdentityResolverAddon(env, identityResolver);
+    exports.Set("identity_resolver", identityResolver);
+
+    Napi::Object endpointControl = Napi::Object::New(env);
+    InitEndpointControlAddon(env, endpointControl);
+    exports.Set("endpoint_control", endpointControl);
 
     return exports;
 }

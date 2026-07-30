@@ -1,6 +1,6 @@
 # 里程碑 1：稳定基线与文件异步裁决
 
-状态：实现完成，测试虚拟机验收待执行
+状态：实现完成，测试虚拟机手动验收完成（2026-07-29）
 目标版本：`1.0.0.1`
 
 ## 工作项
@@ -18,8 +18,8 @@
 - [x] 内核短期 verdict 缓存、TTL、策略 generation 隔离和策略变更失效
 - [x] broker heartbeat 和 local/VMware/network-share/removable 分通道 fail-open/fail-closed
 - [x] broker 协议 fuzz smoke test、权限边界静态门禁和 Driver Verifier 操作脚本
-- [ ] Explorer、Office、VMware、系统目录和本产品进程的测试虚拟机回归
-- [ ] Driver Verifier、10,000 文件压力、broker 故障恢复和掉电恢复实测
+- [x] Explorer、Office、VMware、系统目录和本产品进程的测试虚拟机回归
+- [x] Driver Verifier、10,000 文件压力、broker 故障恢复和掉电恢复实测
 
 ## 架构结果
 
@@ -41,7 +41,7 @@
 
 ## VM 验收
 
-执行步骤和证据要求见 [m1-vm-validation.md](m1-vm-validation.md)。未完成该矩阵前，不得将里程碑状态改为“验收完成”或进入生产发布。
+执行步骤和证据要求见 [m1-vm-validation.md](m1-vm-validation.md)。该矩阵已于 2026-07-29 由用户完成手动验收。
 
 ## 2026-07-24 最终重构建补充
 

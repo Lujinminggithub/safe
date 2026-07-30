@@ -2,11 +2,15 @@
  * dlp_events.ts - polling and in-memory buffering of DLP events
  */
 import { getAddon, isAddonLoaded } from './native_loader'
-import { app, BrowserWindow } from 'electron'
+import { app } from 'electron'
 import { requestBroker } from './broker_client'
 import { gunzipSync, inflateSync } from 'node:zlib'
 import { dirname, join } from 'node:path'
 import { recordQuarantineCatalogEntry } from './quarantine_catalog'
+import { showDlpTip } from './dlp_tip'
+import { resolveProcessIdentity } from './process_identity'
+import { getPersistedPolicy } from './policy_store'
+import { runtimeExecutablePath } from './runtime'
 import {
   appendPersistentEvent,
   clearPersistentEventQueue,
@@ -37,26 +41,40 @@ let nextId = 1
 let pollingActive = false
 let pollLoopPromise: Promise<void> | null = null
 let persistenceInitialized = false
-let lastAlertKey = ''
-let lastAlertAt = 0
+const alertCooldowns = new Map<string, number>()
 
 function isBlockingAction(action: string): boolean {
   return ['block', 'blocked', 'quarantine', 'quarantined'].includes(action.toLowerCase())
 }
 
 function blockedAlertForEvent(event: PersistedDlpEvent): { title: string; message: string; moduleName: string } {
+  const endpoint = event.type.split('_', 1)[0]
+  if (['usb', 'clipboard', 'print', 'screenshot', 'registry'].includes(endpoint)) {
+    return {
+      title: '终端操作已阻止',
+      message: `PersonalSafer 已按 DLP 策略阻止操作。\n应用：${event.processName}\n${event.details}`,
+      moduleName: endpoint,
+    }
+  }
   const isNetwork = event.type.includes('network') || event.type.includes('http') ||
     event.type.includes('sni') || event.details.startsWith('domain:')
   if (isNetwork) {
     return {
-      title: '网络访问已拦截',
-      message: `PersonalSafer 已按 DLP 策略阻止访问：${event.details}`,
+      title: '网络外发已阻止',
+      message: `PersonalSafer 已按 DLP 策略阻止网络外发。\n应用：${event.processName}\n${event.details}`,
       moduleName: 'netproxy',
     }
   }
+  if (event.type !== 'content_scan' && event.type !== 'file_outbound_ready') {
+    return {
+      title: '文件操作已阻止',
+      message: `PersonalSafer 已按文件保护策略阻止了操作。\n应用：${event.processName}\n${event.details}`,
+      moduleName: 'fileaudit',
+    }
+  }
   return {
-    title: '敏感文件传输已拦截',
-    message: `PersonalSafer 检测到敏感内容并阻止了文件传输：${event.details}`,
+    title: '敏感文件外发已阻止',
+    message: `PersonalSafer 检测到敏感内容并阻止了文件外发。\n应用：${event.processName}\n${event.details}`,
     moduleName: 'fileaudit',
   }
 }
@@ -64,10 +82,20 @@ function blockedAlertForEvent(event: PersistedDlpEvent): { title: string; messag
 function emitBlockedAlert(event: PersistedDlpEvent): void {
   if (!isBlockingAction(event.action)) return
   const now = Date.now()
-  const key = `${event.type}|${event.details}`
-  if (key === lastAlertKey && now - lastAlertAt < 5_000) return
-  lastAlertKey = key
-  lastAlertAt = now
+  const networkEvent = event.type.includes('network') || event.type.includes('http') ||
+    event.type.includes('sni') || event.details.startsWith('domain:')
+  const rule = event.details.match(/(?:^| \| )RULE ([^|]+)/)?.[1]?.trim() || event.details
+  const key = networkEvent
+    ? `network|${event.pid}|${event.processName.toLowerCase()}|${rule}`
+    : `${event.type}|${event.details}`
+  const cooldownMs = networkEvent ? 30_000 : 5_000
+  if (now - (alertCooldowns.get(key) || 0) < cooldownMs) return
+  alertCooldowns.set(key, now)
+  if (alertCooldowns.size > 512) {
+    for (const [storedKey, timestamp] of alertCooldowns) {
+      if (now - timestamp > 60_000) alertCooldowns.delete(storedKey)
+    }
+  }
 
   const alert = blockedAlertForEvent(event)
   try {
@@ -75,23 +103,7 @@ function emitBlockedAlert(event: PersistedDlpEvent): void {
       `blocked type=${event.type} process=${event.processName} details=${event.details}`)
   } catch {}
 
-  const windows = BrowserWindow.getAllWindows()
-  for (const window of windows) {
-    if (window.isDestroyed()) continue
-    window.webContents.send('dlp:alert', {
-      type: event.type,
-      title: alert.title,
-      message: alert.message,
-      details: event.details,
-      timestamp: event.timestamp,
-    })
-  }
-  const primaryWindow = windows.find((window) => !window.isDestroyed())
-  if (primaryWindow) {
-    if (primaryWindow.isMinimized()) primaryWindow.restore()
-    if (!primaryWindow.isVisible()) primaryWindow.show()
-    primaryWindow.focus()
-  }
+  showDlpTip({ title: alert.title, message: alert.message, durationSeconds: 30 })
 }
 
 function push(e: PersistedDlpEvent): void {
@@ -128,6 +140,10 @@ function normalizeFilePath(addon: any, value: unknown): string {
 }
 
 function normalizeFileDetails(addon: any, details: string): string {
+  const contextIndex = details.indexOf(' | ')
+  if (contextIndex >= 0 && !details.startsWith('domain:')) {
+    return `${normalizeFilePath(addon, details.slice(0, contextIndex))}${details.slice(contextIndex)}`
+  }
   const marker = ' | QUARANTINE '
   const markerIndex = details.indexOf(marker)
   if (markerIndex < 0) return normalizeFilePath(addon, details)
@@ -157,6 +173,25 @@ function isInternalFileDetails(details: string): boolean {
   const marker = ' | QUARANTINE '
   const originalPath = details.split(marker, 1)[0]
   return isInternalAuditPath(originalPath)
+}
+
+function isPersonalSaferProcess(processName: string): boolean {
+  const normalized = processName.replace(/\//g, '\\').toLowerCase()
+  return normalized === 'personalsafer.exe' || normalized.endsWith('\\personalsafer.exe')
+}
+
+function isInstallDirectoryPath(path: string): boolean {
+  if (!path) return false
+  const normalized = path.replace(/\//g, '\\').toLowerCase()
+  try {
+    const installDirectory = dirname(runtimeExecutablePath())
+      .replace(/\//g, '\\')
+      .replace(/\\+$/, '')
+      .toLowerCase()
+    return normalized === installDirectory || normalized.startsWith(`${installDirectory}\\`)
+  } catch {
+    return false
+  }
 }
 
 function mirrorFileAudit(addon: any, ev: any, processName: string, fileName: string): void {
@@ -218,6 +253,8 @@ function decodeCompressedHttpBody(ev: any): string | null {
 function recordFileEvent(addon: any, ev: any): void {
   const processName = normalizeProcessName(ev)
   const originalPath = normalizeFilePath(addon, ev.originalFileName || ev.fileName || '')
+  if (isPersonalSaferProcess(processName) &&
+      (isInternalAuditPath(originalPath) || isInstallDirectoryPath(originalPath))) return
   const quarantinePath = normalizeFilePath(addon, ev.quarantineFileName || '')
   const pathDetails = quarantinePath
     ? `${originalPath} | QUARANTINE ${quarantinePath}`
@@ -225,7 +262,15 @@ function recordFileEvent(addon: any, ev: any): void {
   const contextDetails = ev.channel && ev.channel !== 'local'
     ? ` | CHANNEL ${ev.channel} | DIRECTION ${ev.direction || 'unknown'}`
     : ''
-  const details = `${pathDetails}${contextDetails}`
+  const evidenceDetails = ev?.details && typeof ev.details === 'object'
+    ? [
+      ev.details.reason ? `RULE ${ev.details.reason}` : '',
+      ev.details.identity?.userName || ev.details.identity?.userSid
+        ? `USER ${ev.details.identity.userName || ev.details.identity.userSid}` : '',
+      ev.details.identity?.publisher ? `PUBLISHER ${ev.details.identity.publisher}` : '',
+    ].filter(Boolean).map((value) => ` | ${value}`).join('')
+    : ''
+  const details = `${pathDetails}${contextDetails}${evidenceDetails}`
   if (isInternalFileDetails(details)) return
 
   mirrorFileAudit(addon, ev, processName, originalPath)
@@ -258,7 +303,34 @@ function recordNetEvent(addon: any, ev: any): void {
   if (decodedBody) {
     ev.url = decodedBody
   }
-  const processName = normalizeProcessName(ev)
+  const reportedProcessName = normalizeProcessName(ev)
+  const identity = resolveProcessIdentity(Number(ev.processId) || 0,
+    reportedProcessName === 'unknown' ? '' : reportedProcessName)
+  const processName = reportedProcessName === 'unknown' && identity.processName
+    ? identity.processName : reportedProcessName
+  const target = ev.url || ev.sniDomain || addr
+  const persistedPolicy = getPersistedPolicy()
+  const applicationControl = persistedPolicy.applicationControl
+  const lowerProcess = processName.toLowerCase()
+  const matchedRule = Array.isArray(persistedPolicy.processBlacklist) &&
+      persistedPolicy.processBlacklist.some((name: string) => name.toLowerCase() === lowerProcess)
+    ? `process-control:${processName}`
+    : Number(ev.protocol) === 17 && Number(ev.remotePort) === 443 &&
+        persistedPolicy.blockedDomains?.length > 0
+      ? 'domain-inspection:quic-fallback'
+      : applicationControl?.imNetworkFallbackBlock &&
+      applicationControl.imProcessNames.some((name: string) => name.toLowerCase() === lowerProcess)
+        ? 'application-control:im-network-fallback'
+        : applicationControl?.cloudNetworkFallbackBlock &&
+            applicationControl.cloudProcessNames.some((name: string) => name.toLowerCase() === lowerProcess)
+          ? 'application-control:cloud-network-fallback'
+          : 'kernel-network-policy'
+  const details = [
+    `TARGET ${target}`,
+    isBlockingAction(String(ev.action || '')) ? `RULE ${matchedRule}` : '',
+    identity.userName || identity.userSid ? `USER ${identity.userName || identity.userSid}` : '',
+    identity.publisher ? `PUBLISHER ${identity.publisher}` : '',
+  ].filter(Boolean).join(' | ')
   mirrorNetAudit(addon, ev, processName)
   push(createPersistedEvent({
     id: nextId++,
@@ -267,7 +339,7 @@ function recordNetEvent(addon: any, ev: any): void {
     processName,
     pid: ev.processId || 0,
     timestamp: toIsoTimestamp(ev),
-    details: ev.url || ev.sniDomain || addr,
+    details,
   }))
 }
 
@@ -356,9 +428,21 @@ export function recordExternalNetEvent(ev: any): void {
     type: ev?.type || 'network_connect',
     action: ev?.action || 'logged',
     processName,
-    pid: ev?.processId || process.pid,
+    pid: Number.isFinite(Number(ev?.processId)) ? Number(ev.processId) : process.pid,
     timestamp: ev?.timestamp || new Date().toISOString(),
     details: ev?.details || ev?.url || ev?.sniDomain || `${ev?.remoteAddress || ''}:${ev?.remotePort || 0}`,
+  }))
+}
+
+export function recordExternalEndpointEvent(ev: any): void {
+  push(createPersistedEvent({
+    id: nextId++,
+    type: String(ev?.type || 'endpoint_activity'),
+    action: String(ev?.action || 'logged'),
+    processName: String(ev?.processName || 'unknown'),
+    pid: Number(ev?.processId) || 0,
+    timestamp: ev?.timestamp || new Date().toISOString(),
+    details: String(ev?.details || ''),
   }))
 }
 

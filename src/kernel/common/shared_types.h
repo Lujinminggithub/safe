@@ -42,7 +42,9 @@ typedef enum _FILE_OPERATION_CHANNEL {
     FileChannelLocal,
     FileChannelVmware,
     FileChannelNetworkShare,
-    FileChannelRemovable
+    FileChannelRemovable,
+    FileChannelIm,
+    FileChannelCloudDrive
 } FILE_OPERATION_CHANNEL;
 
 typedef struct _DLP_FILE_EVENT {
@@ -116,10 +118,10 @@ typedef struct _PS_EVENT_WAIT_REQUEST {
     ULONG ReadyMask;
 } PS_EVENT_WAIT_REQUEST, *PPS_EVENT_WAIT_REQUEST;
 
-#define PS_POLICY_DATA_CAPACITY 16384
+#define PS_POLICY_DATA_CAPACITY 24576
 #define PS_POLICY_PROTOCOL_MAGIC 0x4C505350UL
 #define PS_POLICY_PROTOCOL_MAJOR 1
-#define PS_POLICY_PROTOCOL_MINOR 0
+#define PS_POLICY_PROTOCOL_MINOR 2
 
 typedef struct _POLICY_COMMAND {
     ULONG Magic;
@@ -258,6 +260,13 @@ typedef struct _PS_PROTECT_STATUS {
 #define PS_JSON_KEY_LEN     32
 #define PS_JSON_PATH_LEN    64
 #define PS_JSON_VALUE_LEN   48
+#define PS_MAX_REGISTRY_TARGET 8
+#define PS_REGISTRY_PATH_LEN 128
+#define PS_REGISTRY_VALUE_LEN 64
+#define PS_MAX_IM_PROCESS 8
+#define PS_MAX_CLOUD_PROCESS 8
+#define PS_MAX_SYNC_DIRECTORY 4
+#define PS_SYNC_DIRECTORY_LEN 128
 
 typedef struct _PS_POLICY_DATA {
     ULONG  FileFilterEnabled;
@@ -310,6 +319,22 @@ typedef struct _PS_POLICY_DATA {
     ULONG  ContentFailureRemovableAction;
     ULONG  ContentBrokerTimeoutSeconds;
     ULONG  ContentScanTimeoutMs;
+    ULONG  RegistryControlEnabled;
+    ULONG  RegistryTargetCount;
+    WCHAR  RegistryPaths[PS_MAX_REGISTRY_TARGET][PS_REGISTRY_PATH_LEN];
+    WCHAR  RegistryValueNames[PS_MAX_REGISTRY_TARGET][PS_REGISTRY_VALUE_LEN];
+    ULONG  RegistryActions[PS_MAX_REGISTRY_TARGET];
+    ULONG  ApplicationControlEnabled;
+    ULONG  ImProcessCount;
+    WCHAR  ImProcesses[PS_MAX_IM_PROCESS][PS_PROC_LEN];
+    ULONG  CloudProcessCount;
+    WCHAR  CloudProcesses[PS_MAX_CLOUD_PROCESS][PS_PROC_LEN];
+    ULONG  SyncDirectoryCount;
+    WCHAR  SyncDirectories[PS_MAX_SYNC_DIRECTORY][PS_SYNC_DIRECTORY_LEN];
+    ULONG  ImNetworkFallbackBlock;
+    ULONG  CloudNetworkFallbackBlock;
+    ULONG  ContentFailureImAction;
+    ULONG  ContentFailureCloudDriveAction;
 } PS_POLICY_DATA, *PPS_POLICY_DATA;
 
 C_ASSERT(sizeof(PS_POLICY_DATA) <= PS_POLICY_DATA_CAPACITY);

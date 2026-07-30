@@ -1,8 +1,16 @@
 import { stat } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { getPersistedPolicy } from './policy_store'
 import { scanFileContent } from './content_scanner'
 import type { ContentScanResult } from './content_scan_types'
-import { isPackagedRuntime, runtimeResourcesPath } from './runtime'
+import {
+  isPackagedRuntime, runtimeExecutablePath, runtimePath, runtimeResourcesPath,
+} from './runtime'
+import { evaluateUnifiedPolicy } from './policy_matrix'
+import type { ProcessIdentity } from './process_identity'
+import {
+  classificationCacheKey, clearClassificationCache, getCachedClassification, setCachedClassification,
+} from './file_classification_cache'
 
 export interface FileVerdictResult {
   fileName: string
@@ -12,29 +20,127 @@ export interface FileVerdictResult {
   sha256?: string
   reason: string
   evidence?: ContentScanResult
+  processIdentity?: ProcessIdentity
 }
 
-const verdictCache = new Map<string, { expiresAt: number; result: FileVerdictResult }>()
-const pendingVerdicts = new Map<string, Promise<FileVerdictResult>>()
-
-function cacheKey(path: string, generation: number, size: number, modifiedMs: number): string {
-  return `${generation}:${size}:${modifiedMs}:${path.toLowerCase()}`
+export interface FileAdjudicationContext {
+  processId?: number
+  processName?: string
+  direction?: string
+  identity?: ProcessIdentity
 }
 
-export async function adjudicateFile(fileName: string, channel = 'local'): Promise<FileVerdictResult | null> {
+const verdictCache = new Map<string, { expiresAt: number; evidence: ContentScanResult }>()
+const pendingVerdicts = new Map<string, Promise<ContentScanResult>>()
+
+function channelFailureKey(channel: string): string {
+  if (channel === 'network_share') return 'networkShare'
+  if (channel === 'cloud_drive') return 'cloudDrive'
+  return channel
+}
+
+function identityIsTrusted(policy: any, channel: string, identity?: ProcessIdentity): boolean {
+  if (channel !== 'im' && channel !== 'cloud_drive') return true
+  const configured = channel === 'im'
+    ? policy.applicationControl?.imTrustedPublishers
+    : policy.applicationControl?.cloudTrustedPublishers
+  if (!Array.isArray(configured) || configured.length === 0) return true
+  const publisher = String(identity?.publisher || '').toLowerCase()
+  return identity?.available === true && identity.signatureTrusted === true &&
+    configured.some((item: unknown) => publisher.includes(String(item).toLowerCase()))
+}
+
+function normalizedWindowsPath(value: string): string {
+  return value.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
+}
+
+function pathIsWithin(fileName: string, directory: string): boolean {
+  const filePath = normalizedWindowsPath(fileName)
+  const root = normalizedWindowsPath(directory)
+  if (!root) return false
+  if (filePath === root || filePath.startsWith(`${root}\\`)) return true
+  const driveRelativeRoot = /^[a-z]:\\/i.test(root) ? root.slice(2) : ''
+  return driveRelativeRoot.length > 1 &&
+    (filePath.endsWith(driveRelativeRoot) || filePath.includes(`${driveRelativeRoot}\\`))
+}
+
+function isInternalRuntimeRead(fileName: string, context?: FileAdjudicationContext): boolean {
+  const processName = normalizedWindowsPath(context?.processName || '')
+  if (processName !== 'personalsafer.exe' && !processName.endsWith('\\personalsafer.exe')) {
+    return false
+  }
+
+  let executable = ''
+  try { executable = runtimeExecutablePath() } catch { return false }
+  const identityImage = context?.identity?.imagePath || ''
+  if (!identityImage || normalizedWindowsPath(identityImage) !== normalizedWindowsPath(executable)) {
+    return false
+  }
+
+  const roots = [
+    dirname(executable),
+    join(process.env.ProgramData || 'C:\\ProgramData', 'PersonalSafer'),
+  ]
+  try { roots.push(runtimePath('userData')) } catch {}
+  try { roots.push(join(runtimePath('temp'), 'PersonalSafer')) } catch {}
+  return roots.some((root) => pathIsWithin(fileName, root))
+}
+
+export async function adjudicateFile(fileName: string, channel = 'local',
+  context?: FileAdjudicationContext): Promise<FileVerdictResult | null> {
   const policy = getPersistedPolicy()
   const config = policy.fileContentInspection
   if (!config?.enabled || !fileName) return null
+  if (isInternalRuntimeRead(fileName, context)) {
+    return {
+      fileName,
+      policyGeneration: policy.policyGeneration,
+      action: 'allow',
+      ttlSeconds: Math.min(config.verdictTtlSeconds, 60),
+      reason: 'internal-runtime-file',
+      processIdentity: context?.identity,
+    }
+  }
 
   const timeoutMs = config.timeoutMs
   try {
     const fileInfo = await stat(fileName)
-    const key = cacheKey(fileName, policy.policyGeneration, fileInfo.size, fileInfo.mtimeMs)
+    const key = classificationCacheKey(fileName, policy.policyGeneration, fileInfo.size, fileInfo.mtimeMs)
     const cached = verdictCache.get(key)
-    if (cached && cached.expiresAt > Date.now()) return cached.result
+    const buildVerdict = (evidence: ContentScanResult): FileVerdictResult => {
+      const matched = evidence.matches.length > 0
+      const fallbackAction = matched ? config.matchAction : 'allow'
+      const matrixDecision = evaluateUnifiedPolicy(policy.unifiedRules, {
+        channel,
+        direction: context?.direction,
+        classification: evidence.classification,
+        identity: context?.identity,
+        processName: context?.processName,
+      }, fallbackAction === 'log' ? 'audit' : fallbackAction)
+      const trusted = identityIsTrusted(policy, channel, context?.identity)
+      const action = !trusted
+        ? (config.failureModeByChannel?.[channelFailureKey(channel)] || 'block')
+        : matrixDecision.action === 'audit' ? 'log' : matrixDecision.action
+      return {
+        fileName,
+        policyGeneration: policy.policyGeneration,
+        action,
+        ttlSeconds: config.verdictTtlSeconds,
+        sha256: evidence.sha256,
+        reason: !trusted ? `untrusted-${channel}-identity`
+          : matrixDecision.ruleId ? matrixDecision.explanation
+            : matched ? evidence.matches.map((match) => `${match.kind}:${match.ruleId}`).slice(0, 8).join(',')
+              : 'content-clean',
+        evidence,
+        processIdentity: context?.identity,
+      }
+    }
+    if (cached && cached.expiresAt > Date.now()) return buildVerdict(cached.evidence)
+    const persisted = getCachedClassification(key)
+    if (persisted) return buildVerdict(persisted)
     const pending = pendingVerdicts.get(key)
-    if (pending) return pending
-    const scan = (async (): Promise<FileVerdictResult> => {
+    if (pending) return buildVerdict(await pending)
+    const scan = (async (): Promise<ContentScanResult> => {
       const evidence = await scanFileContent({
         fileName,
         limits: config.limits,
@@ -49,25 +155,14 @@ export async function adjudicateFile(fileName: string, channel = 'local'): Promi
         ocr: config.ocr,
         runtimeResourcesPath: isPackagedRuntime() ? runtimeResourcesPath() : undefined,
       }, timeoutMs)
-      const matched = evidence.matches.length > 0
-      const result: FileVerdictResult = {
-        fileName,
-        policyGeneration: policy.policyGeneration,
-        action: matched ? config.matchAction : 'allow',
-        ttlSeconds: config.verdictTtlSeconds,
-        sha256: evidence.sha256,
-        reason: matched
-          ? evidence.matches.map((match) => `${match.kind}:${match.ruleId}`).slice(0, 8).join(',')
-          : 'content-clean',
-        evidence,
-      }
-      verdictCache.set(key, { expiresAt: Date.now() + config.verdictTtlSeconds * 1000, result })
-      return result
+      setCachedClassification(key, evidence, config.verdictTtlSeconds)
+      verdictCache.set(key, { expiresAt: Date.now() + config.verdictTtlSeconds * 1000, evidence })
+      return evidence
     })()
     pendingVerdicts.set(key, scan)
-    try { return await scan } finally { pendingVerdicts.delete(key) }
+    try { return buildVerdict(await scan) } finally { pendingVerdicts.delete(key) }
   } catch (error: any) {
-    const channelKey = channel === 'network_share' ? 'networkShare' : channel
+    const channelKey = channelFailureKey(channel)
     const failureAction = config.failureModeByChannel?.[channelKey] ||
       (config.failureMode === 'closed' ? 'block' : 'log')
     const result: FileVerdictResult = {
@@ -76,6 +171,7 @@ export async function adjudicateFile(fileName: string, channel = 'local'): Promi
       action: failureAction,
       ttlSeconds: Math.min(config.verdictTtlSeconds, 5),
       reason: error?.message || 'CONTENT_SCAN_FAILED',
+      processIdentity: context?.identity,
     }
     return result
   }
@@ -84,4 +180,9 @@ export async function adjudicateFile(fileName: string, channel = 'local'): Promi
 export function invalidateFileVerdicts(): void {
   verdictCache.clear()
   pendingVerdicts.clear()
+}
+
+export function invalidateFileClassifications(): void {
+  invalidateFileVerdicts()
+  clearClassificationCache()
 }

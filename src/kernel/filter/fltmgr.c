@@ -572,6 +572,14 @@ BuildFileEvent(
             ? FileDirectionInbound
             : FileDirectionOutbound;
     }
+    if (Event->Channel == FileChannelLocal) {
+        FILE_OPERATION_CHANNEL applicationChannel = PolicyEngineClassifyApplicationChannel(
+            Event->ProcessName, Event->FileName, EventType);
+        if (applicationChannel != FileChannelLocal) {
+            Event->Channel = applicationChannel;
+            Event->Direction = FileDirectionOutbound;
+        }
+    }
     SetEventOriginalPath(Event, Event->FileName);
     SetEventQuarantinePath(Event, NULL);
 
@@ -2308,7 +2316,7 @@ PreRead(
         return preopStatus;
     }
 
-    if (PolicyEngineShouldInspectVmwareRead(
+    if (PolicyEngineShouldInspectOutboundRead(
             event->ProcessId,
             event->ProcessName,
             event->Direction,
@@ -2345,7 +2353,7 @@ PreRead(
         }
         if (action == ActionBlocked || action == ActionQuarantined) {
             DLP_LOG(DLP_DEBUG_WARN,
-                "VMware content blocked: pid=%lu direction=%lu channel=%lu action=%lu process=%ws path=%ws",
+                "Outbound content blocked: pid=%lu direction=%lu channel=%lu action=%lu process=%ws path=%ws",
                 event->ProcessId,
                 (ULONG)event->Direction,
                 (ULONG)event->Channel,
@@ -2354,7 +2362,7 @@ PreRead(
                 event->FileName);
         } else {
             DLP_LOG(DLP_DEBUG_VERBOSE,
-                "VMware content decision: pid=%lu direction=%lu action=%lu process=%ws path=%ws",
+                "Outbound content decision: pid=%lu direction=%lu action=%lu process=%ws path=%ws",
                 event->ProcessId,
                 (ULONG)event->Direction,
                 (ULONG)action,

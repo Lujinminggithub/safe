@@ -9,6 +9,8 @@ export type BrokerMethod =
   | 'driver.status'
   | 'policy.get'
   | 'policy.set'
+  | 'policy.sourceStatus'
+  | 'policy.refresh'
   | 'quarantine.get'
   | 'quarantine.set'
   | 'protection.status'

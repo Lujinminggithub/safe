@@ -31,20 +31,25 @@ var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: tru
 var local_proxy_exports = {};
 __export(local_proxy_exports, {
   getLocalProxyStatus: () => getLocalProxyStatus,
+  getProxyCertificateStatus: () => getProxyCertificateStatus,
+  repairProxyCertificateAuthority: () => repairProxyCertificateAuthority,
+  rotateProxyCertificateAuthority: () => rotateProxyCertificateAuthority,
   startLocalProxy: () => startLocalProxy,
   stopLocalProxy: () => stopLocalProxy,
+  uninstallProxyCertificateAuthority: () => uninstallProxyCertificateAuthority,
   updateLocalProxyPolicy: () => updateLocalProxyPolicy
 });
 module.exports = __toCommonJS(local_proxy_exports);
-var import_electron4 = require("electron");
+var import_electron5 = require("electron");
 var import_node_child_process = require("node:child_process");
-var import_node_fs2 = require("node:fs");
+var import_node_fs3 = require("node:fs");
 var import_node_crypto = require("node:crypto");
+var import_node_events = require("node:events");
 var http = __toESM(require("node:http"));
 var http2 = __toESM(require("node:http2"));
 var https = __toESM(require("node:https"));
 var net = __toESM(require("node:net"));
-var import_node_path3 = require("node:path");
+var import_node_path5 = require("node:path");
 var tls = __toESM(require("node:tls"));
 var import_node_zlib = require("node:zlib");
 
@@ -53,6 +58,7 @@ var import_path = require("path");
 var import_fs = require("fs");
 
 // main/modules/runtime.ts
+var import_node_os = require("node:os");
 var import_node_path = require("node:path");
 var electronApp = null;
 try {
@@ -69,6 +75,14 @@ function runtimeResourcesPath() {
 }
 function runtimeExecutablePath() {
   return process.env.PS_EXECUTABLE_PATH || electronApp?.getPath?.("exe") || process.execPath;
+}
+function runtimePath(name) {
+  if (name === "exe") return runtimeExecutablePath();
+  if (name === "userData" && process.env.PS_USER_DATA_PATH) return process.env.PS_USER_DATA_PATH;
+  const electronPath = electronApp?.getPath?.(name);
+  if (electronPath) return electronPath;
+  if (name === "temp") return (0, import_node_os.tmpdir)();
+  return (0, import_node_path.join)(process.env.ProgramData || "C:\\ProgramData", "PersonalSafer");
 }
 
 // main/modules/native_loader.ts
@@ -131,13 +145,91 @@ function isAddonLoaded() {
 }
 
 // main/modules/dlp_events.ts
-var import_electron3 = require("electron");
+var import_electron4 = require("electron");
 
 // main/modules/quarantine_catalog.ts
 var import_electron = require("electron");
 
-// main/modules/persistent_event_queue.ts
+// main/modules/dlp_tip.ts
 var import_electron2 = require("electron");
+var tipWindow = null;
+function tipHtml(payload) {
+  const data = JSON.stringify({
+    title: String(payload.title || "DLP \u62E6\u622A\u63D0\u793A"),
+    message: String(payload.message || "\u64CD\u4F5C\u5DF2\u88AB\u5B89\u5168\u7B56\u7565\u963B\u6B62\u3002"),
+    durationSeconds: Math.min(Math.max(Number(payload.durationSeconds) || 30, 1), 300)
+  }).replace(/</g, "\\u003c");
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+*{box-sizing:border-box}html,body{width:100%;height:100%;margin:0;overflow:hidden;background:transparent;font-family:"Microsoft YaHei UI","Segoe UI",sans-serif;letter-spacing:0}
+.tip{height:100%;display:grid;grid-template-rows:auto 1fr auto;border:1px solid #48566b;border-top:3px solid #d95d68;border-radius:6px;background:#151d2b;color:#e6edf5;box-shadow:0 12px 36px rgba(0,0,0,.46)}
+header{min-height:48px;display:grid;grid-template-columns:26px minmax(0,1fr) 32px;align-items:center;gap:9px;padding:0 11px 0 13px;border-bottom:1px solid #29354a}
+.mark{width:23px;height:23px;display:grid;place-items:center;border-radius:50%;background:#b94551;color:#fff;font-size:14px;font-weight:700}
+h1{margin:0;font-size:14px;font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+button{width:32px;height:32px;padding:0;border:0;background:transparent;color:#aab6c5;font-size:22px;line-height:1;cursor:pointer}button:hover{color:#fff}button:focus-visible{outline:2px solid #59c2df;outline-offset:0}
+main{min-height:0;padding:13px 16px 9px;color:#c9d3df;font-size:12px;line-height:1.55;overflow-wrap:anywhere;overflow:auto;white-space:pre-wrap}
+footer{height:34px;display:flex;align-items:center;justify-content:space-between;padding:0 15px;border-top:1px solid #29354a;background:#111927;color:#8fa0b3;font-size:11px}
+.bar{position:absolute;left:0;bottom:0;height:2px;background:#59c2df;animation:drain linear forwards}
+@keyframes drain{from{width:100%}to{width:0}}
+</style></head><body><section class="tip" role="alert" aria-live="assertive">
+<header><span class="mark" aria-hidden="true">!</span><h1 id="title"></h1><button type="button" title="\u5173\u95ED" aria-label="\u5173\u95ED">\xD7</button></header>
+<main id="message"></main><footer><span>PersonalSafer</span><span id="countdown"></span></footer><div class="bar"></div>
+</section><script>
+const payload=${data};let remaining=payload.durationSeconds;
+document.getElementById('title').textContent=payload.title;document.getElementById('message').textContent=payload.message;
+const countdown=document.getElementById('countdown');const render=()=>countdown.textContent=remaining+' \u79D2\u540E\u81EA\u52A8\u5173\u95ED';render();
+document.querySelector('.bar').style.animationDuration=payload.durationSeconds+'s';
+document.querySelector('button').addEventListener('click',()=>window.close());
+const timer=setInterval(()=>{remaining-=1;render();if(remaining<=0){clearInterval(timer);window.close()}},1000);
+</script></body></html>`;
+}
+function positionTip(window) {
+  const { workArea } = import_electron2.screen.getPrimaryDisplay();
+  const [width, height] = window.getSize();
+  window.setPosition(
+    workArea.x + workArea.width - width - 16,
+    workArea.y + workArea.height - height - 16,
+    false
+  );
+}
+function showDlpTip(payload) {
+  if (tipWindow && !tipWindow.isDestroyed()) tipWindow.destroy();
+  tipWindow = new import_electron2.BrowserWindow({
+    width: 410,
+    height: 190,
+    show: false,
+    frame: false,
+    transparent: true,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    autoHideMenuBar: true,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true
+    }
+  });
+  tipWindow.setMenu(null);
+  tipWindow.setAlwaysOnTop(true, "status");
+  tipWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  tipWindow.once("closed", () => {
+    tipWindow = null;
+  });
+  tipWindow.webContents.once("did-finish-load", () => {
+    if (!tipWindow || tipWindow.isDestroyed()) return;
+    positionTip(tipWindow);
+    tipWindow.showInactive();
+  });
+  void tipWindow.loadURL(`data:text/html;charset=UTF-8,${encodeURIComponent(tipHtml(payload))}`);
+}
+
+// main/modules/persistent_event_queue.ts
+var import_electron3 = require("electron");
 var import_node_fs = require("node:fs");
 var import_node_path2 = require("node:path");
 var QUEUE_DIR = "dlp-queue";
@@ -148,7 +240,7 @@ var COMPACT_FILE_BYTES = 1024 * 1024;
 var initialized = false;
 var appendedSinceCompact = 0;
 function getQueueDir() {
-  return (0, import_node_path2.join)(import_electron2.app.getPath("userData"), QUEUE_DIR);
+  return (0, import_node_path2.join)(import_electron3.app.getPath("userData"), QUEUE_DIR);
 }
 function getSnapshotPath() {
   return (0, import_node_path2.join)(getQueueDir(), SNAPSHOT_FILE);
@@ -241,12 +333,58 @@ var MAX_EVENTS = 5e3;
 var events = [];
 var nextId = 1;
 var persistenceInitialized = false;
+var lastAlertKey = "";
+var lastAlertAt = 0;
+function isBlockingAction(action) {
+  return ["block", "blocked", "quarantine", "quarantined"].includes(action.toLowerCase());
+}
+function blockedAlertForEvent(event) {
+  const endpoint = event.type.split("_", 1)[0];
+  if (["usb", "clipboard", "print", "screenshot", "registry"].includes(endpoint)) {
+    return {
+      title: "Endpoint operation blocked",
+      message: `PersonalSafer blocked an endpoint operation by policy: ${event.details}`,
+      moduleName: endpoint
+    };
+  }
+  const isNetwork = event.type.includes("network") || event.type.includes("http") || event.type.includes("sni") || event.details.startsWith("domain:");
+  if (isNetwork) {
+    return {
+      title: "\u7F51\u7EDC\u8BBF\u95EE\u5DF2\u62E6\u622A",
+      message: `PersonalSafer \u5DF2\u6309 DLP \u7B56\u7565\u963B\u6B62\u8BBF\u95EE\uFF1A${event.details}`,
+      moduleName: "netproxy"
+    };
+  }
+  return {
+    title: "\u654F\u611F\u6587\u4EF6\u4F20\u8F93\u5DF2\u62E6\u622A",
+    message: `PersonalSafer \u68C0\u6D4B\u5230\u654F\u611F\u5185\u5BB9\u5E76\u963B\u6B62\u4E86\u6587\u4EF6\u4F20\u8F93\uFF1A${event.details}`,
+    moduleName: "fileaudit"
+  };
+}
+function emitBlockedAlert(event) {
+  if (!isBlockingAction(event.action)) return;
+  const now = Date.now();
+  const key = `${event.type}|${event.details}`;
+  if (key === lastAlertKey && now - lastAlertAt < 5e3) return;
+  lastAlertKey = key;
+  lastAlertAt = now;
+  const alert = blockedAlertForEvent(event);
+  try {
+    getAddon()?.debugLog?.(
+      alert.moduleName,
+      `blocked type=${event.type} process=${event.processName} details=${event.details}`
+    );
+  } catch {
+  }
+  showDlpTip({ title: alert.title, message: alert.message, durationSeconds: 30 });
+}
 function push(e) {
   events.push(e);
   if (events.length > MAX_EVENTS) events.splice(0, events.length - MAX_EVENTS);
   if (persistenceInitialized) {
     appendPersistentEvent(e, events, nextId, MAX_EVENTS);
   }
+  emitBlockedAlert(e);
 }
 function mirrorNetAudit(addon, ev, processName) {
   const eventType = ev.type === "http_request" ? 7 : ev.type === "http_response" ? 8 : ev.type === "ftp_command" ? 9 : ev.type === "sni_capture" ? 12 : ev.type === "network_disconnect" ? 6 : 6;
@@ -274,17 +412,198 @@ function recordExternalNetEvent(ev) {
     type: ev?.type || "network_connect",
     action: ev?.action || "logged",
     processName,
-    pid: ev?.processId || process.pid,
+    pid: Number.isFinite(Number(ev?.processId)) ? Number(ev.processId) : process.pid,
     timestamp: ev?.timestamp || (/* @__PURE__ */ new Date()).toISOString(),
     details: ev?.details || ev?.url || ev?.sniDomain || `${ev?.remoteAddress || ""}:${ev?.remotePort || 0}`
   }));
 }
 
+// main/modules/policy_matrix.ts
+function values(value, limit = 256) {
+  return Array.isArray(value) ? value.map((item) => String(item).trim()).filter(Boolean).slice(0, limit) : [];
+}
+function lowerSet(items) {
+  return new Set(items.map((item) => item.toLowerCase()));
+}
+function normalizeUnifiedPolicyRules(value) {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, 256).map((raw, index) => ({
+    id: String(raw?.id || `rule-${index + 1}`).trim().slice(0, 64),
+    name: String(raw?.name || raw?.id || `Rule ${index + 1}`).trim().slice(0, 128),
+    enabled: raw?.enabled !== false,
+    priority: Math.min(Math.max(Number(raw?.priority) || 0, -1e5), 1e5),
+    subjects: {
+      userSids: values(raw?.subjects?.userSids),
+      userNames: values(raw?.subjects?.userNames),
+      groupSids: values(raw?.subjects?.groupSids),
+      groupNames: values(raw?.subjects?.groupNames),
+      sessionIds: Array.isArray(raw?.subjects?.sessionIds) ? raw.subjects.sessionIds.map(Number).filter(Number.isInteger).slice(0, 256) : [],
+      processNames: values(raw?.subjects?.processNames),
+      publishers: values(raw?.subjects?.publishers),
+      processHashes: values(raw?.subjects?.processHashes).map((item) => item.toLowerCase()),
+      integrityLevels: values(raw?.subjects?.integrityLevels),
+      signatureTrusted: typeof raw?.subjects?.signatureTrusted === "boolean" ? raw.subjects.signatureTrusted : void 0
+    },
+    channels: values(raw?.channels),
+    directions: values(raw?.directions),
+    classifications: values(raw?.classifications),
+    minimumClassificationLevel: Number.isFinite(Number(raw?.minimumClassificationLevel)) ? Math.min(Math.max(Number(raw.minimumClassificationLevel), 0), 10) : void 0,
+    action: ["allow", "audit", "block", "quarantine"].includes(raw?.action) ? raw.action : "audit"
+  })).sort((left, right) => right.priority - left.priority || left.id.localeCompare(right.id));
+}
+function selectorMatches(rule, context) {
+  const subject = rule.subjects;
+  const identity = context.identity;
+  const processName = (identity?.processName || context.processName || "").toLowerCase();
+  const match = (configured, actual) => {
+    if (!configured?.length) return true;
+    return !!actual && lowerSet(configured).has(actual.toLowerCase());
+  };
+  if (!match(subject.userSids, identity?.userSid)) return false;
+  if (!match(subject.userNames, identity?.userName)) return false;
+  if (subject.groupSids?.length) {
+    const actualGroups = lowerSet(identity?.groupSids || []);
+    if (!subject.groupSids.some((sid) => actualGroups.has(sid.toLowerCase()))) return false;
+  }
+  if (subject.groupNames?.length) {
+    const actualGroups = lowerSet(identity?.groupNames || []);
+    if (!subject.groupNames.some((name) => actualGroups.has(name.toLowerCase()))) return false;
+  }
+  if (subject.sessionIds?.length && (identity?.sessionId === void 0 || !subject.sessionIds.includes(identity.sessionId))) return false;
+  if (!match(subject.processNames, processName)) return false;
+  if (!match(subject.publishers, identity?.publisher)) return false;
+  if (!match(subject.processHashes, identity?.sha256)) return false;
+  if (!match(subject.integrityLevels, identity?.integrityLevel)) return false;
+  if (subject.signatureTrusted !== void 0 && identity?.signatureTrusted !== subject.signatureTrusted) return false;
+  return true;
+}
+function evaluateUnifiedPolicy(rulesValue, context, fallback) {
+  const rules = normalizeUnifiedPolicyRules(rulesValue);
+  for (const rule of rules) {
+    if (!rule.enabled) continue;
+    if (rule.channels.length && !lowerSet(rule.channels).has(context.channel.toLowerCase())) continue;
+    if (rule.directions.length && !lowerSet(rule.directions).has(String(context.direction || "").toLowerCase())) continue;
+    const classification = context.classification;
+    if (rule.classifications.length && (!classification || !lowerSet(rule.classifications).has(classification.label.toLowerCase()))) continue;
+    if (rule.minimumClassificationLevel !== void 0 && (!classification || classification.level < rule.minimumClassificationLevel)) continue;
+    if (!selectorMatches(rule, context)) continue;
+    return {
+      action: rule.action,
+      ruleId: rule.id,
+      ruleName: rule.name,
+      explanation: `rule:${rule.id};priority:${rule.priority};channel:${context.channel};direction:${context.direction || "unknown"}`
+    };
+  }
+  return { action: fallback, explanation: `default:${fallback}` };
+}
+
+// main/modules/process_identity.ts
+var import_node_path3 = require("node:path");
+var import_node_path4 = require("node:path");
+var import_node_fs2 = require("node:fs");
+var CACHE_TTL_MS = 5 * 6e4;
+var unavailableCacheTtlMs = 5e3;
+var cache = /* @__PURE__ */ new Map();
+var SID_CACHE_TTL_MS = 24 * 60 * 6e4;
+var sidCache = null;
+function sidCachePath() {
+  return (0, import_node_path4.join)(runtimePath("userData"), "config", "identity-sid-cache.json");
+}
+function loadSidCache() {
+  if (sidCache) return sidCache;
+  try {
+    const parsed = (0, import_node_fs2.existsSync)(sidCachePath()) ? JSON.parse((0, import_node_fs2.readFileSync)(sidCachePath(), "utf8")) : {};
+    sidCache = parsed && parsed.version === 1 && parsed.entries ? parsed.entries : {};
+  } catch {
+    sidCache = {};
+  }
+  return sidCache;
+}
+function saveSidCache() {
+  if (!sidCache) return;
+  const path = sidCachePath();
+  (0, import_node_fs2.mkdirSync)((0, import_node_path4.dirname)(path), { recursive: true });
+  const temporary = `${path}.tmp`;
+  (0, import_node_fs2.writeFileSync)(temporary, JSON.stringify({ version: 1, entries: sidCache }, null, 2), "utf8");
+  (0, import_node_fs2.renameSync)(temporary, path);
+}
+function resolveSidName(sid) {
+  if (!sid) return void 0;
+  const entries = loadSidCache();
+  const key = sid.toUpperCase();
+  const cached = entries[key];
+  if (cached && Date.now() - cached.resolvedAt < SID_CACHE_TTL_MS) return cached.name;
+  try {
+    const result = getAddon()?.dlp?.identity_resolver?.resolveSidName?.(sid);
+    if (result?.available && result.name) {
+      entries[key] = { name: String(result.name), resolvedAt: Date.now() };
+      saveSidCache();
+      return entries[key].name;
+    }
+  } catch {
+  }
+  return cached?.name;
+}
+function normalizedName(value) {
+  return String(value || "").trim().toLowerCase();
+}
+function resolveProcessIdentity(processId, expectedProcessName = "") {
+  const pid = Number(processId) >>> 0;
+  const expected = normalizedName(expectedProcessName);
+  const cached = cache.get(pid);
+  if (cached && cached.expiresAt > Date.now()) {
+    const cachedName = normalizedName(cached.identity.processName);
+    if (!expected || !cachedName || cachedName === expected) return cached.identity;
+    cache.delete(pid);
+  }
+  let identity;
+  try {
+    const raw = getAddon()?.dlp?.identity_resolver?.resolveProcess?.(pid);
+    const imagePath = typeof raw?.imagePath === "string" ? raw.imagePath : "";
+    identity = {
+      available: raw?.available === true,
+      processId: pid,
+      processName: imagePath ? (0, import_node_path3.basename)(imagePath) : String(expectedProcessName || ""),
+      imagePath: imagePath || void 0,
+      sessionId: Number.isInteger(raw?.sessionId) ? Number(raw.sessionId) : void 0,
+      userSid: typeof raw?.userSid === "string" && raw.userSid ? raw.userSid : void 0,
+      userName: typeof raw?.userSid === "string" ? resolveSidName(raw.userSid) : void 0,
+      groupSids: Array.isArray(raw?.groupSids) ? raw.groupSids.map(String).filter(Boolean) : [],
+      groupNames: Array.isArray(raw?.groupSids) ? raw.groupSids.map(String).filter(Boolean).slice(0, 64).map(resolveSidName).filter((value) => !!value) : [],
+      integrityLevel: typeof raw?.integrityLevel === "string" ? raw.integrityLevel : void 0,
+      signatureTrusted: typeof raw?.signatureTrusted === "boolean" ? raw.signatureTrusted : void 0,
+      publisher: typeof raw?.publisher === "string" && raw.publisher ? raw.publisher : void 0,
+      sha256: typeof raw?.sha256 === "string" && /^[a-f0-9]{64}$/i.test(raw.sha256) ? raw.sha256.toLowerCase() : void 0,
+      stage: typeof raw?.stage === "string" ? raw.stage : void 0,
+      errorCode: Number.isInteger(raw?.errorCode) ? Number(raw.errorCode) : void 0
+    };
+  } catch (error) {
+    identity = {
+      available: false,
+      processId: pid,
+      processName: String(expectedProcessName || ""),
+      groupSids: [],
+      groupNames: [],
+      stage: "native-resolver",
+      errorCode: Number(error?.code) || void 0
+    };
+  }
+  cache.set(pid, {
+    identity,
+    expiresAt: Date.now() + (identity.available ? CACHE_TTL_MS : unavailableCacheTtlMs)
+  });
+  return identity;
+}
+
 // main/modules/local_proxy.ts
 var ROOT_CA_SUBJECT = "CN=PersonalSafer Local Root CA V2";
 var LEGACY_ROOT_CA_SUBJECT = "CN=PersonalSafer Local Root CA";
-var MAX_CAPTURE_BYTES = 16 * 1024 * 1024;
+var MAX_CAPTURE_BYTES = 8 * 1024 * 1024;
+var MAX_DECODED_INSPECTION_BYTES = 16 * 1024 * 1024;
 var certificatePassword = null;
+var rootCertificateCheckedAt = 0;
+var certificateDirectorySecured = false;
+var firefoxEnterpriseRootsPrevious = null;
 var state = {
   running: false,
   config: {
@@ -301,14 +620,33 @@ var state = {
   policy: {},
   certDir: "",
   leafCache: /* @__PURE__ */ new Map(),
-  connections: /* @__PURE__ */ new Set()
+  connections: /* @__PURE__ */ new Set(),
+  http2Sessions: /* @__PURE__ */ new Map()
 };
 function getCertDir() {
   if (!state.certDir) {
-    state.certDir = (0, import_node_path3.join)(import_electron4.app.getPath("userData"), "mitm-v2");
+    state.certDir = (0, import_node_path5.join)(import_electron5.app.getPath("userData"), "mitm-v2");
   }
-  (0, import_node_fs2.mkdirSync)(state.certDir, { recursive: true });
+  (0, import_node_fs3.mkdirSync)(state.certDir, { recursive: true });
+  secureCertificateDirectory(state.certDir);
   return state.certDir;
+}
+function secureCertificateDirectory(directory) {
+  if (certificateDirectorySecured) return;
+  const identity = resolveProcessIdentity(process.pid);
+  if (!identity.userSid) throw new Error("MITM_CERTIFICATE_DIRECTORY_IDENTITY_UNAVAILABLE");
+  const icacls = (0, import_node_path5.join)(process.env.SystemRoot || "C:\\Windows", "System32", "icacls.exe");
+  (0, import_node_child_process.execFileSync)(icacls, [
+    directory,
+    "/inheritance:r",
+    "/grant:r",
+    `*${identity.userSid}:(OI)(CI)F`,
+    "*S-1-5-18:(OI)(CI)F",
+    "/T",
+    "/C",
+    "/Q"
+  ], { stdio: "ignore", windowsHide: true });
+  certificateDirectorySecured = true;
 }
 function psQuote(value) {
   return `'${value.replace(/'/g, "''")}'`;
@@ -328,11 +666,11 @@ function runPowerShellOutput(script) {
   ).trim();
 }
 function systemProxyBackupPath() {
-  return (0, import_node_path3.join)(import_electron4.app.getPath("userData"), "system-proxy-backup.json");
+  return (0, import_node_path5.join)(import_electron5.app.getPath("userData"), "system-proxy-backup.json");
 }
 function saveSystemProxyBackup() {
   const backupPath = systemProxyBackupPath();
-  if ((0, import_node_fs2.existsSync)(backupPath)) return;
+  if ((0, import_node_fs3.existsSync)(backupPath)) return;
   const output = runPowerShellOutput(`
 $settings = Get-ItemProperty -LiteralPath 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'
 @{
@@ -341,12 +679,12 @@ $settings = Get-ItemProperty -LiteralPath 'HKCU:\\Software\\Microsoft\\Windows\\
 } | ConvertTo-Json -Compress
 `);
   const backup = JSON.parse(output);
-  (0, import_node_fs2.writeFileSync)(backupPath, JSON.stringify(backup), { encoding: "utf8", mode: 384 });
+  (0, import_node_fs3.writeFileSync)(backupPath, JSON.stringify(backup), { encoding: "utf8", mode: 384 });
 }
 function restoreSystemProxyBackup() {
   const backupPath = systemProxyBackupPath();
-  if (!(0, import_node_fs2.existsSync)(backupPath)) return;
-  const backup = JSON.parse((0, import_node_fs2.readFileSync)(backupPath, "utf8"));
+  if (!(0, import_node_fs3.existsSync)(backupPath)) return;
+  const backup = JSON.parse((0, import_node_fs3.readFileSync)(backupPath, "utf8"));
   (0, import_node_child_process.execFileSync)("reg", [
     "add",
     "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings",
@@ -382,35 +720,125 @@ function restoreSystemProxyBackup() {
     } catch {
     }
   }
-  (0, import_node_fs2.unlinkSync)(backupPath);
+  (0, import_node_fs3.unlinkSync)(backupPath);
 }
 function getRootCerPath() {
-  return (0, import_node_path3.join)(getCertDir(), "root.cer");
+  return (0, import_node_path5.join)(getCertDir(), "root.cer");
+}
+function certificateLifecyclePath() {
+  return (0, import_node_path5.join)(getCertDir(), "lifecycle.json");
+}
+var FIREFOX_CERTIFICATE_POLICY_KEY = "HKCU\\Software\\Policies\\Mozilla\\Firefox\\Certificates";
+function queryFirefoxEnterpriseRoots() {
+  try {
+    const output = (0, import_node_child_process.execFileSync)("reg.exe", ["query", FIREFOX_CERTIFICATE_POLICY_KEY, "/v", "ImportEnterpriseRoots"], {
+      encoding: "utf8",
+      windowsHide: true
+    });
+    const match = /ImportEnterpriseRoots\s+REG_DWORD\s+(0x[0-9a-f]+|\d+)/i.exec(output);
+    return { exists: !!match, value: match ? Number.parseInt(match[1], 0) : 0 };
+  } catch {
+    return { exists: false, value: 0 };
+  }
+}
+function enableFirefoxEnterpriseRoots() {
+  if (!firefoxEnterpriseRootsPrevious) firefoxEnterpriseRootsPrevious = queryFirefoxEnterpriseRoots();
+  (0, import_node_child_process.execFileSync)("reg.exe", ["add", FIREFOX_CERTIFICATE_POLICY_KEY, "/v", "ImportEnterpriseRoots", "/t", "REG_DWORD", "/d", "1", "/f"], {
+    stdio: "ignore",
+    windowsHide: true
+  });
+}
+function restoreFirefoxEnterpriseRoots(previous) {
+  if (previous?.exists) {
+    (0, import_node_child_process.execFileSync)("reg.exe", ["add", FIREFOX_CERTIFICATE_POLICY_KEY, "/v", "ImportEnterpriseRoots", "/t", "REG_DWORD", "/d", String(previous.value), "/f"], { stdio: "ignore", windowsHide: true });
+  } else {
+    try {
+      (0, import_node_child_process.execFileSync)("reg.exe", ["delete", FIREFOX_CERTIFICATE_POLICY_KEY, "/v", "ImportEnterpriseRoots", "/f"], { stdio: "ignore", windowsHide: true });
+    } catch {
+    }
+  }
+}
+function queryRootCertificateStatus() {
+  const output = runPowerShellOutput(`
+$subject = ${psQuote(ROOT_CA_SUBJECT)}
+$cert = Get-ChildItem Cert:\\CurrentUser\\My | Where-Object { $_.Subject -eq $subject } | Sort-Object NotAfter -Descending | Select-Object -First 1
+if ($cert) {
+  [pscustomobject]@{
+    exists = $true
+    thumbprint = $cert.Thumbprint
+    notBefore = $cert.NotBefore.ToUniversalTime().ToString('o')
+    notAfter = $cert.NotAfter.ToUniversalTime().ToString('o')
+    hasPrivateKey = [bool]$cert.HasPrivateKey
+    trustedRoot = [bool](Get-ChildItem Cert:\\CurrentUser\\Root | Where-Object { $_.Thumbprint -eq $cert.Thumbprint })
+    trustedPublisher = [bool](Get-ChildItem Cert:\\CurrentUser\\TrustedPublisher | Where-Object { $_.Thumbprint -eq $cert.Thumbprint })
+  } | ConvertTo-Json -Compress
+} else {
+  [pscustomobject]@{ exists = $false } | ConvertTo-Json -Compress
+}
+`);
+  return JSON.parse(output);
+}
+function writeCertificateLifecycle(event, status, additionalPreviousThumbprints = []) {
+  let previous = null;
+  try {
+    previous = JSON.parse((0, import_node_fs3.readFileSync)(certificateLifecyclePath(), "utf8"));
+  } catch {
+  }
+  const rootCerPath = getRootCerPath();
+  const rootCerSha256 = (0, import_node_fs3.existsSync)(rootCerPath) ? (0, import_node_crypto.createHash)("sha256").update((0, import_node_fs3.readFileSync)(rootCerPath)).digest("hex") : null;
+  (0, import_node_fs3.writeFileSync)(certificateLifecyclePath(), JSON.stringify({
+    version: 1,
+    subject: ROOT_CA_SUBJECT,
+    event,
+    updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
+    createdAt: previous?.createdAt || (/* @__PURE__ */ new Date()).toISOString(),
+    previousThumbprints: Array.from(/* @__PURE__ */ new Set([
+      ...Array.isArray(previous?.previousThumbprints) ? previous.previousThumbprints : [],
+      ...previous?.thumbprint && previous.thumbprint !== status.thumbprint ? [previous.thumbprint] : [],
+      ...additionalPreviousThumbprints.filter((thumbprint) => thumbprint && thumbprint !== status.thumbprint)
+    ])),
+    ...status,
+    rootCerSha256,
+    privateKeyProtection: "Windows CurrentUser certificate store; non-exportable root key",
+    firefoxEnterpriseRootsPrevious: previous?.firefoxEnterpriseRootsPrevious || firefoxEnterpriseRootsPrevious
+  }, null, 2), { encoding: "utf8", mode: 384 });
+}
+function removeRootCertificateFromStores() {
+  runPowerShell(`
+$subject = ${psQuote(ROOT_CA_SUBJECT)}
+$legacySubject = ${psQuote(LEGACY_ROOT_CA_SUBJECT)}
+$my = Get-ChildItem Cert:\\CurrentUser\\My
+$my | Where-Object { $_.Issuer -eq $subject -or $_.Subject -eq $subject -or $_.Subject -eq $legacySubject } | Remove-Item -Force
+@('Cert:\\CurrentUser\\Root','Cert:\\CurrentUser\\TrustedPublisher') | ForEach-Object {
+  Get-ChildItem $_ | Where-Object { $_.Subject -eq $subject -or $_.Subject -eq $legacySubject } | Remove-Item -Force
+}
+`);
 }
 function getCertificatePasswordPath() {
-  return (0, import_node_path3.join)(getCertDir(), "pfx-password.dpapi");
+  return (0, import_node_path5.join)(getCertDir(), "pfx-password.dpapi");
 }
 function getCertificatePassword() {
   if (certificatePassword) return certificatePassword;
-  if (!import_electron4.safeStorage.isEncryptionAvailable()) {
+  if (!import_electron5.safeStorage.isEncryptionAvailable()) {
     throw new Error("Windows credential protection is unavailable; refusing to create MITM keys");
   }
   const passwordPath = getCertificatePasswordPath();
-  if ((0, import_node_fs2.existsSync)(passwordPath)) {
-    certificatePassword = import_electron4.safeStorage.decryptString((0, import_node_fs2.readFileSync)(passwordPath));
+  if ((0, import_node_fs3.existsSync)(passwordPath)) {
+    certificatePassword = import_electron5.safeStorage.decryptString((0, import_node_fs3.readFileSync)(passwordPath));
   } else {
     certificatePassword = (0, import_node_crypto.randomBytes)(32).toString("base64url");
-    (0, import_node_fs2.writeFileSync)(passwordPath, import_electron4.safeStorage.encryptString(certificatePassword), { mode: 384 });
+    (0, import_node_fs3.writeFileSync)(passwordPath, import_electron5.safeStorage.encryptString(certificatePassword), { mode: 384 });
   }
   return certificatePassword;
 }
 function getLeafPfxPath(hostname) {
-  return (0, import_node_path3.join)(getCertDir(), `${hostname.replace(/[^a-zA-Z0-9.-]/g, "_")}.pfx`);
+  return (0, import_node_path5.join)(getCertDir(), `${hostname.replace(/[^a-zA-Z0-9.-]/g, "_")}.pfx`);
 }
 function ensureRootCertificate() {
+  if (Date.now() - rootCertificateCheckedAt < 10 * 6e4 && (0, import_node_fs3.existsSync)(getRootCerPath())) return;
   const rootCerPath = getRootCerPath();
-  const legacyPfxPath = (0, import_node_path3.join)(import_electron4.app.getPath("userData"), "mitm", "root.pfx");
-  if ((0, import_node_fs2.existsSync)(legacyPfxPath)) (0, import_node_fs2.unlinkSync)(legacyPfxPath);
+  const legacyPfxPath = (0, import_node_path5.join)(import_electron5.app.getPath("userData"), "mitm", "root.pfx");
+  if ((0, import_node_fs3.existsSync)(legacyPfxPath)) (0, import_node_fs3.unlinkSync)(legacyPfxPath);
   const script = `
 $legacySubject = ${psQuote(LEGACY_ROOT_CA_SUBJECT)}
 @('Cert:\\CurrentUser\\Root','Cert:\\CurrentUser\\TrustedPublisher','Cert:\\CurrentUser\\My') | ForEach-Object {
@@ -419,6 +847,11 @@ $legacySubject = ${psQuote(LEGACY_ROOT_CA_SUBJECT)}
 $subject = ${psQuote(ROOT_CA_SUBJECT)}
 $rootCer = ${psQuote(rootCerPath)}
 $cert = Get-ChildItem Cert:\\CurrentUser\\My | Where-Object { $_.Subject -eq $subject } | Sort-Object NotAfter -Descending | Select-Object -First 1
+if ($cert -and $cert.NotAfter -lt (Get-Date).AddDays(90)) {
+  @('Cert:\\CurrentUser\\Root','Cert:\\CurrentUser\\TrustedPublisher') | ForEach-Object { Get-ChildItem $_ | Where-Object { $_.Thumbprint -eq $cert.Thumbprint } | Remove-Item -Force }
+  $cert | Remove-Item -Force
+  $cert = $null
+}
 if (-not $cert) {
   $cert = New-SelfSignedCertificate -Type Custom -Subject $subject -KeyAlgorithm RSA -KeyLength 3072 -HashAlgorithm SHA256 -KeyExportPolicy NonExportable -KeyUsage CertSign, CRLSign, DigitalSignature -TextExtension @('2.5.29.19={critical}{text}CA=true') -CertStoreLocation 'Cert:\\CurrentUser\\My' -NotAfter (Get-Date).AddYears(5)
 }
@@ -433,6 +866,9 @@ Export-Certificate -Cert $cert -FilePath $rootCer -Force | Out-Null
     (0, import_node_child_process.execFileSync)("certutil", ["-user", "-addstore", "-f", "TrustedPublisher", rootCerPath], { stdio: "ignore" });
   } catch {
   }
+  rootCertificateCheckedAt = Date.now();
+  enableFirefoxEnterpriseRoots();
+  writeCertificateLifecycle("ensure", queryRootCertificateStatus());
 }
 function ensureLeafCertificate(hostname) {
   const normalizedHost = hostname.toLowerCase();
@@ -464,7 +900,7 @@ function getSecureContext(hostname) {
   }
   const pfxPath = ensureLeafCertificate(normalizedHost);
   const context = tls.createSecureContext({
-    pfx: (0, import_node_fs2.readFileSync)(pfxPath),
+    pfx: (0, import_node_fs3.readFileSync)(pfxPath),
     passphrase: getCertificatePassword()
   });
   state.leafCache.set(normalizedHost, context);
@@ -479,33 +915,29 @@ function domainMatches(host, rule) {
   return normalizedHost === normalizedRule || normalizedHost.endsWith(`.${normalizedRule}`);
 }
 function toHeaderStrings(headers) {
-  const values = [];
+  const values2 = [];
   for (const [key, value] of Object.entries(headers)) {
     if (Array.isArray(value)) {
       for (const item of value) {
-        values.push(`${key}: ${item}`);
+        values2.push(`${key}: ${item}`);
       }
     } else if (typeof value === "string") {
-      values.push(`${key}: ${value}`);
+      values2.push(`${key}: ${value}`);
     }
   }
-  return values;
+  return values2;
 }
 function isInspectableContentType(contentType) {
   const lowered = contentType.toLowerCase();
   return lowered.startsWith("text/") || lowered.startsWith("application/json");
 }
 function decodeBodyPreview(body, contentEncoding) {
-  try {
-    const encoding = contentEncoding.toLowerCase();
-    if (encoding === "gzip") {
-      return (0, import_node_zlib.gunzipSync)(body).toString("utf8");
-    }
-    if (encoding === "deflate") {
-      return (0, import_node_zlib.inflateSync)(body).toString("utf8");
-    }
-  } catch {
-    return body.toString("utf8");
+  const encoding = contentEncoding.toLowerCase();
+  if (encoding === "gzip") {
+    return (0, import_node_zlib.gunzipSync)(body, { maxOutputLength: MAX_DECODED_INSPECTION_BYTES }).toString("utf8");
+  }
+  if (encoding === "deflate") {
+    return (0, import_node_zlib.inflateSync)(body, { maxOutputLength: MAX_DECODED_INSPECTION_BYTES }).toString("utf8");
   }
   return body.toString("utf8");
 }
@@ -749,6 +1181,19 @@ function evaluateProxyPolicy(targetUrl, headers, bodyText, contentType, headerRu
   }
   return { blocked: false };
 }
+function applyUnifiedNetworkPolicy(decision, processInfo, direction) {
+  const matrix = evaluateUnifiedPolicy(state.policy.unifiedRules, {
+    channel: "network",
+    direction,
+    identity: processInfo.identity,
+    processName: processInfo.processName
+  }, decision.blocked ? "block" : "allow");
+  if (!matrix.ruleId) return decision;
+  return {
+    blocked: matrix.action === "block" || matrix.action === "quarantine",
+    reason: matrix.explanation
+  };
+}
 function requiresHttpsMitm() {
   const policy = state.policy;
   return [
@@ -760,6 +1205,14 @@ function requiresHttpsMitm() {
     policy.blockedJsonPaths,
     policy.blockedJsonValues
   ].some((rules) => Array.isArray(rules) && rules.length > 0);
+}
+function shouldBypassHttpsInspection(host, processInfo) {
+  const config = state.policy.httpsInspection;
+  if (config?.compatibilityMode !== "explicit-bypass") return false;
+  const domainBypass = (config.bypassDomains || []).some((rule) => domainMatches(host, rule));
+  const processName = processInfo.processName.toLowerCase();
+  const processBypass = (config.bypassProcessNames || []).some((name) => name.toLowerCase() === processName);
+  return domainBypass || processBypass;
 }
 async function readBody(stream, maxBytes) {
   const chunks = [];
@@ -789,11 +1242,15 @@ function lookupSocketProcess(socket) {
   if (cached) {
     return cached;
   }
-  const fallback = { pid: process.pid, processName: "local_proxy" };
+  const fallbackIdentity = resolveProcessIdentity(0, "unknown");
+  const fallback = {
+    pid: 0,
+    processName: "unknown",
+    identity: fallbackIdentity,
+    mapped: false
+  };
   const addon = getAddon();
   if (!addon || !isAddonLoaded() || !addon.dlp?.kernel_comm?.lookupConnectionProcess) {
-    ;
-    socket.__psProcessInfo = fallback;
     return fallback;
   }
   const remoteAddress = normalizeAddress(socket.remoteAddress);
@@ -801,8 +1258,6 @@ function lookupSocketProcess(socket) {
   const remotePort = socket.remotePort || 0;
   const localPort = socket.localPort || 0;
   if (!remoteAddress || !localAddress || !remotePort || !localPort) {
-    ;
-    socket.__psProcessInfo = fallback;
     return fallback;
   }
   const mapped = addon.dlp.kernel_comm.lookupConnectionProcess({
@@ -811,9 +1266,16 @@ function lookupSocketProcess(socket) {
     remoteAddress: localAddress,
     remotePort: localPort
   });
+  const mappedPid = Number(mapped?.pid || 0);
+  if (!mappedPid) return fallback;
   const result = {
-    pid: Number(mapped?.pid || process.pid),
-    processName: String(mapped?.processName || "local_proxy")
+    pid: mappedPid,
+    processName: String(mapped?.processName || "unknown"),
+    identity: resolveProcessIdentity(
+      mappedPid,
+      String(mapped?.processName || "unknown")
+    ),
+    mapped: true
   };
   socket.__psProcessInfo = result;
   return result;
@@ -840,14 +1302,14 @@ function queryTransparentOriginalDestination(socket, processInfo) {
     localAddress
   });
   if (!query?.found) {
-    console.log(`[TransparentProxy] no redirect mapping pid=${processInfo.pid} local=${localAddress}:${localPort}`);
+    console.log(`[netproxy] no redirect mapping pid=${processInfo.pid} local=${localAddress}:${localPort}`);
     return null;
   }
   const destination = {
     address: String(query.originalRemoteAddress || ""),
     port: Number(query.originalRemotePort || 0)
   };
-  console.log(`[TransparentProxy] redirect mapping pid=${processInfo.pid} local=${localAddress}:${localPort} -> ${destination.address}:${destination.port}`);
+  console.log(`[netproxy] redirect mapping pid=${processInfo.pid} local=${localAddress}:${localPort} -> ${destination.address}:${destination.port}`);
   socket.__psOriginalDestination = destination;
   return destination;
 }
@@ -901,7 +1363,7 @@ function recordProxyAudit(type, action, url, processInfo, remotePort, details) {
     type,
     action,
     processName: processInfo.processName || "local_proxy",
-    processId: processInfo.pid || process.pid,
+    processId: processInfo.pid,
     url,
     details: details || url,
     timestamp: (/* @__PURE__ */ new Date()).toISOString(),
@@ -916,7 +1378,7 @@ function recordWebSocketAudit(action, url, processInfo, remotePort, details) {
     type: "websocket_message",
     action,
     processName: processInfo.processName || "local_proxy",
-    processId: processInfo.pid || process.pid,
+    processId: processInfo.pid,
     url,
     details: details || url,
     timestamp: (/* @__PURE__ */ new Date()).toISOString(),
@@ -944,18 +1406,19 @@ async function proxyViaHttp1(targetUrl, req, requestBody) {
         rejectUnauthorized: true,
         servername: targetUrl.hostname
       },
-      async (upstreamRes) => {
-        try {
-          const body = await readBody(upstreamRes, MAX_CAPTURE_BYTES);
-          resolve({
-            statusCode: upstreamRes.statusCode || 200,
-            headers: filterDownstreamHeaders(upstreamRes.headers),
-            trailers: filterDownstreamHeaders(upstreamRes.trailers),
-            body
-          });
-        } catch (error) {
-          reject(error);
-        }
+      (upstreamRes) => {
+        const trailers = {};
+        upstreamRes.once("end", () => Object.assign(
+          trailers,
+          filterDownstreamHeaders(upstreamRes.trailers)
+        ));
+        resolve({
+          statusCode: upstreamRes.statusCode || 200,
+          headers: filterDownstreamHeaders(upstreamRes.headers),
+          trailers,
+          bodyStream: upstreamRes,
+          destroy: () => upstreamRes.destroy()
+        });
       }
     );
     upstreamReq.on("error", reject);
@@ -968,10 +1431,21 @@ async function proxyViaHttp1(targetUrl, req, requestBody) {
 async function proxyViaHttp2(targetUrl, req, requestBody) {
   const origin = `${targetUrl.protocol}//${targetUrl.host}`;
   return new Promise((resolve, reject) => {
-    const session = http2.connect(origin, {
-      rejectUnauthorized: true,
-      servername: targetUrl.hostname
-    });
+    let session = state.http2Sessions.get(origin);
+    if (!session || session.closed || session.destroyed) {
+      session = http2.connect(origin, {
+        rejectUnauthorized: true,
+        servername: targetUrl.hostname
+      });
+      state.http2Sessions.set(origin, session);
+      const ownedSession = session;
+      session.once("close", () => {
+        if (state.http2Sessions.get(origin) === ownedSession) state.http2Sessions.delete(origin);
+      });
+      session.on("error", () => {
+        if (!ownedSession.destroyed) ownedSession.destroy();
+      });
+    }
     const headers = {
       ":method": req.method || "GET",
       ":path": `${targetUrl.pathname}${targetUrl.search}`,
@@ -979,24 +1453,14 @@ async function proxyViaHttp2(targetUrl, req, requestBody) {
       ":authority": targetUrl.host,
       ...filterUpstreamHeaders(req.headers, "http2")
     };
-    const bodyChunks = [];
     const trailers = {};
-    let responseHeaders = {};
-    let statusCode = 200;
-    let finished = false;
-    const finish = (error, response) => {
-      if (finished) return;
-      finished = true;
-      try {
-        session.close();
-      } catch {
-      }
-      if (error) reject(error);
-      else if (response) resolve(response);
+    let settled = false;
+    const failBeforeHeaders = (error) => {
+      if (!settled) reject(error);
     };
-    session.on("error", finish);
     const stream = session.request(headers);
     stream.on("response", (headersMap) => {
+      let statusCode = 200;
       const normalized = {};
       for (const [key, value] of Object.entries(headersMap)) {
         if (key === ":status") {
@@ -1005,7 +1469,14 @@ async function proxyViaHttp2(targetUrl, req, requestBody) {
           normalized[key] = value;
         }
       }
-      responseHeaders = filterDownstreamHeaders(normalized);
+      settled = true;
+      resolve({
+        statusCode,
+        headers: filterDownstreamHeaders(normalized),
+        trailers,
+        bodyStream: stream,
+        destroy: () => stream.destroy()
+      });
     });
     stream.on("trailers", (headersMap) => {
       for (const [key, value] of Object.entries(headersMap)) {
@@ -1014,18 +1485,7 @@ async function proxyViaHttp2(targetUrl, req, requestBody) {
         }
       }
     });
-    stream.on("data", (chunk) => {
-      bodyChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-    });
-    stream.on("end", () => {
-      finish(void 0, {
-        statusCode,
-        headers: responseHeaders,
-        trailers: filterDownstreamHeaders(trailers),
-        body: Buffer.concat(bodyChunks)
-      });
-    });
-    stream.on("error", finish);
+    stream.on("error", failBeforeHeaders);
     if (requestBody.length > 0) {
       stream.write(requestBody);
     }
@@ -1042,13 +1502,31 @@ async function proxyUpstream(targetUrl, req, requestBody) {
   }
   return proxyViaHttp1(targetUrl, req, requestBody);
 }
+function hasResponseBodyRules() {
+  return [
+    state.policy.blockedHttpBodyPatterns,
+    state.policy.blockedJsonKeys,
+    state.policy.blockedJsonPaths,
+    state.policy.blockedJsonValues
+  ].some((rules) => Array.isArray(rules) && rules.length > 0);
+}
+async function streamDownstreamBody(res, bodyStream) {
+  if (!res.write) {
+    res.end(await readBody(bodyStream, MAX_CAPTURE_BYTES));
+    return;
+  }
+  for await (const chunk of bodyStream) {
+    if (!res.write(chunk) && res.once) await (0, import_node_events.once)(res, "drain");
+  }
+  res.end();
+}
 async function handleProxyRequest(req, res, forcedScheme) {
   let targetUrl;
   let requestBody = Buffer.alloc(0);
   try {
     targetUrl = buildTargetUrl(req, forcedScheme);
     requestBody = await readBody(req, MAX_CAPTURE_BYTES);
-    console.log(`[TransparentProxy] request ${req.method || "GET"} ${targetUrl.toString()} transparent=${req.socket.__psTransparent ? "yes" : "no"}`);
+    console.log(`[netproxy] request ${req.method || "GET"} ${targetUrl.toString()} transparent=${req.socket.__psTransparent ? "yes" : "no"}`);
   } catch (error) {
     res.writeHead(400, { "content-type": "text/plain; charset=utf-8" });
     res.end(error?.message || "invalid proxy request");
@@ -1057,7 +1535,7 @@ async function handleProxyRequest(req, res, forcedScheme) {
   const processInfo = lookupSocketProcess(req.socket);
   const requestContentType = String(req.headers["content-type"] || "");
   const requestText = requestBody.length > 0 && isInspectableContentType(requestContentType) ? requestBody.toString("utf8") : "";
-  const requestDecision = evaluateProxyPolicy(
+  const requestDecision = applyUnifiedNetworkPolicy(evaluateProxyPolicy(
     targetUrl,
     req.headers,
     requestText,
@@ -1067,7 +1545,7 @@ async function handleProxyRequest(req, res, forcedScheme) {
     state.policy.blockedJsonKeys || [],
     state.policy.blockedJsonPaths || [],
     state.policy.blockedJsonValues || []
-  );
+  ), processInfo, "outbound");
   recordProxyAudit(
     "http_request",
     requestDecision.blocked ? "blocked" : "logged",
@@ -1090,21 +1568,94 @@ async function handleProxyRequest(req, res, forcedScheme) {
   }
   const responseContentType = String(upstream.headers["content-type"] || "");
   const responseEncoding = String(upstream.headers["content-encoding"] || "");
-  const responseText = upstream.body.length > 0 && isInspectableContentType(responseContentType) ? decodeBodyPreview(upstream.body, responseEncoding) : "";
-  const responseDecision = evaluateProxyPolicy(
+  const headerDecision = applyUnifiedNetworkPolicy(evaluateProxyPolicy(
+    targetUrl,
+    upstream.headers,
+    "",
+    responseContentType,
+    state.policy.blockedHttpHeaders || [],
+    [],
+    [],
+    [],
+    []
+  ), processInfo, "inbound");
+  if (headerDecision.blocked) {
+    upstream.destroy();
+    recordProxyAudit(
+      "http_response",
+      "blocked",
+      targetUrl.toString(),
+      processInfo,
+      targetUrl.port ? Number(targetUrl.port) : targetUrl.protocol === "https:" ? 443 : 80,
+      headerDecision.reason
+    );
+    respondBlocked(res, headerDecision.reason || "response-header-policy");
+    return;
+  }
+  const inspectBody = hasResponseBodyRules() && isInspectableContentType(responseContentType);
+  const inspectTrailers = (state.policy.blockedHttpTrailers || []).length > 0;
+  if (!inspectBody && !inspectTrailers) {
+    recordProxyAudit(
+      "http_response",
+      "logged",
+      targetUrl.toString(),
+      processInfo,
+      targetUrl.port ? Number(targetUrl.port) : targetUrl.protocol === "https:" ? 443 : 80
+    );
+    res.writeHead(upstream.statusCode, upstream.headers);
+    try {
+      await streamDownstreamBody(res, upstream.bodyStream);
+    } catch {
+      upstream.destroy();
+      try {
+        res.end();
+      } catch {
+      }
+    }
+    return;
+  }
+  let responseBody;
+  try {
+    responseBody = await readBody(upstream.bodyStream, MAX_CAPTURE_BYTES);
+  } catch {
+    upstream.destroy();
+    recordProxyAudit(
+      "http_response",
+      "blocked",
+      targetUrl.toString(),
+      processInfo,
+      targetUrl.port ? Number(targetUrl.port) : targetUrl.protocol === "https:" ? 443 : 80,
+      "response-inspection-limit"
+    );
+    respondBlocked(res, "response-inspection-limit");
+    return;
+  }
+  let responseText = "";
+  try {
+    responseText = inspectBody && responseBody.length > 0 ? decodeBodyPreview(responseBody, responseEncoding) : "";
+  } catch {
+    recordProxyAudit(
+      "http_response",
+      "blocked",
+      targetUrl.toString(),
+      processInfo,
+      targetUrl.port ? Number(targetUrl.port) : targetUrl.protocol === "https:" ? 443 : 80,
+      "response-decoding-limit"
+    );
+    respondBlocked(res, "response-decoding-limit");
+    return;
+  }
+  const responseDecision = applyUnifiedNetworkPolicy(evaluateProxyPolicy(
     targetUrl,
     { ...upstream.headers, ...upstream.trailers },
     responseText,
     responseContentType,
-    [
-      ...state.policy.blockedHttpHeaders || [],
-      ...state.policy.blockedHttpTrailers || []
-    ],
+    state.policy.blockedHttpTrailers || [],
     state.policy.blockedHttpBodyPatterns || [],
     state.policy.blockedJsonKeys || [],
     state.policy.blockedJsonPaths || [],
     state.policy.blockedJsonValues || []
-  );
+  ), processInfo, "inbound");
   recordProxyAudit(
     "http_response",
     responseDecision.blocked ? "blocked" : "logged",
@@ -1119,10 +1670,10 @@ async function handleProxyRequest(req, res, forcedScheme) {
   }
   const downstreamHeaders = {
     ...upstream.headers,
-    "content-length": String(upstream.body.length)
+    "content-length": String(responseBody.length)
   };
   res.writeHead(upstream.statusCode, downstreamHeaders);
-  res.end(upstream.body);
+  res.end(responseBody);
 }
 function buildUpgradeRequest(targetUrl, req) {
   const path = `${targetUrl.pathname}${targetUrl.search}`;
@@ -1135,6 +1686,11 @@ function buildUpgradeRequest(targetUrl, req) {
     const lowered = name.toLowerCase();
     if (lowered === "proxy-connection") continue;
     if (lowered === "host") hasHost = true;
+    if (lowered === "sec-websocket-extensions") {
+      const extensions = value.split(",").map((item) => item.trim()).filter((item) => item && !/^permessage-deflate(?:\s*;|$)/i.test(item));
+      if (extensions.length > 0) lines.push(`${name}: ${extensions.join(", ")}`);
+      continue;
+    }
     lines.push(`${name}: ${value}`);
   }
   if (!hasHost) {
@@ -1156,7 +1712,7 @@ function createCloseFrame(code, reason = "") {
 }
 function inspectWebSocketTextMessage(text, targetUrl, processInfo, remotePort, direction) {
   const contentType = text.trim().startsWith("{") || text.trim().startsWith("[") ? "application/json" : "text/plain";
-  const result = evaluateProxyPolicy(
+  const result = applyUnifiedNetworkPolicy(evaluateProxyPolicy(
     targetUrl,
     {},
     text,
@@ -1166,7 +1722,7 @@ function inspectWebSocketTextMessage(text, targetUrl, processInfo, remotePort, d
     state.policy.blockedJsonKeys || [],
     state.policy.blockedJsonPaths || [],
     state.policy.blockedJsonValues || []
-  );
+  ), processInfo, direction === "c2s" ? "outbound" : "inbound");
   recordWebSocketAudit(
     result.blocked ? "blocked" : "logged",
     `WS ${targetUrl.toString()}`,
@@ -1175,6 +1731,21 @@ function inspectWebSocketTextMessage(text, targetUrl, processInfo, remotePort, d
     `${direction} ${text.slice(0, 256)}`
   );
   return result;
+}
+function inspectWebSocketBinaryMessage(content, targetUrl, processInfo, remotePort, direction) {
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(content);
+    return inspectWebSocketTextMessage(text, targetUrl, processInfo, remotePort, direction);
+  } catch {
+    recordWebSocketAudit(
+      "logged",
+      `WS ${targetUrl.toString()}`,
+      processInfo,
+      remotePort,
+      `${direction} binary bytes=${content.length} encoding=non-utf8`
+    );
+    return { blocked: false };
+  }
 }
 function parseWebSocketCompressionOptions(headerText) {
   const match = /sec-websocket-extensions:\s*([^\r\n]+)/i.exec(headerText);
@@ -1256,10 +1827,15 @@ function attachWebSocketInspector(source, destination, targetUrl, processInfo, d
       }
       if (opcode === 1 || opcode === 0 && messageState?.opcode === 1) {
         if (opcode === 1) {
-          messageState = { opcode: 1, compressed: rsv1, chunks: [payload], rawFrames: [Buffer.from(rawFrame)] };
+          messageState = { opcode: 1, compressed: rsv1, chunks: [payload], rawFrames: [Buffer.from(rawFrame)], totalBytes: payload.length };
         } else if (messageState) {
           messageState.chunks.push(payload);
           messageState.rawFrames.push(Buffer.from(rawFrame));
+          messageState.totalBytes += payload.length;
+        }
+        if (messageState && messageState.totalBytes > MAX_CAPTURE_BYTES) {
+          closeBoth("websocket-message-too-large");
+          return;
         }
         if (fin && messageState) {
           let content = Buffer.concat(messageState.chunks);
@@ -1293,13 +1869,32 @@ function attachWebSocketInspector(source, destination, targetUrl, processInfo, d
         }
       } else if (opcode === 2 || opcode === 0 && messageState?.opcode === 2) {
         if (opcode === 2) {
-          messageState = { opcode: 2, compressed: rsv1, chunks: [payload], rawFrames: [Buffer.from(rawFrame)] };
+          messageState = { opcode: 2, compressed: rsv1, chunks: [payload], rawFrames: [Buffer.from(rawFrame)], totalBytes: payload.length };
         } else if (messageState) {
           messageState.chunks.push(payload);
           messageState.rawFrames.push(Buffer.from(rawFrame));
+          messageState.totalBytes += payload.length;
+        }
+        if (messageState && messageState.totalBytes > MAX_CAPTURE_BYTES) {
+          closeBoth("websocket-message-too-large");
+          return;
         }
         if (fin) {
           if (messageState) {
+            let content = Buffer.concat(messageState.chunks);
+            if (messageState.compressed && compression.perMessageDeflate) {
+              try {
+                content = inflatePerMessageDeflateMessage(content);
+              } catch {
+                closeBoth("websocket-permessage-deflate");
+                return;
+              }
+            }
+            const result = inspectWebSocketBinaryMessage(content, targetUrl, processInfo, remotePort, direction);
+            if (result.blocked) {
+              closeBoth(result.reason || "websocket-policy");
+              return;
+            }
             for (const frame of messageState.rawFrames) {
               destination.write(frame);
             }
@@ -1326,8 +1921,8 @@ function parseHttpResponseHeader(buffer) {
 function handleUpgrade(req, clientSocket, head, forcedScheme) {
   const targetUrl = buildTargetUrl(req, forcedScheme);
   const processInfo = lookupSocketProcess(clientSocket);
-  console.log(`[TransparentProxy] upgrade request ${req.method || "GET"} ${targetUrl.toString()} scheme=${forcedScheme || "http"} transparent=${clientSocket.__psTransparent ? "yes" : "no"}`);
-  const decision = evaluateProxyPolicy(
+  console.log(`[netproxy] upgrade request ${req.method || "GET"} ${targetUrl.toString()} scheme=${forcedScheme || "http"} transparent=${clientSocket.__psTransparent ? "yes" : "no"}`);
+  const decision = applyUnifiedNetworkPolicy(evaluateProxyPolicy(
     targetUrl,
     req.headers,
     "",
@@ -1337,7 +1932,7 @@ function handleUpgrade(req, clientSocket, head, forcedScheme) {
     [],
     [],
     []
-  );
+  ), processInfo, "outbound");
   recordProxyAudit(
     "http_request",
     decision.blocked ? "blocked" : "logged",
@@ -1377,7 +1972,7 @@ function handleUpgrade(req, clientSocket, head, forcedScheme) {
     targetUrl.hostname,
     { rejectUnauthorized: true, servername: targetUrl.hostname },
     () => {
-      console.log(`[TransparentProxy] upstream websocket connect secure ${targetUrl.host}`);
+      console.log(`[netproxy] upstream websocket connect secure ${targetUrl.host}`);
       upstream.write(buildUpgradeRequest(targetUrl, req));
       if (head.length > 0) upstream.write(head);
     }
@@ -1385,7 +1980,7 @@ function handleUpgrade(req, clientSocket, head, forcedScheme) {
     targetUrl.port ? Number(targetUrl.port) : 80,
     targetUrl.hostname,
     () => {
-      console.log(`[TransparentProxy] upstream websocket connect plain ${targetUrl.host}`);
+      console.log(`[netproxy] upstream websocket connect plain ${targetUrl.host}`);
       upstream.write(buildUpgradeRequest(targetUrl, req));
       if (head.length > 0) upstream.write(head);
     }
@@ -1398,7 +1993,7 @@ function handleUpgrade(req, clientSocket, head, forcedScheme) {
       return;
     }
     upstream.off("data", onHandshakeData);
-    console.log(`[TransparentProxy] websocket handshake response ${parsed.statusCode} ${targetUrl.toString()}`);
+    console.log(`[netproxy] websocket handshake response ${parsed.statusCode} ${targetUrl.toString()}`);
     const headerChunk = responseBuffer.subarray(0, parsed.headerEnd);
     const leftover = responseBuffer.subarray(parsed.headerEnd);
     const compression = parseWebSocketCompressionOptions(headerChunk.toString("latin1"));
@@ -1497,13 +2092,13 @@ function createHttpsMitmServer() {
           callback(error);
         }
       },
-      pfx: (0, import_node_fs2.readFileSync)(getLeafPfxPath("localhost")),
+      pfx: (0, import_node_fs3.readFileSync)(getLeafPfxPath("localhost")),
       passphrase: getCertificatePassword(),
       ALPNProtocols: ["http/1.1"]
     },
     (secureSocket) => {
       console.log(
-        `[TransparentProxy] tls secure connection servername=${String(secureSocket.servername || "")} remote=${normalizeAddress(secureSocket.remoteAddress)}:${secureSocket.remotePort}`
+        `[netproxy] tls secure connection servername=${String(secureSocket.servername || "")} remote=${normalizeAddress(secureSocket.remoteAddress)}:${secureSocket.remotePort}`
       );
       state.httpsParserServer?.emit("connection", secureSocket);
     }
@@ -1521,18 +2116,67 @@ function syncKernelRedirectConfig(enabled) {
     addressFamily: getAddressFamily(state.config.host),
     proxyAddress: state.config.host
   });
-  console.log(`[TransparentProxy] kernel redirect ${enabled ? "enabled" : "disabled"} endpoint=${state.config.host}:${state.config.port} pid=${process.pid}`);
+  console.log(`[netproxy] kernel redirect ${enabled ? "enabled" : "disabled"} endpoint=${state.config.host}:${state.config.port} pid=${process.pid}`);
+}
+function parseClientHelloSni(data) {
+  try {
+    if (data.length < 9 || data[0] !== 22 || data[5] !== 1) return "";
+    let offset = 9 + 2 + 32;
+    if (offset >= data.length) return "";
+    offset += 1 + data[offset];
+    if (offset + 2 > data.length) return "";
+    offset += 2 + data.readUInt16BE(offset);
+    if (offset >= data.length) return "";
+    offset += 1 + data[offset];
+    if (offset + 2 > data.length) return "";
+    const extensionsEnd = Math.min(data.length, offset + 2 + data.readUInt16BE(offset));
+    offset += 2;
+    while (offset + 4 <= extensionsEnd) {
+      const type = data.readUInt16BE(offset);
+      const length = data.readUInt16BE(offset + 2);
+      offset += 4;
+      if (offset + length > extensionsEnd) return "";
+      if (type === 0 && length >= 5) {
+        let nameOffset = offset + 2;
+        const listEnd = Math.min(offset + length, nameOffset + data.readUInt16BE(offset));
+        while (nameOffset + 3 <= listEnd) {
+          const nameType = data[nameOffset];
+          const nameLength = data.readUInt16BE(nameOffset + 1);
+          nameOffset += 3;
+          if (nameOffset + nameLength > listEnd) return "";
+          if (nameType === 0) return data.subarray(nameOffset, nameOffset + nameLength).toString("ascii").toLowerCase();
+          nameOffset += nameLength;
+        }
+      }
+      offset += length;
+    }
+  } catch {
+  }
+  return "";
 }
 function dispatchIncomingSocket(socket) {
   socket.once("data", (firstChunk) => {
     const firstByte = firstChunk[0];
     const isTls = firstByte === 22 || firstByte === 128;
-    socket.unshift(firstChunk);
-    console.log(`[TransparentProxy] ingress ${isTls ? "tls" : "http"} remote=${normalizeAddress(socket.remoteAddress)}:${socket.remotePort} local=${normalizeAddress(socket.localAddress)}:${socket.localPort} transparent=${socket.__psTransparent ? "yes" : "no"}`);
+    console.log(`[netproxy] ingress ${isTls ? "tls" : "http"} remote=${normalizeAddress(socket.remoteAddress)}:${socket.remotePort} local=${normalizeAddress(socket.localAddress)}:${socket.localPort} transparent=${socket.__psTransparent ? "yes" : "no"}`);
     if (isTls) {
-      ;
+      const processInfo = lookupSocketProcess(socket);
+      const destination = socket.__psOriginalDestination || queryTransparentOriginalDestination(socket, processInfo) || void 0;
+      const sni = parseClientHelloSni(firstChunk);
+      if (destination && sni && shouldBypassHttpsInspection(sni, processInfo)) {
+        const upstream = net.connect(destination.port, destination.address, () => {
+          recordProxyAudit("network_connect", "logged", `TLS ${sni}`, processInfo, destination.port, "https-transparent-compatibility-bypass");
+          upstream.write(firstChunk);
+          socket.pipe(upstream);
+          upstream.pipe(socket);
+        });
+        upstream.on("error", () => socket.destroy());
+        return;
+      }
+      socket.unshift(firstChunk);
       state.httpsServer?.emit("connection", socket);
     } else {
+      socket.unshift(firstChunk);
       state.httpServer?.emit("connection", socket);
     }
   });
@@ -1542,7 +2186,7 @@ function attachProxyServers() {
     void handleProxyRequest(req, res);
   });
   state.httpsParserServer = http.createServer((req, res) => {
-    console.log(`[TransparentProxy] https parser request ${req.method || "GET"} ${String(req.url || "")}`);
+    console.log(`[netproxy] https parser request ${req.method || "GET"} ${String(req.url || "")}`);
     void handleProxyRequest(req, res, "https");
   });
   state.httpsServer = createHttpsMitmServer();
@@ -1551,7 +2195,6 @@ function attachProxyServers() {
     socket.once("close", () => state.connections.delete(socket));
     const processInfo = lookupSocketProcess(socket);
     const originalDestination = queryTransparentOriginalDestination(socket, processInfo);
-    socket.__psProcessInfo = processInfo;
     if (originalDestination) {
       ;
       socket.__psTransparent = true;
@@ -1572,17 +2215,29 @@ function attachProxyServers() {
     const port = Number(portText || 443);
     const processInfo = lookupSocketProcess(clientSocket);
     const blockedDomain = (state.policy.blockedDomains || []).find((rule) => domainMatches(host, rule));
-    if (blockedDomain) {
-      recordProxyAudit("network_connect", "blocked", `domain:${blockedDomain}`, processInfo, port);
+    const connectDecision = applyUnifiedNetworkPolicy({
+      blocked: !!blockedDomain,
+      reason: blockedDomain ? `domain:${blockedDomain}` : void 0
+    }, processInfo, "outbound");
+    if (connectDecision.blocked) {
+      recordProxyAudit("network_connect", "blocked", `domain:${host}`, processInfo, port, connectDecision.reason);
       clientSocket.end(
         "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
       );
       return;
     }
-    const shouldMitmPort = requiresHttpsMitm() && (port === 443 || port === 18443 || host === "127.0.0.1" && port >= 1024);
+    const compatibilityBypass = shouldBypassHttpsInspection(host, processInfo);
+    const shouldMitmPort = !compatibilityBypass && requiresHttpsMitm() && (port === 443 || port === 18443 || host === "127.0.0.1" && port >= 1024);
     if (!state.config.mitmEnabled || !shouldMitmPort) {
       const upstream = net.connect(port, host, () => {
-        recordProxyAudit("network_connect", "logged", `CONNECT ${authority}`, processInfo, port);
+        recordProxyAudit(
+          "network_connect",
+          "logged",
+          `CONNECT ${authority}`,
+          processInfo,
+          port,
+          compatibilityBypass ? "https-compatibility-bypass" : "tunnel-no-inspection-rules"
+        );
         clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
         if (head.length > 0) upstream.write(head);
         upstream.pipe(clientSocket);
@@ -1606,7 +2261,7 @@ function attachProxyServers() {
       if (head.length > 0) {
         secureSocket.unshift(head);
       }
-      console.log(`[TransparentProxy] explicit CONNECT MITM host=${authority}`);
+      console.log(`[netproxy] explicit CONNECT MITM host=${authority}`);
       recordProxyAudit("network_connect", "logged", `MITM ${authority}`, processInfo, port);
       state.httpsParserServer?.emit("connection", secureSocket);
     } catch {
@@ -1623,6 +2278,91 @@ function getLocalProxyStatus() {
     config: { ...state.config },
     rootCertificatePath: getRootCerPath()
   };
+}
+function getProxyCertificateStatus() {
+  try {
+    const store = queryRootCertificateStatus();
+    let lifecycle = null;
+    try {
+      lifecycle = JSON.parse((0, import_node_fs3.readFileSync)(certificateLifecyclePath(), "utf8"));
+    } catch {
+    }
+    return {
+      available: true,
+      ...store,
+      subject: ROOT_CA_SUBJECT,
+      rootCertificatePath: getRootCerPath(),
+      lifecyclePath: certificateLifecyclePath(),
+      lifecycle,
+      rotationDue: !!store.notAfter && Date.parse(store.notAfter) <= Date.now() + 90 * 864e5,
+      privateKeyExportable: false,
+      firefoxEnterpriseRoots: queryFirefoxEnterpriseRoots().value === 1
+    };
+  } catch (error) {
+    return { available: false, error: error?.message || String(error) };
+  }
+}
+function resetCertificateRuntime() {
+  certificatePassword = null;
+  rootCertificateCheckedAt = 0;
+  certificateDirectorySecured = false;
+  state.leafCache.clear();
+  state.certDir = "";
+}
+function removeCertificateDirectory() {
+  const directory = state.certDir || (0, import_node_path5.join)(import_electron5.app.getPath("userData"), "mitm-v2");
+  const expected = (0, import_node_path5.join)(import_electron5.app.getPath("userData"), "mitm-v2");
+  if (directory.toLowerCase() !== expected.toLowerCase()) {
+    throw new Error(`MITM_CERTIFICATE_DIRECTORY_INVALID:${directory}`);
+  }
+  if ((0, import_node_fs3.existsSync)(directory)) (0, import_node_fs3.rmSync)(directory, { recursive: true, force: true });
+  resetCertificateRuntime();
+}
+async function rotateProxyCertificateAuthority() {
+  const wasRunning = state.running;
+  const previousConfig = { ...state.config };
+  const previousStatus = getProxyCertificateStatus();
+  try {
+    if (wasRunning) await stopLocalProxy();
+    try {
+      const lifecycle = JSON.parse((0, import_node_fs3.readFileSync)(certificateLifecyclePath(), "utf8"));
+      firefoxEnterpriseRootsPrevious = lifecycle?.firefoxEnterpriseRootsPrevious || firefoxEnterpriseRootsPrevious;
+    } catch {
+    }
+    removeRootCertificateFromStores();
+    removeCertificateDirectory();
+    ensureRootCertificate();
+    ensureLeafCertificate("localhost");
+    const result = getProxyCertificateStatus();
+    writeCertificateLifecycle(
+      "rotate",
+      result,
+      previousStatus.thumbprint ? [previousStatus.thumbprint] : []
+    );
+    return result;
+  } finally {
+    if (wasRunning && !state.running) await startLocalProxy(previousConfig);
+  }
+}
+async function repairProxyCertificateAuthority() {
+  rootCertificateCheckedAt = 0;
+  ensureRootCertificate();
+  ensureLeafCertificate("localhost");
+  const result = getProxyCertificateStatus();
+  writeCertificateLifecycle("repair", result);
+  return result;
+}
+async function uninstallProxyCertificateAuthority() {
+  if (state.running) await stopLocalProxy();
+  let lifecycle = null;
+  try {
+    lifecycle = JSON.parse((0, import_node_fs3.readFileSync)(certificateLifecyclePath(), "utf8"));
+  } catch {
+  }
+  removeRootCertificateFromStores();
+  restoreFirefoxEnterpriseRoots(lifecycle?.firefoxEnterpriseRootsPrevious || firefoxEnterpriseRootsPrevious);
+  removeCertificateDirectory();
+  return { success: true, installed: false, subject: ROOT_CA_SUBJECT };
 }
 async function startLocalProxy(config) {
   if (state.running) {
@@ -1679,6 +2419,13 @@ async function stopLocalProxy() {
     socket.destroy();
   }
   state.connections.clear();
+  for (const session of state.http2Sessions.values()) {
+    try {
+      session.close();
+    } catch {
+    }
+  }
+  state.http2Sessions.clear();
   await Promise.all([
     new Promise((resolve) => state.frontServer?.close(() => resolve()) ?? resolve()),
     new Promise((resolve) => state.httpServer?.close(() => resolve()) ?? resolve()),
@@ -1708,7 +2455,11 @@ async function stopLocalProxy() {
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
   getLocalProxyStatus,
+  getProxyCertificateStatus,
+  repairProxyCertificateAuthority,
+  rotateProxyCertificateAuthority,
   startLocalProxy,
   stopLocalProxy,
+  uninstallProxyCertificateAuthority,
   updateLocalProxyPolicy
 });

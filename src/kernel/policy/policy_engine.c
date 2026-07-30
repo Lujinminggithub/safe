@@ -13,6 +13,8 @@
 #define DLP_LOG(level, fmt, ...) DLP_LOG_MODULE(level, "policy", fmt, ##__VA_ARGS__)
 
 static POLICY_ENGINE_STATE gPolicyState;
+static PPS_POLICY_DATA PolicyEngineAllocateSnapshot(VOID);
+static VOID PolicyEngineFreeSnapshot(_In_opt_ PPS_POLICY_DATA Snapshot);
 static const WCHAR gDefaultQuarantineRoot[] =
     L"\\??\\C:\\ProgramData\\PersonalSafer\\Quarantine";
 #define PS_POLICY_JSON_PATH_CHARS 128
@@ -29,9 +31,82 @@ static ACTION_RESULT PolicyContentFailureResult(
         case FileChannelVmware: configured = Policy->ContentFailureVmwareAction; break;
         case FileChannelNetworkShare: configured = Policy->ContentFailureNetworkShareAction; break;
         case FileChannelRemovable: configured = Policy->ContentFailureRemovableAction; break;
+        case FileChannelIm: configured = Policy->ContentFailureImAction; break;
+        case FileChannelCloudDrive: configured = Policy->ContentFailureCloudDriveAction; break;
         default: configured = Policy->ContentFailureLocalAction; break;
     }
     return configured == FileActionBlock ? ActionBlocked : ActionLogged;
+}
+
+static BOOLEAN PolicyUnicodeEqualsInsensitive(
+    _In_reads_(LeftChars) const WCHAR* Left,
+    _In_ USHORT LeftChars,
+    _In_z_ const WCHAR* Right)
+{
+    USHORT i;
+    USHORT rightChars = (USHORT)wcsnlen(Right, PS_REGISTRY_PATH_LEN);
+    if (LeftChars != rightChars) return FALSE;
+    for (i = 0; i < LeftChars; ++i) {
+        if (RtlUpcaseUnicodeChar(Left[i]) != RtlUpcaseUnicodeChar(Right[i])) return FALSE;
+    }
+    return TRUE;
+}
+
+static BOOLEAN PolicyRegistryPathMatches(
+    _In_ PCUNICODE_STRING KeyPath,
+    _In_z_ const WCHAR* Configured)
+{
+    static const WCHAR hklm[] = L"hklm\\";
+    static const WCHAR longHklm[] = L"hkey_local_machine\\";
+    static const WCHAR machine[] = L"\\REGISTRY\\MACHINE\\";
+    static const WCHAR hkcu[] = L"hkcu\\";
+    static const WCHAR longHkcu[] = L"hkey_current_user\\";
+    static const WCHAR users[] = L"\\REGISTRY\\USER\\";
+    const WCHAR* suffix = NULL;
+    const WCHAR* target = NULL;
+    USHORT keyChars;
+    USHORT offset;
+    if (KeyPath == NULL || KeyPath->Buffer == NULL || Configured == NULL) return FALSE;
+    keyChars = KeyPath->Length / sizeof(WCHAR);
+    if (_wcsnicmp(Configured, hklm, RTL_NUMBER_OF(hklm) - 1) == 0) target = Configured + RTL_NUMBER_OF(hklm) - 1;
+    else if (_wcsnicmp(Configured, longHklm, RTL_NUMBER_OF(longHklm) - 1) == 0) target = Configured + RTL_NUMBER_OF(longHklm) - 1;
+    if (target != NULL) {
+        USHORT prefix = RTL_NUMBER_OF(machine) - 1;
+        if (keyChars < prefix || _wcsnicmp(KeyPath->Buffer, machine, prefix) != 0) return FALSE;
+        return PolicyUnicodeEqualsInsensitive(KeyPath->Buffer + prefix, keyChars - prefix, target);
+    }
+    if (_wcsnicmp(Configured, hkcu, RTL_NUMBER_OF(hkcu) - 1) == 0) target = Configured + RTL_NUMBER_OF(hkcu) - 1;
+    else if (_wcsnicmp(Configured, longHkcu, RTL_NUMBER_OF(longHkcu) - 1) == 0) target = Configured + RTL_NUMBER_OF(longHkcu) - 1;
+    if (target == NULL || keyChars < RTL_NUMBER_OF(users) - 1 ||
+        _wcsnicmp(KeyPath->Buffer, users, RTL_NUMBER_OF(users) - 1) != 0) return FALSE;
+    for (offset = RTL_NUMBER_OF(users) - 1; offset < keyChars; ++offset) {
+        if (KeyPath->Buffer[offset] == L'\\') { suffix = KeyPath->Buffer + offset + 1; break; }
+    }
+    return suffix != NULL && PolicyUnicodeEqualsInsensitive(
+        suffix, (USHORT)(keyChars - (suffix - KeyPath->Buffer)), target);
+}
+
+ULONG PolicyEngineQueryRegistryAction(
+    _In_ PCUNICODE_STRING KeyPath,
+    _In_opt_ PCUNICODE_STRING ValueName)
+{
+    PPS_POLICY_DATA snapshot = PolicyEngineAllocateSnapshot();
+    ULONG i, action = 0;
+    if (snapshot == NULL || !snapshot->RegistryControlEnabled) {
+        PolicyEngineFreeSnapshot(snapshot);
+        return 0;
+    }
+    for (i = 0; i < min(snapshot->RegistryTargetCount, PS_MAX_REGISTRY_TARGET); ++i) {
+        SIZE_T configuredValueChars = wcsnlen(snapshot->RegistryValueNames[i], PS_REGISTRY_VALUE_LEN);
+        if (!PolicyRegistryPathMatches(KeyPath, snapshot->RegistryPaths[i])) continue;
+        if (configuredValueChars > 0 &&
+            (ValueName == NULL || !PolicyUnicodeEqualsInsensitive(ValueName->Buffer,
+                ValueName->Length / sizeof(WCHAR), snapshot->RegistryValueNames[i]))) continue;
+        action = snapshot->RegistryActions[i];
+        break;
+    }
+    PolicyEngineFreeSnapshot(snapshot);
+    return action;
 }
 
 typedef enum _JSON_PREDICATE_OP {
@@ -996,6 +1071,77 @@ PolicyMatchesAllowedProcessName(
 }
 
 static
+BOOLEAN
+PolicyMatchesNamedList(
+    _In_ PCWSTR ProcessName,
+    _In_reads_(Count * CellLength) const WCHAR* Values,
+    _In_ ULONG Count,
+    _In_ ULONG MaxCount,
+    _In_ ULONG CellLength
+    )
+{
+    PCWSTR baseName;
+    ULONG i;
+    if (ProcessName == NULL || Values == NULL) return FALSE;
+    baseName = PolicyProcessBaseName(ProcessName);
+    for (i = 0; i < min(Count, MaxCount); ++i) {
+        PCWSTR value = Values + ((SIZE_T)i * CellLength);
+        if (value[0] != L'\0' && (_wcsicmp(ProcessName, value) == 0 ||
+            _wcsicmp(baseName, value) == 0)) return TRUE;
+    }
+    return FALSE;
+}
+
+static
+BOOLEAN
+PolicyPathHasPrefix(
+    _In_ PCWSTR FileName,
+    _In_z_ PCWSTR Directory
+    )
+{
+    SIZE_T chars;
+    if (FileName == NULL || Directory == NULL || Directory[0] == L'\0') return FALSE;
+    chars = wcsnlen(Directory, PS_SYNC_DIRECTORY_LEN);
+    while (chars > 0 && (Directory[chars - 1] == L'\\' || Directory[chars - 1] == L'/')) --chars;
+    return chars > 0 && _wcsnicmp(FileName, Directory, chars) == 0 &&
+        (FileName[chars] == L'\0' || FileName[chars] == L'\\' || FileName[chars] == L'/');
+}
+
+FILE_OPERATION_CHANNEL
+PolicyEngineClassifyApplicationChannel(
+    _In_ PCWSTR ProcessName,
+    _In_ PCWSTR FileName,
+    _In_ DLP_EVENT_TYPE EventType
+    )
+{
+    PPS_POLICY_DATA snapshot = PolicyEngineAllocateSnapshot();
+    FILE_OPERATION_CHANNEL channel = FileChannelLocal;
+    ULONG i;
+    if (snapshot == NULL || !snapshot->ApplicationControlEnabled) {
+        PolicyEngineFreeSnapshot(snapshot);
+        return channel;
+    }
+    if (EventType == EventFileRead && PolicyMatchesNamedList(ProcessName,
+            &snapshot->ImProcesses[0][0], snapshot->ImProcessCount,
+            PS_MAX_IM_PROCESS, PS_PROC_LEN)) {
+        channel = FileChannelIm;
+    } else if (EventType == EventFileRead && PolicyMatchesNamedList(ProcessName,
+            &snapshot->CloudProcesses[0][0], snapshot->CloudProcessCount,
+            PS_MAX_CLOUD_PROCESS, PS_PROC_LEN)) {
+        channel = FileChannelCloudDrive;
+    } else if (EventType != EventFileRead) {
+        for (i = 0; i < min(snapshot->SyncDirectoryCount, (ULONG)PS_MAX_SYNC_DIRECTORY); ++i) {
+            if (PolicyPathHasPrefix(FileName, snapshot->SyncDirectories[i])) {
+                channel = FileChannelCloudDrive;
+                break;
+            }
+        }
+    }
+    PolicyEngineFreeSnapshot(snapshot);
+    return channel;
+}
+
+static
 ACTION_RESULT
 PolicyFileActionResult(
     _In_ const PS_POLICY_DATA* Policy,
@@ -1381,7 +1527,7 @@ PolicyEngineShouldStageOutbound(
 }
 
 BOOLEAN
-PolicyEngineShouldInspectVmwareRead(
+PolicyEngineShouldInspectOutboundRead(
     _In_ ULONG ProcessId,
     _In_ PCWSTR ProcessName,
     _In_ FILE_OPERATION_DIRECTION Direction,
@@ -1392,7 +1538,8 @@ PolicyEngineShouldInspectVmwareRead(
     BOOLEAN shouldInspect;
 
     UNREFERENCED_PARAMETER(Direction);
-    if (Channel != FileChannelVmware || ProtectShouldBypassDlp(ProcessId)) return FALSE;
+    if ((Channel != FileChannelVmware && Channel != FileChannelIm &&
+         Channel != FileChannelCloudDrive) || ProtectShouldBypassDlp(ProcessId)) return FALSE;
     snapshot = PolicyEngineAllocateSnapshot();
     if (snapshot == NULL) return FALSE;
     shouldInspect = snapshot->FileFilterEnabled && snapshot->ContentInspectionEnabled &&
@@ -1732,6 +1879,14 @@ PolicyEngineQueryNetAction(
     }
     if (processName[0] != L'\0' && PolicyMatchesProcessName(snapshot, processName)) {
         action = ActionBlocked;
+    }
+    if (processName[0] != L'\0' && snapshot->ApplicationControlEnabled) {
+        if (snapshot->ImNetworkFallbackBlock && PolicyMatchesNamedList(processName,
+                &snapshot->ImProcesses[0][0], snapshot->ImProcessCount,
+                PS_MAX_IM_PROCESS, PS_PROC_LEN)) action = ActionBlocked;
+        if (snapshot->CloudNetworkFallbackBlock && PolicyMatchesNamedList(processName,
+                &snapshot->CloudProcesses[0][0], snapshot->CloudProcessCount,
+                PS_MAX_CLOUD_PROCESS, PS_PROC_LEN)) action = ActionBlocked;
     }
 
     if (action == ActionBlocked) {

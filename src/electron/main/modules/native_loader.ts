@@ -54,6 +54,7 @@ export interface NativeAddon {
       setRedirectConfig: (config: any) => any
       queryRedirectDestination: (query: any) => any
       lookupConnectionProcess: (connection: any) => any
+      normalizeFilePath: (path: string) => string
       readFileEvent: () => any
       readFileEventRaw: () => Buffer | null
       readFileEventsBatch: () => any
@@ -84,6 +85,19 @@ export interface NativeAddon {
       getPolicy: () => any
       setPolicy: (policy: any) => any
       reloadPolicy: () => any
+    }
+    identity_resolver?: {
+      resolveProcess: (processId: number) => any
+      resolveSidName: (sid: string) => any
+    }
+    endpoint_control?: {
+      enumerateUsbStorageDevices: () => any[]
+      setUsbDeviceEnabled: (instanceId: string, enabled: boolean) => { success: boolean; configManagerResult: number; win32Error: number }
+      getClipboardSnapshot: () => { available: boolean; sequence: number; ownerProcessId: number; text?: string; files: string[]; hasImage: boolean; formats: number[]; errorCode?: number }
+      clearClipboardIfCurrent: (sequence: number) => boolean
+      enumeratePrintJobs: () => any[]
+      cancelPrintJob: (printerName: string, jobId: number) => boolean
+      getForegroundProcessId: () => number
     }
   }
   audit: {

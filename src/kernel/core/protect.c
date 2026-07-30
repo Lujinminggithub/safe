@@ -1,4 +1,6 @@
 #include "protect.h"
+#include "../policy/policy_engine.h"
+#include "../common/shared_events.h"
 
 #include <bcrypt.h>
 
@@ -203,9 +205,14 @@ ProtectRegistryCallback(_In_ PVOID Context, _In_opt_ PVOID Argument1, _In_opt_ P
 {
     REG_NOTIFY_CLASS notifyClass = (REG_NOTIFY_CLASS)(ULONG_PTR)Argument1;
     PVOID keyObject = NULL;
+    PCUNICODE_STRING valueName = NULL;
+    PCUNICODE_STRING keyName = NULL;
+    UNICODE_STRING emptyValueName;
+    ULONG policyAction = 0;
+    ULONG processId = HandleToULong(PsGetCurrentProcessId());
 
     UNREFERENCED_PARAMETER(Context);
-    if (!ProtectShouldEnforce() || Argument2 == NULL) return STATUS_SUCCESS;
+    if (Argument2 == NULL) return STATUS_SUCCESS;
 
     switch (notifyClass) {
         case RegNtPreDeleteKey:
@@ -213,9 +220,11 @@ ProtectRegistryCallback(_In_ PVOID Context, _In_opt_ PVOID Argument1, _In_opt_ P
             break;
         case RegNtPreSetValueKey:
             keyObject = ((PREG_SET_VALUE_KEY_INFORMATION)Argument2)->Object;
+            valueName = ((PREG_SET_VALUE_KEY_INFORMATION)Argument2)->ValueName;
             break;
         case RegNtPreDeleteValueKey:
             keyObject = ((PREG_DELETE_VALUE_KEY_INFORMATION)Argument2)->Object;
+            valueName = ((PREG_DELETE_VALUE_KEY_INFORMATION)Argument2)->ValueName;
             break;
         case RegNtPreRenameKey:
             keyObject = ((PREG_RENAME_KEY_INFORMATION)Argument2)->Object;
@@ -230,7 +239,21 @@ ProtectRegistryCallback(_In_ PVOID Context, _In_opt_ PVOID Argument1, _In_opt_ P
             return STATUS_SUCCESS;
     }
 
-    return ProtectRegistryObjectMatches(keyObject) ? STATUS_ACCESS_DENIED : STATUS_SUCCESS;
+    if (ProtectShouldEnforce() && ProtectRegistryObjectMatches(keyObject)) return STATUS_ACCESS_DENIED;
+    if (notifyClass != RegNtPreSetValueKey && notifyClass != RegNtPreDeleteValueKey) return STATUS_SUCCESS;
+    if (!NT_SUCCESS(CmCallbackGetKeyObjectIDEx(
+            &gProtect.RegistryCookie, keyObject, NULL, &keyName, 0))) return STATUS_SUCCESS;
+    RtlInitUnicodeString(&emptyValueName, L"");
+    if (valueName == NULL) valueName = &emptyValueName;
+    policyAction = PolicyEngineQueryRegistryAction(keyName, valueName);
+    if (policyAction != 0) {
+        DLP_LOG_MODULE(policyAction == 2 ? DLP_DEBUG_WARN : DLP_DEBUG_INFO, "regmgr",
+            "registry %s pid=%lu key=%wZ value=%wZ",
+            policyAction == 2 ? "block" : "audit", processId, keyName, valueName);
+    }
+    CmCallbackReleaseKeyObjectIDEx(keyName);
+    if (policyAction == 2 && !ProtectShouldBypassDlp(processId)) return STATUS_ACCESS_DENIED;
+    return STATUS_SUCCESS;
 }
 
 static VOID

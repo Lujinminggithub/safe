@@ -3,21 +3,23 @@
  *
  * 将主进程的 console.log/warn/error 同时写入日志文件。
  * 日志目录：
- *   - 打包应用：安装目录下的 log/（exe 所在目录，requireAdministrator 可写）
+ *   - 打包应用：ProgramData/PersonalSafer/log（避开安装目录自保护和 DLP 扫描）
  *   - 开发模式：userData/log/（避免写入项目目录/系统目录）
  */
-import { join, dirname } from 'path'
+import { join } from 'path'
 import { mkdirSync, createWriteStream, openSync, WriteStream } from 'fs'
 import { isPackagedRuntime, runtimePath } from './runtime'
 
 let stream: WriteStream | null = null
 let activeLogDir = ''
 
-/** 候选日志目录（按优先级）：安装目录/log → userData/log → temp/log */
+/** 候选日志目录（按优先级）：ProgramData/log → userData/log → temp/log */
 function candidateDirs(): string[] {
   const dirs: string[] = []
   try {
-    if (isPackagedRuntime()) dirs.push(join(dirname(runtimePath('exe')), 'log'))
+    if (isPackagedRuntime()) {
+      dirs.push(join(process.env.ProgramData || 'C:\\ProgramData', 'PersonalSafer', 'log'))
+    }
   } catch { /* ignore */ }
   try { dirs.push(join(runtimePath('userData'), 'log')) } catch { /* ignore */ }
   try { dirs.push(join(runtimePath('temp'), 'PersonalSafer', 'log')) } catch { /* ignore */ }

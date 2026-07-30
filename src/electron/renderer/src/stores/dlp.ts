@@ -13,6 +13,26 @@ export interface DlpPolicy {
   fileFilterEnabled: boolean
   networkFilterEnabled: boolean
   auditEnabled: boolean
+  unifiedRules: any[]
+  endpointControls: {
+    usb: { enabled: boolean; blockUnlisted: boolean; allowedInstanceIds: string[]; allowedVidPids: string[]; allowedSerialNumbers: string[] }
+    print: { enabled: boolean; blockedPrinterNames: string[]; blockedDocumentPatterns: string[]; inspectDocumentFiles: boolean; blockWhenContentUnavailable: boolean }
+    clipboard: { enabled: boolean; blockedTextPatterns: string[]; inspectFiles: boolean; blockImages: boolean; blockFiles: boolean }
+    screenshot: { enabled: boolean; block: boolean }
+    registry: { enabled: boolean; targets: Array<{ path: string; valueName: string; action: 'audit' | 'block' }> }
+  }
+  applicationControl: {
+    enabled: boolean
+    imProcessNames: string[]
+    imTrustedPublishers: string[]
+    cloudProcessNames: string[]
+    cloudTrustedPublishers: string[]
+    syncDirectories: string[]
+    autoDiscoverSyncDirectories: boolean
+    imNetworkFallbackBlock: boolean
+    cloudNetworkFallbackBlock: boolean
+  }
+  httpsInspection: { compatibilityMode: 'strict' | 'explicit-bypass'; bypassDomains: string[]; bypassProcessNames: string[] }
   fileActions: Record<string, string>
   networkActions: Record<string, string>
   processWhitelist: string[]
@@ -36,7 +56,7 @@ export interface DlpPolicy {
     timeoutMs: number
     verdictTtlSeconds: number
     failureMode: 'open' | 'closed'
-    failureModeByChannel: Record<'local' | 'vmware' | 'networkShare' | 'removable', 'log' | 'block'>
+    failureModeByChannel: Record<'local' | 'vmware' | 'networkShare' | 'removable' | 'im' | 'cloudDrive', 'log' | 'block'>
     brokerTimeoutSeconds: number
     matchAction: 'log' | 'block' | 'quarantine'
     keywords: string[]
@@ -70,6 +90,26 @@ export const useDlpStore = defineStore('dlp', () => {
     fileFilterEnabled: true,
     networkFilterEnabled: true,
     auditEnabled: true,
+    unifiedRules: [],
+    endpointControls: {
+      usb: { enabled: false, blockUnlisted: false, allowedInstanceIds: [], allowedVidPids: [], allowedSerialNumbers: [] },
+      print: { enabled: false, blockedPrinterNames: [], blockedDocumentPatterns: [], inspectDocumentFiles: true, blockWhenContentUnavailable: false },
+      clipboard: { enabled: false, blockedTextPatterns: [], inspectFiles: true, blockImages: false, blockFiles: false },
+      screenshot: { enabled: false, block: false },
+      registry: { enabled: false, targets: [] },
+    },
+    applicationControl: {
+      enabled: true,
+      imProcessNames: ['WeChat.exe', 'Weixin.exe', 'QQ.exe', 'QQNT.exe'],
+      imTrustedPublishers: ['Tencent'],
+      cloudProcessNames: ['BaiduNetdisk.exe', 'OneDrive.exe', 'Dropbox.exe', 'iCloudDrive.exe'],
+      cloudTrustedPublishers: ['Microsoft Corporation', 'Dropbox, Inc.', 'Apple Inc.', 'Beijing Baidu Netcom Science Technology'],
+      syncDirectories: [],
+      autoDiscoverSyncDirectories: true,
+      imNetworkFallbackBlock: false,
+      cloudNetworkFallbackBlock: false,
+    },
+    httpsInspection: { compatibilityMode: 'strict', bypassDomains: [], bypassProcessNames: [] },
     fileActions: { create: 'log', write: 'log', read: 'none', delete: 'log', rename: 'log', vmwareInbound: 'log' },
     networkActions: { http: 'log', https: 'log', ftp: 'log' },
     processWhitelist: [],
@@ -98,6 +138,8 @@ export const useDlpStore = defineStore('dlp', () => {
         vmware: 'block',
         networkShare: 'block',
         removable: 'block',
+        im: 'block',
+        cloudDrive: 'block',
       },
       brokerTimeoutSeconds: 5,
       matchAction: 'block',
@@ -159,6 +201,18 @@ export const useDlpStore = defineStore('dlp', () => {
     policy.value = {
       ...policy.value,
       ...loaded,
+      unifiedRules: Array.isArray(loaded.unifiedRules) ? loaded.unifiedRules : [],
+      endpointControls: {
+        ...policy.value.endpointControls,
+        ...(loaded.endpointControls || {}),
+        usb: { ...policy.value.endpointControls.usb, ...(loaded.endpointControls?.usb || {}) },
+        print: { ...policy.value.endpointControls.print, ...(loaded.endpointControls?.print || {}) },
+        clipboard: { ...policy.value.endpointControls.clipboard, ...(loaded.endpointControls?.clipboard || {}) },
+        screenshot: { ...policy.value.endpointControls.screenshot, ...(loaded.endpointControls?.screenshot || {}) },
+        registry: { ...policy.value.endpointControls.registry, ...(loaded.endpointControls?.registry || {}) },
+      },
+      applicationControl: { ...policy.value.applicationControl, ...(loaded.applicationControl || {}) },
+      httpsInspection: { ...policy.value.httpsInspection, ...(loaded.httpsInspection || {}) },
       fileActions: { ...policy.value.fileActions, ...(loaded.fileActions || {}) },
       networkActions: { ...policy.value.networkActions, ...(loaded.networkActions || {}) },
       fileContentInspection: {
@@ -244,6 +298,10 @@ export const useDlpStore = defineStore('dlp', () => {
       fileFilterEnabled: newPolicy.fileFilterEnabled !== false,
       networkFilterEnabled: newPolicy.networkFilterEnabled !== false,
       auditEnabled: newPolicy.auditEnabled !== false,
+      unifiedRules: JSON.parse(JSON.stringify(newPolicy.unifiedRules || [])),
+      endpointControls: JSON.parse(JSON.stringify(newPolicy.endpointControls)),
+      applicationControl: JSON.parse(JSON.stringify(newPolicy.applicationControl)),
+      httpsInspection: JSON.parse(JSON.stringify(newPolicy.httpsInspection)),
       fileActions: { ...newPolicy.fileActions },
       networkActions: { ...newPolicy.networkActions },
       processWhitelist: [...newPolicy.processWhitelist],

@@ -1,0 +1,112 @@
+const { createServer } = require('http')
+const { generateKeyPairSync, sign } = require('crypto')
+const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = require('fs')
+const { tmpdir } = require('os')
+const { join, resolve } = require('path')
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message)
+}
+
+async function main() {
+  const root = resolve(__dirname, '..')
+  const compiledRoot = join(root, 'src', 'dist-electron', 'main', 'main', 'modules')
+  const temporaryRoot = mkdtempSync(join(tmpdir(), 'personalsafer-m3-m4-'))
+  process.env.PS_USER_DATA_PATH = temporaryRoot
+
+  const matrix = require(join(compiledRoot, 'policy_matrix.js'))
+  const identity = {
+    available: true,
+    processId: 42,
+    processName: 'winword.exe',
+    userSid: 'S-1-5-21-1000',
+    groupSids: ['S-1-5-32-544'],
+    sessionId: 2,
+    integrityLevel: 'high',
+    signatureTrusted: true,
+    publisher: 'Microsoft Corporation',
+    sha256: 'a'.repeat(64),
+  }
+  const rules = [{
+    id: 'confidential-vmware',
+    name: 'Confidential VMware outbound',
+    enabled: true,
+    priority: 100,
+    subjects: { userSids: [identity.userSid], processNames: ['WINWORD.EXE'] },
+    channels: ['vmware'],
+    directions: ['outbound'],
+    classifications: ['Confidential'],
+    action: 'block',
+  }]
+  const blocked = matrix.evaluateUnifiedPolicy(rules, {
+    channel: 'vmware', direction: 'outbound',
+    classification: { label: 'Confidential', level: 3 }, identity,
+  }, 'allow')
+  assert(blocked.action === 'block' && blocked.ruleId === 'confidential-vmware', 'identity rule did not block')
+  const unavailable = matrix.evaluateUnifiedPolicy(rules, {
+    channel: 'vmware', direction: 'outbound',
+    classification: { label: 'Confidential', level: 3 },
+    identity: { available: false, processId: 42, processName: 'winword.exe', groupSids: [] },
+  }, 'allow')
+  assert(unavailable.action === 'allow', 'unavailable identity produced a false match')
+
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519')
+  mkdirSync(join(temporaryRoot, 'config'), { recursive: true })
+  const keyPath = join(temporaryRoot, 'config', 'center-public.pem')
+  writeFileSync(keyPath, publicKey.export({ type: 'spki', format: 'pem' }))
+  let responseEnvelope = null
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(JSON.stringify(responseEnvelope))
+  })
+  await new Promise((resolveReady) => server.listen(0, '127.0.0.1', resolveReady))
+  const address = server.address()
+  writeFileSync(join(temporaryRoot, 'config', 'policy-source.json'), JSON.stringify({
+    version: 1,
+    enabled: true,
+    kind: 'central-http',
+    url: `http://127.0.0.1:${address.port}/policy`,
+    pollIntervalSeconds: 300,
+    publicKeyPath: keyPath,
+  }))
+
+  const store = require(join(compiledRoot, 'policy_store.js'))
+  const source = require(join(compiledRoot, 'policy_source.js'))
+  store.initializePolicyStore()
+  const makeEnvelope = (generation, signatureOverride) => {
+    const envelope = {
+      version: 1,
+      policyGeneration: generation,
+      issuedAt: new Date().toISOString(),
+      policy: { policyGeneration: generation, unifiedRules: rules },
+      signature: '',
+    }
+    envelope.signature = signatureOverride || sign(null,
+      source.policyEnvelopeCanonicalPayload(envelope), privateKey).toString('base64')
+    return envelope
+  }
+
+  responseEnvelope = makeEnvelope(2)
+  let status = await source.refreshPolicySource()
+  assert(status.lastError === null && status.lastGeneration === 2, 'signed center policy was not accepted')
+  assert(store.getPersistedPolicy().policyGeneration === 2, 'center policy generation was not persisted')
+
+  responseEnvelope = makeEnvelope(1)
+  status = await source.refreshPolicySource()
+  assert(String(status.lastError).startsWith('POLICY_ROLLBACK_REJECTED'), 'policy rollback was not rejected')
+  assert(store.getPersistedPolicy().policyGeneration === 2, 'rollback changed the active policy')
+
+  responseEnvelope = makeEnvelope(3, Buffer.alloc(64, 7).toString('base64'))
+  status = await source.refreshPolicySource()
+  assert(status.lastError === 'POLICY_SOURCE_SIGNATURE_INVALID', 'tampered policy signature was not rejected')
+  assert(store.getPersistedPolicy().policyGeneration === 2, 'tampered policy changed the active policy')
+
+  await new Promise((resolveClose) => server.close(resolveClose))
+  rmSync(temporaryRoot, { recursive: true, force: true })
+  process.stdout.write('M3/M4 identity matrix and signed policy source gates passed.\n')
+}
+
+main().catch((error) => {
+  process.stderr.write(`${error.stack || error.message}\n`)
+  process.exit(1)
+})

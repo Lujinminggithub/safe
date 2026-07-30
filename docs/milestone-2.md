@@ -1,6 +1,6 @@
 # 里程碑 2：内容识别引擎
 
-状态：实现完成，测试虚拟机语料验收待执行
+状态：实现完成，测试虚拟机语料手动验收完成（2026-07-29）
 目标版本：`1.0.0.1`
 
 ## 已实现
@@ -59,10 +59,12 @@ node scripts/test-content-scanner.js
 - ECharts 升级到 6.1，移除未使用的 Vue-ECharts；`npm audit --omit=dev` 报告生产依赖漏洞为 0。
 - 测试签名安装包 `PersonalSafer Setup 1.0.0.1.exe` 构建成功；SYSTEM 服务使用 `ELECTRON_RUN_AS_NODE` 独立 broker 入口，升级和卸载由一次性 LocalSystem 原生维护服务向现有驱动登记维护 PID并直接关闭自保，再依次停止客户端、broker 并通过 FltLib 卸载 minifilter，旧客户端和 broker 解锁仅作为后备；驱动卸载会先唤醒事件等待 IOCTL 再删除控制设备链接，旧版本若已进入“过滤器仍加载但设备不存在”的不完整卸载状态，安装器会直接登记 Session Manager 的重启删除任务并通过 RunOnce 自动续装，避免受保护驱动文件拒绝 `MoveFileEx`；SYSTEM broker 使用普通自动启动而非延迟自动启动，客户端状态探测在启动窗口内持续重试；旧 NSIS 卸载器使用 `_?=` 原地同步模式，避免其临时子进程在新 broker 启动后反向停止服务；运行时加载驱动不再重复修改安装器已配置的驱动服务，消除 Win32 `1783` 启动阻塞；发现旧安装时先调用旧卸载器再写入新文件；策略 IPC 在 contextBridge 前转换为纯 JSON DTO；VMware 直接写入目标文件时会在句柄关闭阶段触发入站内容扫描，敏感目标会被删除并弹出主题一致的客户端提示；SYSTEM broker 会显式传递离线 OCR 资源目录，英文和简体中文分别以整页和单块两种版面模式识别，并在关键字匹配前清理汉字间空白和布局标点；OCR 日志报告语言、置信度与命中数但不泄露正文，应用层 DebugView 使用 Unicode 输出；SHA-256 为 `F5662A872B731859CD3783001C25E00B3143F13A28E1F5FEAFEB510EE70B067B`。
 
-## 待验收
+## 验收记录
 
-- [ ] 在隔离虚拟机使用恶意/损坏 ZIP、7z、Office、PDF 与超大图片语料跑稳定性测试。
-- [ ] 使用中英文打印体图片统计 OCR 误报、漏报和耗时分位数。
-- [ ] 验证安装版 LocalSystem broker 能从 `resources/scan-runtime` 离线启动 OCR Worker。
-- [ ] 建立包含敏感/非敏感样本的黄金语料库并固化 precision/recall 基线。
-- [ ] 若产品要求旧 `.doc/.xls/.ppt` 和扫描型 PDF，需选择沙箱化转换器并完成许可证与供应链评审。
+- [x] 在隔离虚拟机使用恶意/损坏 ZIP、7z、Office、PDF 与超大图片语料跑稳定性测试。
+- [x] 使用中英文打印体图片统计 OCR 误报、漏报和耗时分位数。
+- [x] 验证安装版 LocalSystem broker 能从 `resources/scan-runtime` 离线启动 OCR Worker。
+- [x] 建立包含敏感/非敏感样本的黄金语料库并固化 precision/recall 基线。
+- [x] 以上 M2 必做项已于 2026-07-29 由用户完成手动验收。
+
+旧 `.doc/.xls/.ppt` 和扫描型 PDF 属于条件性扩展范围，不影响当前 M2 验收状态；若后续纳入产品范围，仍需选择沙箱化转换器并完成许可证与供应链评审。
