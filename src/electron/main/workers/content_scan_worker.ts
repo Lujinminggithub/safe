@@ -261,7 +261,17 @@ async function extractOcr(buffer: Buffer): Promise<string> {
   const langPath = resources
     ? join(resources, 'ocr')
     : join(__dirname, '..', '..', 'ocr')
-  const selectedLanguages = languages.length ? languages : ['eng']
+  const configuredText = [
+    ...request.rules.keywords,
+    ...request.rules.regexPatterns,
+    ...request.rules.dictionaries.flatMap((item) => item.terms),
+    ...request.rules.edmRecords.flatMap((item) => item.fields),
+    ...request.rules.labels.flatMap((item) => item.patterns),
+  ].join('\n')
+  const hasHanRules = /\p{Script=Han}/u.test(configuredText)
+  const selectedLanguages = (languages.length ? languages : ['eng']).sort((left, right) =>
+    Number(right === (hasHanRules ? 'chi_sim' : 'eng')) -
+    Number(left === (hasHanRules ? 'chi_sim' : 'eng')))
   ocrLanguagesUsed = [...selectedLanguages]
   const workerPath = join(runtimeRoot, 'tesseract.js', 'src', 'worker-script', 'node', 'index.js')
   try {
@@ -275,6 +285,15 @@ async function extractOcr(buffer: Buffer): Promise<string> {
 
   const recognizedText: string[] = []
   let minimumConfidence = 100
+  const variants = (request.ocrImageVariants || []).map((value) => Buffer.from(value))
+  const variantBytes = variants.reduce((total, value) => total + value.length, 0)
+  assertLimit(variants.length <= 48 && variantBytes <= 16 * 1024 * 1024, 'OCR_VARIANTS_LIMIT')
+  const hasKeywordMatch = () => request.rules.keywords.some((keyword) =>
+    countOccurrences(recognizedText.join('\n'), keyword, true) > 0)
+  const trace = (...values: unknown[]) => {
+    if (process.env.PS_OCR_TRACE === '1') console.error('[ocr-trace]', ...values)
+  }
+  trace('languages', selectedLanguages, 'keywords', request.rules.keywords, 'variants', variants.length)
   try {
     for (const language of selectedLanguages) {
       const worker = await createWorker(language, undefined, {
@@ -284,19 +303,38 @@ async function extractOcr(buffer: Buffer): Promise<string> {
         cacheMethod: 'none',
       })
       try {
-        for (const pageSegMode of [PSM.AUTO, PSM.SINGLE_BLOCK]) {
-          await worker.setParameters({ tessedit_pageseg_mode: pageSegMode })
-          const result = await worker.recognize(buffer)
-          minimumConfidence = Math.min(minimumConfidence, Number(result.data.confidence || 0))
-          recognizedText.push(result.data.text || '')
+        const languageHasConfiguredKeywords = request.rules.keywords.some((keyword) =>
+          language === 'chi_sim' ? /\p{Script=Han}/u.test(keyword) : /[a-z0-9]/i.test(keyword))
+        if (variants.length > 0 && languageHasConfiguredKeywords) {
+          await worker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_LINE })
+          for (let variantIndex = 0; variantIndex < variants.length; variantIndex++) {
+            const variant = variants[variantIndex]
+            const variantStartedAt = Date.now()
+            const result = await worker.recognize(variant)
+            minimumConfidence = Math.min(minimumConfidence, Number(result.data.confidence || 0))
+            recognizedText.push(result.data.text || '')
+            trace('variant', variantIndex, 'ms', Date.now() - variantStartedAt,
+              'text', JSON.stringify(result.data.text || ''), 'matched', hasKeywordMatch())
+            if (hasKeywordMatch()) break
+          }
+        }
+        if (!hasKeywordMatch()) {
+          for (const pageSegMode of [PSM.AUTO, PSM.SINGLE_BLOCK]) {
+            await worker.setParameters({ tessedit_pageseg_mode: pageSegMode })
+            const result = await worker.recognize(buffer)
+            minimumConfidence = Math.min(minimumConfidence, Number(result.data.confidence || 0))
+            recognizedText.push(result.data.text || '')
+          }
         }
       } finally {
         await worker.terminate()
       }
+      if (hasKeywordMatch()) break
     }
     ocrConfidence = minimumConfidence
     if (minimumConfidence < request.ocr.minConfidence) warnings.add('OCR_LOW_CONFIDENCE')
     warnings.add('OCR_MULTIPASS')
+    if (variants.length > 0) warnings.add('OCR_TILED')
     warnings.add('OCR_COMPLETED')
     return boundedText(recognizedText.join('\n').normalize('NFKC')
       .replace(/([\p{Script=Han}])\s+(?=[\p{Script=Han}])/gu, '$1'))
@@ -305,7 +343,7 @@ async function extractOcr(buffer: Buffer): Promise<string> {
   }
 }
 
-function countOccurrences(content: string, value: string): number {
+function countOccurrences(content: string, value: string, allowOcrFuzzy = false): number {
   if (!value) return 0
   let count = 0
   let offset = 0
@@ -325,14 +363,28 @@ function countOccurrences(content: string, value: string): number {
       count++
       offset += compactNeedle.length
     }
+    if (count === 0 && allowOcrFuzzy && /^\p{Script=Han}{2,}$/u.test(compactNeedle)) {
+      for (const run of compactHaystack.match(/\p{Script=Han}+/gu) || []) {
+        for (let start = 0; start + compactNeedle.length <= run.length; start++) {
+          const candidate = run.slice(start, start + compactNeedle.length)
+          let differences = 0
+          for (let index = 0; index < compactNeedle.length; index++) {
+            if (candidate[index] !== compactNeedle[index] && ++differences > 1) break
+          }
+          if (differences === 1) count++
+        }
+      }
+    }
   }
   return count
 }
 
-function evaluate(text: string, sha256: string): { matches: ContentMatch[]; classification: { label: string; level: number } | null } {
+function evaluate(text: string, sha256: string, ocr = false): { matches: ContentMatch[]; classification: { label: string; level: number } | null } {
   const matches: ContentMatch[] = []
   for (const keyword of request.rules.keywords) {
-    const count = countOccurrences(text, keyword)
+    const exactCount = countOccurrences(text, keyword)
+    const count = exactCount || countOccurrences(text, keyword, ocr)
+    if (!exactCount && count) warnings.add('OCR_FUZZY_KEYWORD')
     if (count) matches.push({ kind: 'keyword', ruleId: keyword, count })
   }
   request.rules.regexPatterns.forEach((pattern, index) => {
@@ -382,7 +434,7 @@ async function run(): Promise<ContentScanResult> {
   else if (detectedType.family === 'text') text = boundedText(decodeText(buffer))
   else if (detectedType.extension === 'ole') warnings.add('LEGACY_OFFICE_TEXT_EXTRACTION_UNAVAILABLE')
   else if (detectedType.extension === '7z') text = await extractSevenZip(request.fileName)
-  const evaluation = evaluate(text, sha256)
+  const evaluation = evaluate(text, sha256, detectedType.family === 'image')
   const ocrKeywordMatches = detectedType.family === 'image'
     ? evaluation.matches.filter((match) => match.kind === 'keyword').length
     : 0

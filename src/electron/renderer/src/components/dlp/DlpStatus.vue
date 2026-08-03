@@ -539,8 +539,8 @@ async function savePolicy() {
           </div>
           <div class="endpoint-group">
             <label class="switch-row compact"><input v-model="store.policy.endpointControls.screenshot.enabled" type="checkbox"><span>Screenshot control</span></label>
-            <label class="switch-row compact"><input v-model="store.policy.endpointControls.screenshot.block" type="checkbox"><span>Block supported capture shortcuts</span></label>
-            <div class="endpoint-devices">Registered: {{ endpointStatus?.screenshotAccelerators?.join(', ') || 'after policy activation' }}</div>
+            <label class="switch-row compact"><input v-model="store.policy.endpointControls.screenshot.block" type="checkbox"><span>Block screenshots when sensitive content matches</span></label>
+            <div class="endpoint-devices">Content monitoring: {{ endpointStatus?.screenshotContentMonitoring ? 'active' : 'inactive' }}</div>
           </div>
         </div>
         <div class="registry-policy">

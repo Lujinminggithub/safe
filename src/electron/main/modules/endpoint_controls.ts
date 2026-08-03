@@ -1,12 +1,14 @@
-import { globalShortcut } from 'electron'
+import { clipboard, nativeImage } from 'electron'
 import { existsSync } from 'node:fs'
-import { isAbsolute } from 'node:path'
+import { mkdir, unlink, writeFile } from 'node:fs/promises'
+import { isAbsolute, join } from 'node:path'
 import { adjudicateFile } from './file_content_adjudicator'
 import { recordExternalEndpointEvent } from './dlp_events'
 import { getAddon, isAddonLoaded } from './native_loader'
 import { evaluateUnifiedPolicy } from './policy_matrix'
 import { getPersistedPolicy } from './policy_store'
 import { resolveProcessIdentity, type ProcessIdentity } from './process_identity'
+import { runtimePath } from './runtime'
 
 let usbTimer: ReturnType<typeof setInterval> | null = null
 let printTimer: ReturnType<typeof setInterval> | null = null
@@ -17,8 +19,6 @@ let printBusy = false
 let lastClipboardSequence = 0
 const seenUsb = new Map<string, string>()
 const seenPrintJobs = new Set<string>()
-const screenshotAccelerators = ['PrintScreen', 'Alt+PrintScreen', 'Super+Shift+S']
-const registeredScreenshotAccelerators: string[] = []
 
 function endpointAddon() {
   const addon = getAddon()
@@ -51,6 +51,48 @@ function clipboardDirection(identity: ProcessIdentity | undefined, files: string
     isVmwareInboundStagingFile(fileName) || !isAbsolute(fileName)) ? 'inbound' : 'outbound'
 }
 
+function screenshotOcrVariants(image: Electron.NativeImage): Buffer[] {
+  const { width, height } = image.getSize()
+  if (width < 1 || height < 1) return []
+  const bandHeight = Math.min(48, height)
+  const preferredStep = 32
+  const lastStart = Math.max(0, height - bandHeight)
+  const positions: number[] = []
+  for (let y = 0; y <= lastStart && positions.length < 47; y += preferredStep) positions.push(y)
+  if (positions.at(-1) !== lastStart) positions.push(lastStart)
+  const scale = 3
+  const variants: Buffer[] = []
+  let totalBytes = 0
+  for (const y of positions) {
+    const currentHeight = Math.min(bandHeight, height - y)
+    const source = image.crop({ x: 0, y, width, height: currentHeight }).toBitmap()
+    const scaledWidth = width * scale
+    const scaledHeight = currentHeight * scale
+    const bitmap = Buffer.allocUnsafe(scaledWidth * scaledHeight * 4)
+    const row = Buffer.allocUnsafe(scaledWidth * 4)
+    for (let sourceY = 0; sourceY < currentHeight; sourceY++) {
+      const sourceRow = sourceY * width * 4
+      for (let sourceX = 0; sourceX < width; sourceX++) {
+        const pixel = source.readUInt32LE(sourceRow + sourceX * 4)
+        const targetX = sourceX * scale * 4
+        for (let repeatX = 0; repeatX < scale; repeatX++) {
+          row.writeUInt32LE(pixel, targetX + repeatX * 4)
+        }
+      }
+      for (let repeatY = 0; repeatY < scale; repeatY++) {
+        row.copy(bitmap, (sourceY * scale + repeatY) * scaledWidth * 4)
+      }
+    }
+    const variant = nativeImage.createFromBitmap(bitmap, {
+      width: scaledWidth, height: scaledHeight,
+    }).toPNG()
+    if (variant.length === 0 || totalBytes + variant.length > 16 * 1024 * 1024) break
+    variants.push(Buffer.from(variant))
+    totalBytes += variant.length
+  }
+  return variants
+}
+
 function audit(type: string, action: 'logged' | 'blocked', details: string, identity?: ProcessIdentity): void {
   recordExternalEndpointEvent({
     type,
@@ -78,7 +120,6 @@ function usbAllowed(config: any, device: any): boolean {
 }
 
 function pollUsb(): void {
-  syncScreenshotControls()
   const native = endpointAddon()
   const policy = getPersistedPolicy()
   const config = policy.endpointControls?.usb
@@ -105,7 +146,8 @@ async function pollClipboard(): Promise<void> {
   const native = endpointAddon()
   const policy = getPersistedPolicy()
   const config = policy.endpointControls?.clipboard
-  if (!native || !config?.enabled) {
+  const screenshotConfig = policy.endpointControls?.screenshot
+  if (!native || (!config?.enabled && !screenshotConfig?.enabled)) {
     clipboardBaselineEstablished = false
     return
   }
@@ -124,6 +166,52 @@ async function pollClipboard(): Promise<void> {
     const files = Array.isArray(snapshot.files) ? snapshot.files.map(String) : []
     const direction = clipboardDirection(identity, files)
     const inbound = direction === 'inbound'
+    let screenshotContentHandled = false
+    if (screenshotConfig?.enabled && snapshot.hasImage) {
+      const image = clipboard.readImage()
+      const png = image.isEmpty() ? Buffer.alloc(0) : image.toPNG()
+      if (png.length > 0) {
+        const directory = join(runtimePath('temp'), 'PersonalSafer', 'screenshot-inspection')
+        const fileName = join(directory, `capture-${process.pid}-${snapshot.sequence}.png`)
+        await mkdir(directory, { recursive: true })
+        await writeFile(fileName, png)
+        try {
+          const foregroundPid = Number(native.getForegroundProcessId?.()) || snapshot.ownerProcessId || 0
+          const screenshotIdentity = foregroundPid === snapshot.ownerProcessId && identity
+            ? identity : resolveProcessIdentity(foregroundPid, identity?.processName || '')
+          const verdict = await adjudicateFile(fileName, 'screenshot', {
+            processId: foregroundPid,
+            processName: screenshotIdentity?.processName,
+            identity: screenshotIdentity,
+            direction: 'outbound',
+            forceInspection: true,
+            ocrImageVariants: screenshotOcrVariants(image),
+          })
+          const matchCount = verdict?.evidence?.matches?.length || 0
+          const sensitive = matchCount > 0 ||
+            (!!verdict && ['block', 'quarantine'].includes(verdict.action))
+          const decision = evaluateUnifiedPolicy(policy.unifiedRules, {
+            channel: 'screenshot', direction: 'outbound', identity: screenshotIdentity,
+            classification: verdict?.evidence?.classification,
+          }, screenshotConfig.block && sensitive ? 'block' : 'audit')
+          screenshotContentHandled = true
+          const details = `sequence=${snapshot.sequence} reason=${decision.ruleId || verdict?.reason || 'content-clean'} matches=${matchCount} ocrChars=${verdict?.evidence?.metrics?.extractedTextChars || 0}`
+          if (decision.action === 'block') {
+            const cleared = native.clearClipboardIfCurrent(snapshot.sequence)
+            audit('screenshot_content', cleared ? 'blocked' : 'logged', `${details} cleared=${cleared}`, screenshotIdentity)
+            if (cleared) return
+          } else {
+            audit('screenshot_content', 'logged', details, screenshotIdentity)
+          }
+        } finally {
+          await unlink(fileName).catch(() => {})
+        }
+      }
+    }
+    // One clipboard sequence must have one image verdict. A clean screenshot must
+    // not fall through and be blocked again by the generic blockImages switch.
+    if (screenshotContentHandled) return
+    if (!config?.enabled) return
     let fallback: 'audit' | 'block' = !inbound && (
       textMatches(config.blockedTextPatterns, snapshot.text || '') ||
       (config.blockImages && snapshot.hasImage) ||
@@ -196,38 +284,6 @@ async function pollPrintJobs(): Promise<void> {
   if (seenPrintJobs.size > 10_000) seenPrintJobs.clear()
 }
 
-function handleScreenshotAttempt(accelerator: string): void {
-  const native = endpointAddon()
-  const policy = getPersistedPolicy()
-  const config = policy.endpointControls?.screenshot
-  if (!native || !config?.enabled) return
-  const processId = native.getForegroundProcessId()
-  const identity = resolveProcessIdentity(processId)
-  const decision = evaluateUnifiedPolicy(policy.unifiedRules, {
-    channel: 'screenshot', direction: 'outbound', identity,
-  }, config.block ? 'block' : 'audit')
-  audit('screenshot_attempt', decision.action === 'block' ? 'blocked' : 'logged',
-    `accelerator=${accelerator} foregroundPid=${processId} rule=${decision.ruleId || 'endpoint-default'}`, identity)
-}
-
-function syncScreenshotControls(): void {
-  const config = getPersistedPolicy().endpointControls?.screenshot
-  const shouldRegister = config?.enabled === true && config?.block === true
-  if (!shouldRegister && registeredScreenshotAccelerators.length > 0) {
-    for (const accelerator of registeredScreenshotAccelerators) globalShortcut.unregister(accelerator)
-    registeredScreenshotAccelerators.length = 0
-    return
-  }
-  if (!shouldRegister || registeredScreenshotAccelerators.length > 0) return
-  for (const accelerator of screenshotAccelerators) {
-    try {
-      if (globalShortcut.register(accelerator, () => handleScreenshotAttempt(accelerator))) {
-        registeredScreenshotAccelerators.push(accelerator)
-      }
-    } catch {}
-  }
-}
-
 export function startEndpointControls(): void {
   if (usbTimer) return
   pollUsb()
@@ -236,8 +292,6 @@ export function startEndpointControls(): void {
   usbTimer = setInterval(pollUsb, 3_000)
   clipboardTimer = setInterval(() => { void pollClipboard() }, 500)
   printTimer = setInterval(() => { void pollPrintJobs() }, 1_000)
-  syncScreenshotControls()
-  setTimeout(syncScreenshotControls, 0)
 }
 
 export function stopEndpointControls(): void {
@@ -247,8 +301,6 @@ export function stopEndpointControls(): void {
   usbTimer = clipboardTimer = printTimer = null
   clipboardBaselineEstablished = false
   lastClipboardSequence = 0
-  for (const accelerator of registeredScreenshotAccelerators) globalShortcut.unregister(accelerator)
-  registeredScreenshotAccelerators.length = 0
 }
 
 export function getEndpointControlStatus(): Record<string, unknown> {
@@ -259,7 +311,8 @@ export function getEndpointControlStatus(): Record<string, unknown> {
     running: !!usbTimer,
     nativeAvailable: !!native,
     usbDevices: devices,
-    screenshotAccelerators: [...registeredScreenshotAccelerators],
+    screenshotAccelerators: [],
+    screenshotContentMonitoring: getPersistedPolicy().endpointControls?.screenshot?.enabled === true,
     lastClipboardSequence,
   }
 }

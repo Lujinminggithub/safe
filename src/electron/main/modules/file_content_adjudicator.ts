@@ -28,6 +28,8 @@ export interface FileAdjudicationContext {
   processName?: string
   direction?: string
   identity?: ProcessIdentity
+  forceInspection?: boolean
+  ocrImageVariants?: Buffer[]
 }
 
 const verdictCache = new Map<string, { expiresAt: number; evidence: ContentScanResult }>()
@@ -91,7 +93,7 @@ export async function adjudicateFile(fileName: string, channel = 'local',
   const policy = getPersistedPolicy()
   const config = policy.fileContentInspection
   if (!config?.enabled || !fileName) return null
-  if (isInternalRuntimeRead(fileName, context)) {
+  if (!context?.forceInspection && isInternalRuntimeRead(fileName, context)) {
     return {
       fileName,
       policyGeneration: policy.policyGeneration,
@@ -153,6 +155,7 @@ export async function adjudicateFile(fileName: string, channel = 'local',
           labels: config.labels,
         },
         ocr: config.ocr,
+        ocrImageVariants: context?.ocrImageVariants,
         runtimeResourcesPath: isPackagedRuntime() ? runtimeResourcesPath() : undefined,
       }, timeoutMs)
       setCachedClassification(key, evidence, config.verdictTtlSeconds)

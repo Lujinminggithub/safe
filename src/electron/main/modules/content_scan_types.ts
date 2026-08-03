@@ -62,5 +62,6 @@ export interface ContentScanRequest {
   limits: ContentScanLimits
   rules: ContentScanRules
   ocr: { enabled: boolean; languages: string[]; minConfidence: number }
+  ocrImageVariants?: Uint8Array[]
   runtimeResourcesPath?: string
 }
