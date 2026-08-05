@@ -158,6 +158,20 @@ export class EdrEngine {
     return this.findings.slice(-Math.max(0, limit)).reverse()
   }
 
+  restoreFindings(findings: EdrFinding[]): void {
+    const valid = findings.filter((finding) =>
+      finding?.schemaVersion === EDR_SCHEMA_VERSION &&
+      typeof finding.id === 'string' &&
+      typeof finding.ruleId === 'string' &&
+      Number.isFinite(finding.timestampMs))
+    this.findings.splice(0, this.findings.length, ...valid.slice(-this.maxFindings))
+  }
+
+  clearFindings(): void {
+    this.findings.splice(0, this.findings.length)
+    this.incidentCooldowns.clear()
+  }
+
   getPolicy(): EdrPolicy {
     return structuredClone(this.policy)
   }

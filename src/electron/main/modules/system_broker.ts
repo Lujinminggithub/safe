@@ -13,6 +13,7 @@ import { adjudicateFile, invalidateFileVerdicts } from './file_content_adjudicat
 import { processOutboundReady, pruneDeliveredTransactions, recoverOutboundTransactions } from './outbound_delivery'
 import { isPackagedRuntime, quitRuntime, runtimeResourcesPath } from './runtime'
 import { resolveProcessIdentity } from './process_identity'
+import { EdrRuntime } from './edr_runtime'
 import {
   getPolicySourceStatus,
   refreshPolicySource,
@@ -32,6 +33,7 @@ const realtimeScanPool = new IndependentTaskPool(MAX_REALTIME_SCANS,
     `scan dequeued waitMs=${waitMs} active=${active}/${concurrency} path=${fileName}`))
 let localSystemIdentity: boolean | null = null
 let recoveryStarted = false
+let edrRuntime: EdrRuntime | null = null
 const brokerFileEvents: any[] = []
 const brokerNetEvents: any[] = []
 const MAX_BROKER_EVENTS = 512
@@ -230,12 +232,31 @@ function appendBounded(target: any[], values: any[]): void {
   if (target.length > MAX_BROKER_EVENTS) target.splice(0, target.length - MAX_BROKER_EVENTS)
 }
 
+function logEdrFindings(findings: any[]): void {
+  for (const finding of findings) {
+    console.warn(`[edr] finding rule=${finding.ruleId} severity=${finding.severity} process=${finding.processName} target=${finding.target}`)
+    addonDebugLog('edr', `finding rule=${finding.ruleId} severity=${finding.severity} process=${finding.processName} target=${finding.target}`)
+  }
+}
+
+function recordBrokerFileEvents(values: any[]): void {
+  appendBounded(brokerFileEvents, values)
+  if (!edrRuntime) return
+  for (const value of values) logEdrFindings(edrRuntime.ingestFileEvent(value))
+}
+
+function recordBrokerNetEvents(values: any[]): void {
+  appendBounded(brokerNetEvents, values)
+  if (!edrRuntime) return
+  for (const value of values) logEdrFindings(edrRuntime.ingestNetEvent(value))
+}
+
 function scheduleRecovery(addon: any): void {
   if (recoveryStarted) return
   recoveryStarted = true
   deliveryQueue = deliveryQueue.then(async () => {
     const recovered = await recoverOutboundTransactions(addon)
-    appendBounded(brokerFileEvents, recovered.map((item) => item.auditEvent))
+    recordBrokerFileEvents(recovered.map((item) => item.auditEvent))
     await pruneDeliveredTransactions()
   }).catch((error) => console.warn('[broker] outbound recovery failed:', error))
 }
@@ -269,7 +290,7 @@ function scheduleAdjudication(addon: any, kernel: any, event: any): void {
   if (event?.type === 'file_outbound_ready') {
     deliveryQueue = deliveryQueue.then(async () => {
       const result = await processOutboundReady(addon, event)
-      appendBounded(brokerFileEvents, [result.auditEvent])
+      recordBrokerFileEvents([result.auditEvent])
     }).catch((error) => console.warn('[broker] outbound delivery failed:', error))
     return
   }
@@ -311,7 +332,7 @@ function scheduleAdjudication(addon: any, kernel: any, event: any): void {
       }
     }
     if (verdict?.evidence) {
-      appendBounded(brokerFileEvents, [{
+      recordBrokerFileEvents([{
         type: 'content_scan',
         action: verdict.action,
         fileName: verdict.fileName,
@@ -332,7 +353,7 @@ function scheduleAdjudication(addon: any, kernel: any, event: any): void {
         },
       }])
     } else if (inboundReady && verdict) {
-      appendBounded(brokerFileEvents, [{
+      recordBrokerFileEvents([{
         type: 'content_scan',
         action: verdict.action,
         fileName: event.fileName,
@@ -390,7 +411,7 @@ function startBrokerEventPump(kernel: any): void {
           if (!rawEvent) break
           const event = parseRawFileEvent(rawEvent)
           if (!event) throw new Error('INVALID_RAW_FILE_EVENT_ABI')
-          appendBounded(brokerFileEvents, [event])
+          recordBrokerFileEvents([event])
           const addon = getAddon()
           scheduleAdjudication(addon, kernel, event)
         }
@@ -400,7 +421,7 @@ function startBrokerEventPump(kernel: any): void {
           if (!rawEvent) break
           const event = parseRawNetEvent(rawEvent)
           if (!event) throw new Error('INVALID_RAW_NET_EVENT_ABI')
-          appendBounded(brokerNetEvents, [event])
+          recordBrokerNetEvents([event])
         }
         if (firstDrain) console.log('[broker] first raw network-event drain completed')
         firstDrain = false
@@ -425,6 +446,7 @@ async function dispatch(request: BrokerRequest): Promise<any> {
         connection,
         trustedUnlock: getTrustedUnlockInfo(),
         policySource: getPolicySourceStatus(),
+        edr: edrRuntime?.getStatus() || null,
       }
     }
     case 'driver.load':
@@ -513,12 +535,41 @@ async function dispatch(request: BrokerRequest): Promise<any> {
       if (!ok) throw new Error('FILE_VERDICT_REJECTED')
       return { success: true }
     }
+    case 'edr.status':
+      return requireEdrRuntime().getStatus()
+    case 'edr.findings':
+      return requireEdrRuntime().getFindings(Math.max(1, Math.min(1000, Number(request.params?.limit) || 200)))
+    case 'edr.findings.clear':
+      requireEdrRuntime().clearFindings()
+      return { cleared: true }
+    case 'edr.policy.get':
+      return requireEdrRuntime().getPolicy()
+    case 'edr.policy.set':
+      return requireEdrRuntime().setPolicy(request.params?.policy)
     case 'service.shutdown':
       setTimeout(() => quitRuntime(), 50)
       return { stopping: true }
     default:
       throw new Error('BROKER_METHOD_NOT_ALLOWED')
   }
+}
+
+function requireEdrRuntime(): EdrRuntime {
+  if (!edrRuntime) throw new Error('EDR_RUNTIME_UNAVAILABLE')
+  return edrRuntime
+}
+
+function startEdrRuntime(): void {
+  if (edrRuntime) return
+  edrRuntime = new EdrRuntime({
+    processProvider: () => {
+      const sensor = getAddon()?.edr?.process_sensor
+      if (!sensor?.enumerateProcesses) throw new Error('EDR_PROCESS_SENSOR_UNAVAILABLE')
+      return sensor.enumerateProcesses()
+    },
+    identityResolver: (pid, processName) => resolveProcessIdentity(pid, processName),
+  })
+  edrRuntime.start()
 }
 
 function respond(socket: Socket, response: BrokerResponse): void {
@@ -586,6 +637,7 @@ export async function startSystemBroker(): Promise<void> {
     brokerServer!.listen(BROKER_PIPE_PATH)
   })
   console.log(`[broker] listening on ${BROKER_PIPE_PATH}`)
+  startEdrRuntime()
   try {
     if (isPackagedRuntime()) {
       initializeManagedStorage(brokerQuarantineRoot())
@@ -607,6 +659,8 @@ export async function startSystemBroker(): Promise<void> {
 }
 
 export async function stopSystemBroker(): Promise<void> {
+  edrRuntime?.stop()
+  edrRuntime = null
   const server = brokerServer
   brokerServer = null
   if (!server) return

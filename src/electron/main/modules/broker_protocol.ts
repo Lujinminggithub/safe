@@ -18,6 +18,11 @@ export type BrokerMethod =
   | 'protection.relock'
   | 'events.read'
   | 'file.submitVerdict'
+  | 'edr.status'
+  | 'edr.findings'
+  | 'edr.findings.clear'
+  | 'edr.policy.get'
+  | 'edr.policy.set'
   | 'service.shutdown'
 
 export interface BrokerRequest {

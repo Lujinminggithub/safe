@@ -84,6 +84,15 @@ async function main() {
   const health = await request(JSON.stringify({ version: 1, id: 'fuzz-health', method: 'health' }))
   if (!health.success || health.id !== 'fuzz-health') throw new Error('health request failed')
 
+  const edrStatus = await request(JSON.stringify({ version: 1, id: 'edr-status', method: 'edr.status' }))
+  if (!edrStatus.success || edrStatus.result?.schemaVersion !== 1 || !Array.isArray(edrStatus.result?.capabilities)) {
+    throw new Error(`EDR status request failed: ${JSON.stringify(edrStatus)}`)
+  }
+  const edrPolicy = await request(JSON.stringify({ version: 1, id: 'edr-policy', method: 'edr.policy.get' }))
+  if (!edrPolicy.success || edrPolicy.result?.schemaVersion !== 1) throw new Error('EDR policy request failed')
+  const edrClear = await request(JSON.stringify({ version: 1, id: 'edr-clear', method: 'edr.findings.clear' }))
+  if (!edrClear.success || edrClear.result?.cleared !== true) throw new Error('EDR finding clear failed')
+
   const malformed = await request('{not-json')
   if (malformed.success || malformed.error !== 'INVALID_JSON') throw new Error('malformed JSON was accepted')
 
