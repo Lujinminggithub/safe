@@ -1,0 +1,14 @@
+flowchart LR
+    U["Untrusted process or content"]
+    K["Kernel callbacks: MiniFilter, WFP, process notify, registry"]
+    P["DLP policy engine"]
+    B["SYSTEM broker and identity lookup"]
+    A["DLP event queue and UI"]
+    S["Privileged resources: files, registry, processes, network"]
+
+    U --> K
+    K --> P
+    P --> S
+    K --> B
+    B --> A
+    P -. "mostly single-event DLP decisions" .-> A

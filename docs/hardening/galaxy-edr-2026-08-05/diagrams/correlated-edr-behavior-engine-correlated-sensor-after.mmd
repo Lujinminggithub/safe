@@ -1,0 +1,19 @@
+flowchart LR
+    U["Untrusted process or content"]
+    K["Bounded kernel sensors and inline guards"]
+    Q["Versioned loss-aware event channel"]
+    C["SYSTEM correlation and response engine"]
+    G["Process and object graph"]
+    P["Signed policy and exception bundle"]
+    A["Durable audit, alert and central delivery"]
+    S["Privileged resources"]
+
+    U --> K
+    K -->|"high-confidence inline guard"| S
+    K --> Q
+    Q --> C
+    P --> K
+    P --> C
+    C <--> G
+    C -->|"suspend, quarantine, isolate, rollback"| K
+    C --> A
