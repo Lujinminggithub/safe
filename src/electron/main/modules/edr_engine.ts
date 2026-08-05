@@ -85,9 +85,9 @@ export class EdrEngine {
     this.policy = this.normalizePolicy(options.policy || createDefaultEdrPolicy())
     const now = Date.now()
     this.capabilities = [
-      { id: 'process_snapshot', name: 'Process snapshot', state: 'active', details: 'Awaiting first snapshot', lastUpdatedMs: now },
-      { id: 'file_sensor', name: 'File sensor', state: 'active', details: 'MiniFilter event adapter', lastUpdatedMs: now },
-      { id: 'network_sensor', name: 'Network sensor', state: 'active', details: 'WFP event adapter', lastUpdatedMs: now },
+      { id: 'process_snapshot', name: 'Process snapshot', state: 'degraded', details: 'Awaiting first snapshot', lastUpdatedMs: now },
+      { id: 'file_sensor', name: 'File sensor', state: 'degraded', details: 'Awaiting MiniFilter event source', lastUpdatedMs: now },
+      { id: 'network_sensor', name: 'Network sensor', state: 'degraded', details: 'Awaiting WFP event source', lastUpdatedMs: now },
       { id: 'process_handle_sensor', name: 'Process handle sensor', state: 'unsupported', details: 'Kernel event contract not implemented', lastUpdatedMs: now },
       { id: 'image_load_sensor', name: 'Image load sensor', state: 'unsupported', details: 'Kernel event contract not implemented', lastUpdatedMs: now },
       { id: 'task_wmi_sensor', name: 'Task and WMI sensor', state: 'unsupported', details: 'Sensor not implemented', lastUpdatedMs: now },

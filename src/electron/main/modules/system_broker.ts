@@ -392,6 +392,8 @@ function scheduleAdjudication(addon: any, kernel: any, event: any): void {
 function startBrokerEventPump(kernel: any): void {
   if (eventPumpActive) return
   eventPumpActive = true
+  edrRuntime?.setCapability('file_sensor', 'active', 'MiniFilter raw event adapter connected')
+  edrRuntime?.setCapability('network_sensor', 'active', 'WFP raw event adapter connected')
   console.log('[broker] raw event pump started')
   eventPumpPromise = (async () => {
     let firstDrain = true
@@ -427,6 +429,9 @@ function startBrokerEventPump(kernel: any): void {
         firstDrain = false
       } catch (error) {
         console.warn('[broker] event drain failed:', error)
+        const details = error instanceof Error ? error.message : String(error)
+        edrRuntime?.setCapability('file_sensor', 'degraded', details)
+        edrRuntime?.setCapability('network_sensor', 'degraded', details)
       }
     }
   })()

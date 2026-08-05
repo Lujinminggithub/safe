@@ -8,12 +8,14 @@ export interface EdrRuntimeOptions {
   storageRoot?: string
   processProvider: () => EdrProcessSnapshot[]
   identityResolver?: (pid: number, processName: string) => EdrProcessIdentity
+  evaluateInitialSnapshot?: boolean
 }
 
 export class EdrRuntime {
   private readonly engine: EdrEngine
   private readonly store: EdrStore
   private timer: NodeJS.Timeout | null = null
+  private processBaselineEstablished = false
 
   constructor(private readonly options: EdrRuntimeOptions) {
     const storageRoot = options.storageRoot || join(process.env.ProgramData || 'C:\\ProgramData', 'PersonalSafer', 'edr')
@@ -21,6 +23,7 @@ export class EdrRuntime {
     const persistedPolicy = this.store.loadPolicy()
     this.engine = new EdrEngine({ policy: persistedPolicy || createDefaultEdrPolicy() })
     this.engine.restoreFindings(this.store.loadFindings())
+    this.engine.setCapability('finding_store', 'active', 'Bounded JSONL journal ready')
   }
 
   start(intervalMs = 1000): void {
@@ -40,9 +43,12 @@ export class EdrRuntime {
       const snapshots = this.options.processProvider()
       const started = this.engine.reconcileProcesses(snapshots, observedAtMs)
       const emitted: EdrFinding[] = []
+      const evaluateStarts = this.processBaselineEstablished || this.options.evaluateInitialSnapshot === true
+      this.processBaselineEstablished = true
       for (const node of started) {
         const identity = this.options.identityResolver?.(node.pid, node.processName)
         if (identity) this.engine.enrichProcess(node.processKey, identity)
+        if (!evaluateStarts) continue
         emitted.push(...this.engine.ingest({
           schemaVersion: EDR_SCHEMA_VERSION,
           type: 'process_start',
@@ -98,6 +104,10 @@ export class EdrRuntime {
     return this.engine.getStatus()
   }
 
+  setCapability(id: string, state: 'active' | 'degraded' | 'unsupported', details: string): void {
+    this.engine.setCapability(id, state, details)
+  }
+
   getFindings(limit = 200): EdrFinding[] {
     return this.engine.getFindings(limit)
   }
@@ -115,6 +125,10 @@ export class EdrRuntime {
     const current = this.engine.getPolicy()
     if (policy?.policyGeneration < current.policyGeneration) throw new Error('EDR_POLICY_ROLLBACK_REJECTED')
     const validated = new EdrEngine({ policy }).getPolicy()
+    if (validated.policyGeneration === current.policyGeneration && JSON.stringify(validated) !== JSON.stringify(current)) {
+      throw new Error('EDR_POLICY_GENERATION_CONFLICT')
+    }
+    if (validated.policyGeneration === current.policyGeneration) return current
     this.store.savePolicy(validated)
     this.engine.setPolicy(validated)
     return this.engine.getPolicy()
@@ -127,7 +141,13 @@ export class EdrRuntime {
   }
 
   private persist(findings: EdrFinding[]): void {
-    this.store.appendFindings(findings)
+    if (!findings.length) return
+    try {
+      this.store.appendFindings(findings)
+      this.engine.setCapability('finding_store', 'active', 'Bounded JSONL journal ready')
+    } catch (error: any) {
+      this.engine.setCapability('finding_store', 'degraded', error?.message || String(error))
+    }
   }
 
   private eventTime(event: any): number {

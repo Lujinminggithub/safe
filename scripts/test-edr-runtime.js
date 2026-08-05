@@ -54,6 +54,7 @@ function main() {
       store,
       processProvider: () => snapshots,
       identityResolver: () => ({ signatureTrusted: false, publisher: '', sha256: 'a'.repeat(64) }),
+      evaluateInitialSnapshot: true,
     })
     const processFindings = runtime.pollProcesses(10_000)
     assert(processFindings.some((item) => item.ruleId === 'EDR-PROC-001'), 'new process was not evaluated')
@@ -83,6 +84,41 @@ function main() {
     runtime.clearFindings()
     assert.equal(runtime.getFindings().length, 0)
     assert.equal(new EdrStore(storageRoot, 3).loadFindings().length, 0)
+
+    const baselineStore = new EdrStore(join(storageRoot, 'baseline'), 3)
+    const baselineRuntime = new EdrRuntime({
+      store: baselineStore,
+      processProvider: () => snapshots,
+      identityResolver: () => ({ signatureTrusted: false }),
+    })
+    assert.equal(baselineRuntime.pollProcesses(20_000).length, 0, 'initial process inventory generated startup findings')
+    snapshots = [...snapshots, {
+      pid: 901, parentPid: 1, createTimeMs: 20_100,
+      imagePath: 'C:\\Users\\Alice\\Downloads\\new.exe', processName: 'new.exe',
+      available: true, errorCode: 0,
+    }]
+    assert(baselineRuntime.pollProcesses(20_100).some((item) => item.ruleId === 'EDR-PROC-001'), 'post-baseline process start was missed')
+
+    const failingStore = {
+      loadPolicy: () => undefined,
+      loadFindings: () => [],
+      appendFindings: () => { throw new Error('disk full') },
+      savePolicy: () => {},
+      clearFindings: () => {},
+    }
+    const resilientRuntime = new EdrRuntime({
+      store: failingStore,
+      processProvider: () => snapshots,
+      identityResolver: () => ({ signatureTrusted: false }),
+      evaluateInitialSnapshot: true,
+    })
+    const retained = resilientRuntime.pollProcesses(30_000)
+    assert(retained.length > 0, 'persistence failure discarded in-memory findings')
+    assert(resilientRuntime.getStatus().capabilities.some((item) => item.id === 'finding_store' && item.state === 'degraded'), 'persistence failure was not surfaced')
+
+    const conflicting = runtime.getPolicy()
+    conflicting.rules[0].enabled = !conflicting.rules[0].enabled
+    assert.throws(() => runtime.setPolicy(conflicting), /GENERATION_CONFLICT/)
     process.stdout.write('EDR runtime tests passed.\n')
   } finally {
     rmSync(storageRoot, { recursive: true, force: true })
