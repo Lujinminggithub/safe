@@ -1,5 +1,5 @@
 const { strict: assert } = require('assert')
-const { existsSync, mkdtempSync, rmSync } = require('fs')
+const { existsSync, mkdtempSync, rmSync, writeFileSync } = require('fs')
 const { tmpdir } = require('os')
 const { join, resolve } = require('path')
 const { spawnSync } = require('child_process')
@@ -53,7 +53,10 @@ function main() {
     const runtime = new EdrRuntime({
       store,
       processProvider: () => snapshots,
-      identityResolver: () => ({ signatureTrusted: false, publisher: '', sha256: 'a'.repeat(64) }),
+      identityResolver: (pid, name, createTimeMs) => {
+        assert.equal(createTimeMs, 9_000)
+        return { signatureTrusted: false, publisher: '', sha256: 'a'.repeat(64) }
+      },
       evaluateInitialSnapshot: true,
     })
     const processFindings = runtime.pollProcesses(10_000)
@@ -62,7 +65,7 @@ function main() {
 
     runtime.ingestFileEvent({
       type: 'content_scan', processId: 900, processName: 'payload.exe',
-      fileName: 'C:\\Users\\Alice\\secret.docx', action: 'blocked', timestampMs: 11_000,
+      fileName: 'C:\\Users\\Alice\\secret.docx', action: 'blocked', direction: 'outbound', timestampMs: 11_000,
       details: { classification: 'Restricted' },
     })
     const networkFindings = runtime.ingestNetEvent({
@@ -80,6 +83,12 @@ function main() {
     assert.equal(runtime.getPolicy().policyGeneration, 2)
     assert.throws(() => runtime.setPolicy(createDefaultEdrPolicy()), /ROLLBACK/)
     assert.equal(new EdrStore(storageRoot, 3).loadPolicy().policyGeneration, 2, 'policy was not atomically persisted')
+    writeFileSync(join(storageRoot, 'policy.json'), '{broken', 'utf8')
+    assert.equal(new EdrStore(storageRoot, 3).loadPolicy().policyGeneration, 2, 'valid backup did not recover corrupt primary policy')
+    writeFileSync(join(storageRoot, 'policy.json'), JSON.stringify({ schemaVersion: 1, policyGeneration: 99, rules: [] }), 'utf8')
+    assert.equal(new EdrStore(storageRoot, 3).loadPolicy().policyGeneration, 2, 'semantically invalid higher-generation policy displaced valid backup')
+    writeFileSync(join(storageRoot, 'policy.backup.json'), '{broken', 'utf8')
+    assert.throws(() => new EdrStore(storageRoot, 3).loadPolicy(), /EDR_POLICY_CORRUPT/)
 
     runtime.clearFindings()
     assert.equal(runtime.getFindings().length, 0)

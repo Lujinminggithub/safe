@@ -32,6 +32,17 @@ std::wstring QueryImagePath(HANDLE process) {
     return std::wstring(buffer.data(), length);
 }
 
+double ProcessCreateTimeMs(HANDLE process) {
+    FILETIME createTime = {}, exitTime = {}, kernelTime = {}, userTime = {};
+    if (!GetProcessTimes(process, &createTime, &exitTime, &kernelTime, &userTime)) return 0;
+    ULARGE_INTEGER ticks = {};
+    ticks.LowPart = createTime.dwLowDateTime;
+    ticks.HighPart = createTime.dwHighDateTime;
+    constexpr ULONGLONG kWindowsToUnixEpoch = 116444736000000000ULL;
+    if (ticks.QuadPart <= kWindowsToUnixEpoch) return 0;
+    return static_cast<double>((ticks.QuadPart - kWindowsToUnixEpoch) / 10000ULL);
+}
+
 template <typename T>
 bool QueryTokenBuffer(HANDLE token, TOKEN_INFORMATION_CLASS infoClass,
                       std::vector<BYTE>* storage, T** output) {
@@ -161,6 +172,8 @@ Napi::Value ResolveProcessIdentity(const Napi::CallbackInfo& info) {
         return env.Undefined();
     }
     const DWORD processId = info[0].As<Napi::Number>().Uint32Value();
+    const double expectedCreateTimeMs = info.Length() > 1 && info[1].IsNumber()
+        ? info[1].As<Napi::Number>().DoubleValue() : 0;
     output.Set("processId", processId);
     HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, processId);
     if (!process) {
@@ -174,6 +187,16 @@ Napi::Value ResolveProcessIdentity(const Napi::CallbackInfo& info) {
         output.Set("available", false);
         output.Set("stage", "query-image");
         output.Set("errorCode", GetLastError());
+        CloseHandle(process);
+        return output;
+    }
+
+    const double createTimeMs = ProcessCreateTimeMs(process);
+    output.Set("createTimeMs", Napi::Number::New(env, createTimeMs));
+    if (createTimeMs <= 0 || (expectedCreateTimeMs > 0 && createTimeMs != expectedCreateTimeMs)) {
+        output.Set("available", false);
+        output.Set("stage", "process-reused");
+        output.Set("errorCode", ERROR_NOT_FOUND);
         CloseHandle(process);
         return output;
     }

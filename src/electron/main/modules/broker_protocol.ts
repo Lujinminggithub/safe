@@ -1,4 +1,4 @@
-export const BROKER_PIPE_PATH = '\\\\.\\pipe\\PersonalSafer\\Control'
+export const BROKER_PIPE_PATH = process.env.PS_BROKER_PIPE_PATH || '\\\\.\\pipe\\PersonalSafer\\Control'
 export const BROKER_PROTOCOL_VERSION = 1
 export const BROKER_REQUEST_TIMEOUT_MS = 10_000
 
@@ -20,7 +20,6 @@ export type BrokerMethod =
   | 'file.submitVerdict'
   | 'edr.status'
   | 'edr.findings'
-  | 'edr.findings.clear'
   | 'edr.policy.get'
   | 'edr.policy.set'
   | 'service.shutdown'

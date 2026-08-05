@@ -17,6 +17,8 @@ export interface EdrProcessSnapshot {
 }
 
 export interface EdrProcessIdentity {
+  available?: boolean
+  createTimeMs?: number
   userSid?: string
   userName?: string
   sessionId?: number
@@ -98,6 +100,7 @@ export interface EdrRuleConfig {
   mode: EdrRuleMode
   severity: EdrSeverity
   response: EdrResponse
+  blockSupported: boolean
   exceptions: EdrRuleException[]
 }
 

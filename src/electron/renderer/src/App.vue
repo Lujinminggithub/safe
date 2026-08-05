@@ -18,7 +18,7 @@ function closeWindow() {
 }
 
 onMounted(() => {
-  removeAlertListener = window.saferAPI.dlp.onAlert((alert) => {
+  removeAlertListener = window.saferAPI.security.onAlert((alert) => {
     alertTitle.value = alert?.title || 'Endpoint protection alert'
     alertMessage.value = alert?.message || alert?.details || 'PersonalSafer blocked an operation according to endpoint policy.'
     alertOpen.value = true

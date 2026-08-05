@@ -23,13 +23,14 @@ function main() {
   const preload = readFileSync(preloadPath, 'utf8')
   const types = readFileSync(typesPath, 'utf8')
   const handlers = readFileSync(handlersPath, 'utf8')
-  for (const method of ['getStatus', 'getFindings', 'getPolicy', 'setPolicy', 'clearFindings']) {
+  for (const method of ['getStatus', 'getFindings', 'getPolicy', 'setPolicy']) {
     assert(preload.includes(method), `preload EDR API is missing ${method}`)
     assert(types.includes(method), `renderer EDR type is missing ${method}`)
   }
-  for (const channel of ['edr:get-status', 'edr:get-findings', 'edr:get-policy', 'edr:set-policy', 'edr:clear-findings']) {
+  for (const channel of ['edr:get-status', 'edr:get-findings', 'edr:get-policy', 'edr:set-policy']) {
     assert(handlers.includes(channel), `main IPC handler is missing ${channel}`)
   }
+  for (const hiddenApi of ['clearFindings', 'dlp: {', 'audit: {', 'proxy: {']) assert(!preload.includes(hiddenApi), `preload exposes hidden API: ${hiddenApi}`)
   process.stdout.write('EDR UI mode contract passed.\n')
 }
 

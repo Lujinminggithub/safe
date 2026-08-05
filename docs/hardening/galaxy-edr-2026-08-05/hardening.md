@@ -1,5 +1,9 @@
 # Security Hardening Review: PersonalSafer EDR capability
 
+> Implementation status (2026-08-05): the recommended correlated-sensor first slice is implemented
+> on `codex/edr`. See [implementation evidence](../../edr-implementation-2026-08-05.md) for active,
+> degraded and unsupported capabilities, verification results and artifact hashes.
+
 ## Evidence Basis
 
 We inspected the two local Galaxy files as read-only evidence and compared their
@@ -39,9 +43,10 @@ after signed-baseline and enterprise exception telemetry is available.
 
 ## Next Decisions
 
-- Confirm whether the first EDR release may suspend and terminate a process, or may only
-  block the triggering operation and quarantine the file.
+- The first implementation slice only reports a block when the existing kernel self-protection
+  path actually denied the operation. Suspend, terminate and isolate remain explicitly unsupported.
 - Set event-retention and central-delivery requirements; the proposed process graph needs
   more durable state than the current 5,000-event DLP view.
-- Select Option 2 before creating an implementation plan. Source code has not been changed
-  by this proposal.
+- Option 2 has been selected and its broker-owned correlation foundation is implemented on
+  `codex/edr`; kernel process/image/handle event contracts and response coordination remain
+  separate promotion work packages.

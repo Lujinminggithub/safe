@@ -29,6 +29,12 @@ function main() {
     const processes = addon.edr.process_sensor.enumerateProcesses()
     assert(Array.isArray(processes) && processes.length > 0, 'process enumeration returned no processes')
     assert(processes.some((item) => item.pid === process.pid), 'process enumeration omitted the current process')
+    const current = processes.find((item) => item.pid === process.pid)
+    assert(current.createTimeMs > 0, 'current process has no stable creation time')
+    const identity = addon.dlp.identity_resolver.resolveProcess(process.pid, current.createTimeMs)
+    assert.equal(identity.available, true, 'identity resolver rejected the matching process instance')
+    assert.equal(identity.createTimeMs, current.createTimeMs, 'identity resolver returned a different process instance')
+    assert.equal(addon.dlp.identity_resolver.resolveProcess(process.pid, current.createTimeMs - 1).available, false, 'identity resolver accepted a reused process identity')
     for (const item of processes) {
       assert(Number.isInteger(item.pid) && item.pid > 0, 'invalid process PID')
       assert(Number.isFinite(item.createTimeMs) && item.createTimeMs >= 0, 'invalid process creation time')

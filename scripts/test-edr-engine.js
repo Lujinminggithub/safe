@@ -38,11 +38,36 @@ function main() {
     const engine = new EdrEngine({ maxProcesses: 3, maxFindings: 20 })
 
     engine.reconcileProcesses([
+      { pid: 99, parentPid: 0, createTimeMs: 0, imagePath: '', processName: 'unknown.exe', available: false },
+    ], 50)
+    assert.equal(engine.getProcesses().length, 0, 'unknown process creation time produced an unstable key')
+
+    engine.reconcileProcesses([
       { pid: 1, parentPid: 0, createTimeMs: 1, imagePath: 'C:\\Windows\\init.exe', processName: 'init.exe', available: true },
       { pid: 42, parentPid: 1, createTimeMs: 100, imagePath: 'C:\\a.exe', processName: 'a.exe', available: true },
     ], 100)
     assert.equal(engine.getProcess('42:100').state, 'running')
     assert.equal(engine.getParent('42:100').processKey, '1:1')
+
+    const lineage = new EdrEngine()
+    lineage.reconcileProcesses([
+      { pid: 10, parentPid: 0, createTimeMs: 500, imagePath: 'C:\\new-parent.exe', processName: 'new-parent.exe', available: true },
+      { pid: 11, parentPid: 10, createTimeMs: 400, imagePath: 'C:\\child.exe', processName: 'child.exe', available: true },
+    ], 600)
+    assert.equal(lineage.getParent('11:400'), undefined, 'PID reuse created a false parent relationship')
+    lineage.reconcileProcesses([
+      { pid: 11, parentPid: 10, createTimeMs: 400, imagePath: 'C:\\child.exe', processName: 'child.exe', available: true },
+    ], 700)
+    assert.equal(lineage.getParent('11:400'), undefined, 'invalid parent relationship reappeared after parent exit')
+    const preserved = new EdrEngine()
+    preserved.reconcileProcesses([
+      { pid: 20, parentPid: 0, createTimeMs: 100, imagePath: 'C:\\parent.exe', processName: 'parent.exe', available: true },
+      { pid: 21, parentPid: 20, createTimeMs: 200, imagePath: 'C:\\child.exe', processName: 'child.exe', available: true },
+    ], 300)
+    preserved.reconcileProcesses([
+      { pid: 21, parentPid: 20, createTimeMs: 200, imagePath: 'C:\\child.exe', processName: 'child.exe', available: true },
+    ], 400)
+    assert.equal(preserved.getParent('21:200').processKey, '20:100', 'verified parent lineage was discarded after parent exit')
 
     engine.reconcileProcesses([
       { pid: 1, parentPid: 0, createTimeMs: 1, imagePath: 'C:\\Windows\\init.exe', processName: 'init.exe', available: true },
@@ -50,6 +75,7 @@ function main() {
     ], 200)
     assert.equal(engine.getProcess('42:100').state, 'exited')
     assert.equal(engine.getProcess('42:200').state, 'running')
+    assert.equal(engine.resolveProcessKey({ schemaVersion: 1, type: 'file_read', timestampMs: 150, pid: 42 }), '42:100', 'delayed event attached to reused PID')
 
     engine.reconcileProcesses([
       { pid: 1, parentPid: 0, createTimeMs: 1, imagePath: 'C:\\Windows\\init.exe', processName: 'init.exe', available: true },
@@ -84,8 +110,9 @@ function main() {
       pid: 600,
       processName: 'drop.exe',
       target: 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\PersonalSafer',
+      action: 'blocked',
     })
-    assert(findings.some((item) => item.ruleId === 'EDR-DEF-001' && item.mode === 'block'), 'self-protection tamper was not blocked')
+    assert(findings.some((item) => item.ruleId === 'EDR-DEF-001' && item.mode === 'audit' && item.evidence.operationBlocked === true), 'self-protection result was not represented honestly')
 
     for (let i = 0; i < 3; i++) {
       findings = rules.ingest({
@@ -109,6 +136,7 @@ function main() {
       processName: 'drop.exe',
       path: 'C:\\Users\\Alice\\Documents\\secret.docx',
       action: 'blocked',
+      direction: 'outbound',
       details: { classification: 'Restricted' },
     })
     findings = rules.ingest({
@@ -121,6 +149,17 @@ function main() {
       target: '203.0.113.9:443',
     })
     assert(findings.some((item) => item.ruleId === 'EDR-EXFIL-001'), 'sensitive-file network sequence was not detected')
+
+    findings = rules.ingest({ schemaVersion: 1, type: 'network_connect', timestampMs: 8_150, processKey: '600:6000', pid: 600, target: '127.0.0.1:443' })
+    assert(!findings.some((item) => item.ruleId === 'EDR-EXFIL-001' || item.ruleId === 'EDR-NET-001'), 'loopback traffic was classified as external')
+    findings = rules.ingest({ schemaVersion: 1, type: 'network_connect', timestampMs: 8_160, processKey: '600:6000', pid: 600, target: 'files.corp.example.com:443', details: { remoteAddress: '10.20.30.40' } })
+    assert(!findings.some((item) => item.ruleId === 'EDR-EXFIL-001' || item.ruleId === 'EDR-NET-001'), 'private remote IP behind an SNI name was classified as external')
+
+    const inbound = new EdrEngine({ policy })
+    inbound.reconcileProcesses([{ pid: 601, parentPid: 1, createTimeMs: 6010, imagePath: 'C:\\Users\\Alice\\Downloads\\in.exe', processName: 'in.exe', available: true }], 6_010)
+    inbound.ingest({ schemaVersion: 1, type: 'content_scan', timestampMs: 8_000, processKey: '601:6010', pid: 601, path: 'C:\\malware.exe', action: 'blocked', direction: 'inbound' })
+    findings = inbound.ingest({ schemaVersion: 1, type: 'network_connect', timestampMs: 8_100, processKey: '601:6010', pid: 601, target: '8.8.8.8:443' })
+    assert(!findings.some((item) => item.ruleId === 'EDR-EXFIL-001'), 'inbound malware block became exfil evidence')
 
     const beforeDuplicate = rules.getFindings().filter((item) => item.ruleId === 'EDR-PROC-001').length
     rules.ingest({ schemaVersion: 1, type: 'process_start', timestampMs: 8_200, processKey: '600:6000', pid: 600, processName: 'drop.exe' })
@@ -140,6 +179,16 @@ function main() {
     excepted.enrichProcess('700:7000', { signatureTrusted: true, publisher: 'Trusted Vendor', sha256: 'a'.repeat(64) })
     findings = excepted.ingest({ schemaVersion: 1, type: 'process_start', timestampMs: 7_001, processKey: '700:7000', pid: 700, processName: 'drop.exe' })
     assert(!findings.some((item) => item.ruleId === 'EDR-PROC-001'), 'multi-attribute exception was ignored')
+
+    const unsupportedBlock = createDefaultEdrPolicy()
+    unsupportedBlock.rules.find((item) => item.id === 'EDR-PROC-001').mode = 'block'
+    assert.throws(() => new EdrEngine({ policy: unsupportedBlock }), /BLOCK_UNSUPPORTED/)
+    const unsupportedDefBlock = createDefaultEdrPolicy()
+    unsupportedDefBlock.rules.find((item) => item.id === 'EDR-DEF-001').mode = 'block'
+    assert.throws(() => new EdrEngine({ policy: unsupportedDefBlock }), /BLOCK_UNSUPPORTED/)
+    const duplicateRule = createDefaultEdrPolicy()
+    duplicateRule.rules[1].id = duplicateRule.rules[0].id
+    assert.throws(() => new EdrEngine({ policy: duplicateRule }), /INVALID/)
 
     process.stdout.write('EDR engine tests passed.\n')
   } finally {

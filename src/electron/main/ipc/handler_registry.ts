@@ -155,7 +155,6 @@ export function registerHandlers(): void {
   ipcMain.handle('edr:set-policy', (_event, policy: any) => requestBroker('edr.policy.set', {
     policy,
   }))
-  ipcMain.handle('edr:clear-findings', () => requestBroker('edr.findings.clear'))
 
   ipcMain.handle('dlp:get-status', async () => {
     let brokerError: string | null = null

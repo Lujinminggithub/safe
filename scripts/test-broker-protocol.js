@@ -1,9 +1,11 @@
 const net = require('net')
 const { spawn } = require('child_process')
-const { existsSync } = require('fs')
+const { existsSync, mkdtempSync, rmSync } = require('fs')
+const { tmpdir } = require('os')
 const { resolve } = require('path')
 
-const pipe = '\\\\.\\pipe\\PersonalSafer\\Control'
+const pipe = `\\\\.\\pipe\\PersonalSafer\\Control-Test-${process.pid}`
+const storageRoot = mkdtempSync(resolve(tmpdir(), 'personalsafer-broker-edr-'))
 
 function request(line, timeoutMs = 3000) {
   return new Promise((resolve, reject) => {
@@ -62,16 +64,32 @@ async function ensureBroker() {
 
   const electronRoot = resolve(__dirname, '..', 'src', 'electron')
   const electronExe = resolve(electronRoot, 'node_modules', 'electron', 'dist', 'electron.exe')
+  const brokerEntry = resolve(electronRoot, 'dist-electron', 'main', 'broker_entry.js')
   if (!existsSync(electronExe)) throw new Error(`Electron runtime not found: ${electronExe}`)
+  if (!existsSync(brokerEntry)) throw new Error(`Built broker entry not found: ${brokerEntry}`)
 
-  const child = spawn(electronExe, [electronRoot, '--ps-broker=1'], {
+  const child = spawn(electronExe, [brokerEntry], {
     cwd: electronRoot,
-    env: { ...process.env, PS_SYSTEM_BROKER: '1' },
-    stdio: 'ignore',
+    env: {
+      ...process.env,
+      ELECTRON_RUN_AS_NODE: '1',
+      PS_SYSTEM_BROKER: '1',
+      PS_BROKER_PIPE_PATH: pipe,
+      PS_EDR_STORAGE_ROOT: storageRoot,
+      PS_POLICY_STORAGE_ROOT: resolve(storageRoot, 'policy'),
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
   })
+  let diagnostics = ''
+  child.stdout?.on('data', (chunk) => { diagnostics += chunk.toString() })
+  child.stderr?.on('data', (chunk) => { diagnostics += chunk.toString() })
   child.once('error', () => {})
-  await waitForBroker()
+  try {
+    await waitForBroker()
+  } catch (error) {
+    throw new Error(`${error.message}; brokerExit=${child.exitCode}; output=${diagnostics.trim()}`)
+  }
   return child
 }
 
@@ -91,7 +109,7 @@ async function main() {
   const edrPolicy = await request(JSON.stringify({ version: 1, id: 'edr-policy', method: 'edr.policy.get' }))
   if (!edrPolicy.success || edrPolicy.result?.schemaVersion !== 1) throw new Error('EDR policy request failed')
   const edrClear = await request(JSON.stringify({ version: 1, id: 'edr-clear', method: 'edr.findings.clear' }))
-  if (!edrClear.success || edrClear.result?.cleared !== true) throw new Error('EDR finding clear failed')
+  if (edrClear.success || edrClear.error !== 'BROKER_METHOD_NOT_ALLOWED') throw new Error('EDR finding deletion remained exposed')
 
   const malformed = await request('{not-json')
   if (malformed.success || malformed.error !== 'INVALID_JSON') throw new Error('malformed JSON was accepted')
@@ -119,6 +137,7 @@ async function main() {
       ])
       if (ownedBroker.exitCode === null) ownedBroker.kill()
     }
+    rmSync(storageRoot, { recursive: true, force: true })
   }
 }
 

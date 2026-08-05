@@ -17,6 +17,12 @@ if (-not $nodePath) {
     Write-Host "ERROR: Node.js not found." -ForegroundColor Red
     exit 1
 }
+$npmCommand = Get-Command npm.cmd -ErrorAction SilentlyContinue
+$npxCommand = Get-Command npx.cmd -ErrorAction SilentlyContinue
+if (-not $npmCommand -or -not $npxCommand) {
+    Write-Host "ERROR: npm.cmd and npx.cmd are required for the native build." -ForegroundColor Red
+    exit 1
+}
 
 # 检查 Python (node-gyp 需要)
 $pythonPath = & where.exe python
@@ -27,11 +33,16 @@ if (-not $pythonPath) {
 # 安装依赖
 Write-Host "Installing native dependencies..." -ForegroundColor Yellow
 Push-Location $nativeDir
-npm.cmd install
+& $npmCommand.Source install
+if ($LASTEXITCODE -ne 0) {
+    Pop-Location
+    Write-Host "ERROR: Native dependency installation failed!" -ForegroundColor Red
+    exit 1
+}
 
 # 构建
 Write-Host "Building native addon..." -ForegroundColor Yellow
-npx.cmd node-gyp rebuild --directory="$nativeDir"
+& $npxCommand.Source node-gyp rebuild --directory="$nativeDir"
 
 if ($LASTEXITCODE -ne 0) {
     Write-Host "Incremental native build failed; retrying without file tracking..." -ForegroundColor Yellow

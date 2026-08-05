@@ -9,6 +9,7 @@ export interface ProcessIdentity {
   processId: number
   processName: string
   imagePath?: string
+  createTimeMs?: number
   sessionId?: number
   userSid?: string
   userName?: string
@@ -24,7 +25,7 @@ export interface ProcessIdentity {
 
 const CACHE_TTL_MS = 5 * 60_000
 const unavailableCacheTtlMs = 5_000
-const cache = new Map<number, { expiresAt: number; identity: ProcessIdentity }>()
+const cache = new Map<number, { expiresAt: number; createTimeMs?: number; identity: ProcessIdentity }>()
 const SID_CACHE_TTL_MS = 24 * 60 * 60_000
 type SidCacheEntry = { name: string; resolvedAt: number }
 let sidCache: Record<string, SidCacheEntry> | null = null
@@ -76,25 +77,27 @@ function normalizedName(value: unknown): string {
   return String(value || '').trim().toLowerCase()
 }
 
-export function resolveProcessIdentity(processId: number, expectedProcessName = ''): ProcessIdentity {
+export function resolveProcessIdentity(processId: number, expectedProcessName = '', expectedCreateTimeMs?: number): ProcessIdentity {
   const pid = Number(processId) >>> 0
   const expected = normalizedName(expectedProcessName)
   const cached = cache.get(pid)
   if (cached && cached.expiresAt > Date.now()) {
     const cachedName = normalizedName(cached.identity.processName)
-    if (!expected || !cachedName || cachedName === expected) return cached.identity
+    const sameCreation = expectedCreateTimeMs === undefined || cached.createTimeMs === expectedCreateTimeMs
+    if (sameCreation && (!expected || !cachedName || cachedName === expected)) return cached.identity
     cache.delete(pid)
   }
 
   let identity: ProcessIdentity
   try {
-    const raw = getAddon()?.dlp?.identity_resolver?.resolveProcess?.(pid)
+    const raw = getAddon()?.dlp?.identity_resolver?.resolveProcess?.(pid, expectedCreateTimeMs)
     const imagePath = typeof raw?.imagePath === 'string' ? raw.imagePath : ''
     identity = {
       available: raw?.available === true,
       processId: pid,
       processName: imagePath ? basename(imagePath) : String(expectedProcessName || ''),
       imagePath: imagePath || undefined,
+      createTimeMs: Number.isFinite(raw?.createTimeMs) && raw.createTimeMs > 0 ? Number(raw.createTimeMs) : undefined,
       sessionId: Number.isInteger(raw?.sessionId) ? Number(raw.sessionId) : undefined,
       userSid: typeof raw?.userSid === 'string' && raw.userSid ? raw.userSid : undefined,
       userName: typeof raw?.userSid === 'string' ? resolveSidName(raw.userSid) : undefined,
@@ -125,6 +128,7 @@ export function resolveProcessIdentity(processId: number, expectedProcessName = 
   }
   cache.set(pid, {
     identity,
+    createTimeMs: expectedCreateTimeMs,
     expiresAt: Date.now() + (identity.available ? CACHE_TTL_MS : unavailableCacheTtlMs),
   })
   return identity

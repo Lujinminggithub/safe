@@ -37,6 +37,18 @@ const RISKY_PARENTS = new Set([
   'chrome.exe', 'msedge.exe', 'firefox.exe', 'wechat.exe', 'weixin.exe',
   'qq.exe', 'winrar.exe', '7zfm.exe',
 ])
+const RULE_DEFINITIONS = [
+  { id: 'EDR-PROC-001', name: 'Execution from a user-writable path', severity: 'high', blockSupported: false },
+  { id: 'EDR-PROC-002', name: 'Risky application started a script host or LOLBin', severity: 'high', blockSupported: false },
+  { id: 'EDR-DEF-001', name: 'Endpoint protection tampering', severity: 'critical', blockSupported: false },
+  { id: 'EDR-RANSOM-001', name: 'Destructive file mutation burst', severity: 'critical', blockSupported: false },
+  { id: 'EDR-EXFIL-001', name: 'Sensitive file followed by external network activity', severity: 'high', blockSupported: false },
+  { id: 'EDR-NET-001', name: 'Untrusted user-writable process opened an external connection', severity: 'medium', blockSupported: false },
+] as const
+const RULE_BY_ID = new Map(RULE_DEFINITIONS.map((rule) => [rule.id, rule]))
+const SEVERITIES = new Set(['info', 'low', 'medium', 'high', 'critical'])
+const MODES = new Set(['disabled', 'audit', 'block'])
+const RESPONSES = new Set(['observe', 'alert', 'block_operation', 'quarantine', 'isolate_network'])
 
 export function createDefaultEdrPolicy(): EdrPolicy {
   const rule = (
@@ -45,7 +57,7 @@ export function createDefaultEdrPolicy(): EdrPolicy {
     severity: EdrRuleConfig['severity'],
     mode: EdrRuleConfig['mode'] = 'audit',
     response: EdrRuleConfig['response'] = 'alert',
-  ): EdrRuleConfig => ({ id, name, severity, mode, response, enabled: true, exceptions: [] })
+  ): EdrRuleConfig => ({ id, name, severity, mode, response, blockSupported: Boolean(RULE_BY_ID.get(id as any)?.blockSupported), enabled: true, exceptions: [] })
   return {
     schemaVersion: EDR_SCHEMA_VERSION,
     policyGeneration: 1,
@@ -53,12 +65,13 @@ export function createDefaultEdrPolicy(): EdrPolicy {
     ransomwareDistinctFileThreshold: 20,
     incidentCooldownMs: 30_000,
     rules: [
-      rule('EDR-PROC-001', 'Execution from a user-writable path', 'high'),
-      rule('EDR-PROC-002', 'Risky application started a script host or LOLBin', 'high'),
-      rule('EDR-DEF-001', 'Endpoint protection tampering', 'critical', 'block', 'block_operation'),
-      rule('EDR-RANSOM-001', 'Destructive file mutation burst', 'critical'),
-      rule('EDR-EXFIL-001', 'Sensitive file followed by external network activity', 'high'),
-      rule('EDR-NET-001', 'Untrusted user-writable process opened an external connection', 'medium'),
+      ...RULE_DEFINITIONS.map((definition) => rule(
+        definition.id,
+        definition.name,
+        definition.severity,
+        'audit',
+        'alert',
+      )),
     ],
   }
 }
@@ -96,11 +109,19 @@ export class EdrEngine {
 
   reconcileProcesses(snapshots: EdrProcessSnapshot[], observedAtMs = Date.now()): EdrProcessNode[] {
     const valid = snapshots
-      .filter((snapshot) => Number.isFinite(snapshot.pid) && snapshot.pid > 0 && Number.isFinite(snapshot.createTimeMs))
+      .filter((snapshot) => Number.isFinite(snapshot.pid) && snapshot.pid > 0 && Number.isFinite(snapshot.createTimeMs) && snapshot.createTimeMs > 0)
       .map((snapshot) => ({ ...snapshot, pid: Math.trunc(snapshot.pid), parentPid: Math.trunc(snapshot.parentPid || 0), createTimeMs: Math.max(0, Math.trunc(snapshot.createTimeMs)) }))
     const currentKeys = new Set(valid.map(processKey))
-    const keysByPid = new Map<number, string>()
-    for (const snapshot of valid) keysByPid.set(snapshot.pid, processKey(snapshot))
+    const snapshotsByPid = new Map(valid.map((snapshot) => [snapshot.pid, snapshot]))
+    const parentKey = (snapshot: EdrProcessSnapshot, existing?: EdrProcessNode): string | null => {
+      const parent = snapshotsByPid.get(snapshot.parentPid)
+      if (parent && parent.createTimeMs <= snapshot.createTimeMs) return processKey(parent)
+      const previousParent = existing?.parentProcessKey ? this.processes.get(existing.parentProcessKey) : undefined
+      if (previousParent && previousParent.pid === snapshot.parentPid && previousParent.createTimeMs <= snapshot.createTimeMs) return previousParent.processKey
+      return Array.from(this.processes.values())
+        .filter((candidate) => candidate.pid === snapshot.parentPid && candidate.createTimeMs <= snapshot.createTimeMs)
+        .sort((left, right) => right.createTimeMs - left.createTimeMs)[0]?.processKey || null
+    }
 
     for (const node of this.processes.values()) {
       if (node.state === 'running' && !currentKeys.has(node.processKey)) {
@@ -116,7 +137,7 @@ export class EdrEngine {
       const existing = this.processes.get(key)
       if (existing) {
         Object.assign(existing, snapshot, {
-          parentProcessKey: keysByPid.get(snapshot.parentPid) || existing.parentProcessKey,
+          parentProcessKey: parentKey(snapshot, existing),
           state: 'running',
           lastSeenMs: observedAtMs,
           exitTimeMs: null,
@@ -126,7 +147,7 @@ export class EdrEngine {
       const node: EdrProcessNode = {
         ...snapshot,
         processKey: key,
-        parentProcessKey: keysByPid.get(snapshot.parentPid) || null,
+        parentProcessKey: parentKey(snapshot),
         state: 'running',
         firstSeenMs: observedAtMs,
         lastSeenMs: observedAtMs,
@@ -136,7 +157,7 @@ export class EdrEngine {
       started.push(node)
     }
 
-    this.updateCapability('process_snapshot', 'active', `Observed ${valid.length} processes`, observedAtMs)
+    this.updateCapability('process_snapshot', 'degraded', `Polling observed ${valid.length} processes; very short-lived processes may be missed`, observedAtMs)
     this.pruneProcesses()
     return started
   }
@@ -236,13 +257,15 @@ export class EdrEngine {
       }
     }
 
+    const hasSensitiveEvidence = Boolean(observation.details?.classification) ||
+      (Array.isArray(observation.details?.matches) && observation.details.matches.length > 0)
     if (node && observation.type === 'content_scan' && observation.path &&
-        (['block', 'blocked', 'quarantine', 'quarantined'].includes(String(observation.action || '').toLowerCase()) ||
-          Boolean(observation.details?.classification))) {
+        observation.direction?.toLowerCase() === 'outbound' && hasSensitiveEvidence) {
       this.sensitiveEvidence.set(node.processKey, { timestampMs: observation.timestampMs, path: observation.path })
     }
 
-    if (node && observation.type === 'network_connect') {
+    const networkAddress = String(observation.details?.remoteAddress || target)
+    if (node && observation.type === 'network_connect' && this.isExternalTarget(networkAddress)) {
       const sensitive = this.sensitiveEvidence.get(node.processKey)
       if (sensitive && observation.timestampMs - sensitive.timestampMs <= 5 * 60_000) {
         this.evaluate('EDR-EXFIL-001', observation, node, target, {
@@ -281,6 +304,10 @@ export class EdrEngine {
     this.updateCapability(id, state, details, observedAtMs)
   }
 
+  resolveProcessKey(observation: EdrObservation): string | null {
+    return this.resolveProcess(observation)?.processKey || null
+  }
+
   private updateCapability(id: string, state: EdrCapability['state'], details: string, observedAtMs: number): void {
     const capability = this.capabilities.find((item) => item.id === id)
     if (capability) Object.assign(capability, { state, details, lastUpdatedMs: observedAtMs })
@@ -288,10 +315,16 @@ export class EdrEngine {
   }
 
   private resolveProcess(observation: EdrObservation): EdrProcessNode | undefined {
-    if (observation.processKey) return this.processes.get(observation.processKey)
+    if (observation.processKey) {
+      const node = this.processes.get(observation.processKey)
+      return node && node.createTimeMs <= observation.timestampMs &&
+        (node.exitTimeMs === null || observation.timestampMs <= node.exitTimeMs) ? node : undefined
+    }
     if (!observation.pid) return undefined
     return Array.from(this.processes.values())
-      .filter((node) => node.pid === observation.pid && node.state === 'running')
+      .filter((node) => node.pid === observation.pid &&
+        node.createTimeMs <= observation.timestampMs &&
+        (node.exitTimeMs === null || observation.timestampMs <= node.exitTimeMs))
       .sort((left, right) => right.createTimeMs - left.createTimeMs)[0]
   }
 
@@ -312,21 +345,23 @@ export class EdrEngine {
     if (previous !== undefined && observation.timestampMs - previous < this.policy.incidentCooldownMs) return
     this.incidentCooldowns.set(cooldownKey, observation.timestampMs)
 
+    const operationBlocked = ['block', 'blocked', 'quarantine', 'quarantined'].includes(String(observation.action || '').toLowerCase())
+    const effectiveBlock = rule.mode === 'block' && rule.blockSupported && operationBlocked
     const finding: EdrFinding = {
       id: `edr-${observation.timestampMs}-${++this.findingSequence}`,
       schemaVersion: EDR_SCHEMA_VERSION,
       ruleId: rule.id,
       ruleName: rule.name,
       severity: rule.severity,
-      mode: rule.mode,
-      response: rule.mode === 'block' ? rule.response : 'alert',
+      mode: effectiveBlock ? 'block' : 'audit',
+      response: effectiveBlock ? rule.response : 'alert',
       timestampMs: observation.timestampMs,
       processKey: node?.processKey || observation.processKey || null,
       pid: node?.pid || observation.pid || 0,
       processName: node?.processName || observation.processName || 'unknown',
       target,
       summary: `${rule.name}: ${target || node?.imagePath || observation.processName || 'unknown target'}`,
-      evidence: { observationType: observation.type, ...evidence },
+      evidence: { observationType: observation.type, configuredMode: rule.mode, operationBlocked, ...evidence },
       policyGeneration: this.policy.policyGeneration,
     }
     this.findings.push(finding)
@@ -351,15 +386,39 @@ export class EdrEngine {
   }
 
   private normalizePolicy(policy: EdrPolicy): EdrPolicy {
-    if (policy.schemaVersion !== EDR_SCHEMA_VERSION || !Number.isInteger(policy.policyGeneration) || policy.policyGeneration < 1) {
+    if (!policy || typeof policy !== 'object' || policy.schemaVersion !== EDR_SCHEMA_VERSION ||
+        !Number.isInteger(policy.policyGeneration) || policy.policyGeneration < 1 ||
+        !Number.isFinite(policy.ransomwareWindowMs) || !Number.isFinite(policy.ransomwareDistinctFileThreshold) ||
+        !Number.isFinite(policy.incidentCooldownMs) || !Array.isArray(policy.rules)) {
       throw new Error('EDR_POLICY_INVALID')
     }
+    if (policy.rules.length !== RULE_DEFINITIONS.length) throw new Error('EDR_POLICY_INVALID')
+    const seen = new Set<string>()
+    const rules = policy.rules.map((input) => {
+      if (!input || typeof input !== 'object' || typeof input.id !== 'string' || seen.has(input.id)) throw new Error('EDR_POLICY_INVALID')
+      seen.add(input.id)
+      const definition = RULE_BY_ID.get(input.id as any)
+      if (!definition || typeof input.name !== 'string' || typeof input.enabled !== 'boolean' ||
+          !MODES.has(input.mode) || !SEVERITIES.has(input.severity) || !RESPONSES.has(input.response) ||
+          !Array.isArray(input.exceptions)) throw new Error('EDR_POLICY_INVALID')
+      if (input.mode === 'block' && !definition.blockSupported) throw new Error(`EDR_POLICY_BLOCK_UNSUPPORTED:${input.id}`)
+      const exceptions = input.exceptions.map((exception) => {
+        if (!exception || typeof exception.id !== 'string' || !exception.id) throw new Error('EDR_POLICY_INVALID')
+        for (const field of ['processNames', 'imagePathPrefixes', 'publishers', 'sha256', 'parentProcessNames'] as const) {
+          const value = exception[field]
+          if (value !== undefined && (!Array.isArray(value) || value.some((item) => typeof item !== 'string'))) throw new Error('EDR_POLICY_INVALID')
+        }
+        return structuredClone(exception)
+      })
+      return { ...structuredClone(input), blockSupported: definition.blockSupported, exceptions }
+    })
+    if (seen.size !== RULE_DEFINITIONS.length || RULE_DEFINITIONS.some((definition) => !seen.has(definition.id))) throw new Error('EDR_POLICY_INVALID')
     return {
       ...structuredClone(policy),
       ransomwareWindowMs: Math.max(1_000, Math.min(60_000, Math.trunc(policy.ransomwareWindowMs))),
       ransomwareDistinctFileThreshold: Math.max(3, Math.min(10_000, Math.trunc(policy.ransomwareDistinctFileThreshold))),
       incidentCooldownMs: Math.max(1_000, Math.min(10 * 60_000, Math.trunc(policy.incidentCooldownMs))),
-      rules: policy.rules.map((rule) => ({ ...rule, exceptions: Array.isArray(rule.exceptions) ? rule.exceptions : [] })),
+      rules,
     }
   }
 
@@ -370,6 +429,22 @@ export class EdrEngine {
   private isUserWritable(value: string): boolean {
     const normalized = this.normalizePath(value)
     return normalized.includes('\\users\\') && USER_WRITABLE_MARKERS.some((marker) => normalized.includes(marker))
+  }
+
+  private isExternalTarget(target: string): boolean {
+    let host = target.trim().toLowerCase()
+    try {
+      if (/^[a-z][a-z0-9+.-]*:\/\//i.test(host)) host = new URL(host).hostname.toLowerCase()
+    } catch {}
+    if (host.startsWith('[')) host = host.slice(1, host.indexOf(']'))
+    else if (/^[^:]+:\d+$/.test(host)) host = host.slice(0, host.lastIndexOf(':'))
+    if (!host || host === 'localhost' || host.endsWith('.local') || !host.includes('.') && !host.includes(':')) return false
+    if (host === '::1' || host === '0.0.0.0' || host === '::') return false
+    if (/^10\./.test(host) || /^127\./.test(host) || /^169\.254\./.test(host) || /^192\.168\./.test(host)) return false
+    const private172 = /^172\.(\d+)\./.exec(host)
+    if (private172 && Number(private172[1]) >= 16 && Number(private172[1]) <= 31) return false
+    if (/^(fc|fd|fe8|fe9|fea|feb)/i.test(host.replace(/:/g, ''))) return false
+    return true
   }
 
   private pruneProcesses(): void {

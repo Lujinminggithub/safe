@@ -1,15 +1,19 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { EdrFinding, EdrPolicy } from './edr_types'
+import { EdrEngine } from './edr_engine'
 
 export class EdrStore {
   private readonly journalPath: string
   private readonly policyPath: string
+  private readonly policyBackupPath: string
   private journalCount: number
+  private policyLoadWarning = ''
 
   constructor(rootDirectory: string, private readonly maxFindings = 5000) {
     this.journalPath = join(rootDirectory, 'findings.jsonl')
     this.policyPath = join(rootDirectory, 'policy.json')
+    this.policyBackupPath = join(rootDirectory, 'policy.backup.json')
     mkdirSync(rootDirectory, { recursive: true })
     this.journalCount = this.loadFindings().length
   }
@@ -39,16 +43,31 @@ export class EdrStore {
   }
 
   loadPolicy(): EdrPolicy | undefined {
-    if (!existsSync(this.policyPath)) return undefined
-    try {
-      return JSON.parse(readFileSync(this.policyPath, 'utf8')) as EdrPolicy
-    } catch {
-      return undefined
+    this.policyLoadWarning = ''
+    const paths = [this.policyPath, this.policyBackupPath]
+    const existing = paths.filter(existsSync)
+    if (!existing.length) return undefined
+    const valid: Array<{ path: string; policy: EdrPolicy }> = []
+    for (const path of existing) {
+      try {
+        const policy = new EdrEngine({ policy: JSON.parse(readFileSync(path, 'utf8')) as EdrPolicy }).getPolicy()
+        valid.push({ path, policy })
+      } catch {}
     }
+    if (!valid.length) throw new Error('EDR_POLICY_CORRUPT')
+    valid.sort((left, right) => right.policy.policyGeneration - left.policy.policyGeneration)
+    if (valid[0].path !== this.policyPath || valid.length !== existing.length) this.policyLoadWarning = 'Recovered EDR policy from a valid redundant copy'
+    return valid[0].policy
   }
 
   savePolicy(policy: EdrPolicy): void {
-    this.atomicWrite(this.policyPath, `${JSON.stringify(policy, null, 2)}\n`)
+    const content = `${JSON.stringify(policy, null, 2)}\n`
+    this.atomicWrite(this.policyBackupPath, content)
+    this.atomicWrite(this.policyPath, content)
+  }
+
+  getPolicyLoadWarning(): string {
+    return this.policyLoadWarning
   }
 
   private rewriteFindings(findings: EdrFinding[]): void {

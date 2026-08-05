@@ -26,7 +26,7 @@ const STRING_RULE_LIMITS: Record<string, RuleLimit> = {
 let activePolicy: any = null
 
 function getPolicyDirectory(): string {
-  return join(runtimePath('userData'), 'config')
+  return process.env.PS_POLICY_STORAGE_ROOT || join(runtimePath('userData'), 'config')
 }
 
 function getPolicyPath(): string {

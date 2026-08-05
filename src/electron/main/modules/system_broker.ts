@@ -180,6 +180,7 @@ function initializeManagedStorage(quarantineRoot: string): void {
   const dataRoot = join(process.env.ProgramData || 'C:\\ProgramData', 'PersonalSafer')
   const managedDirectories = [
     join(dataRoot, 'config'),
+    join(dataRoot, 'edr'),
     join(quarantineRoot, 'OutboundStaging'),
     join(quarantineRoot, 'Blocked'),
     join(dataRoot, 'OutboundTransactions'),
@@ -300,6 +301,11 @@ function scheduleAdjudication(addon: any, kernel: any, event: any): void {
       (inboundReady ? event.channel !== 'vmware' :
         event.type !== 'file_read' || !inspectableReadChannels.has(event.channel))) return
   const scanPath = scanPathForRawPath(event.rawFileName || event.fileName)
+  const scanTimestampMs = Number(event.timestampMs) > 0
+    ? Number(event.timestampMs)
+    : (Date.parse(String(event.timestamp || '')) || Date.now())
+  const scanProcessId = Number(event.processId || event.pid) || 0
+  const scanProcessKey = edrRuntime?.resolveProcessKey(scanProcessId, scanTimestampMs) || undefined
   enqueueRealtimeScan(scanPath, async () => {
     const processIdentity = resolveProcessIdentity(
       Number(event.processId || event.pid) || 0,
@@ -338,9 +344,11 @@ function scheduleAdjudication(addon: any, kernel: any, event: any): void {
         fileName: verdict.fileName,
         processId: event.processId || event.pid || 0,
         processName: event.processName || '',
+        processKey: scanProcessKey,
         channel: event.channel || 'local',
+        direction: event.direction || (inboundReady ? 'inbound' : 'outbound'),
         timestamp: new Date().toISOString(),
-        timestampMs: Date.now(),
+        timestampMs: scanTimestampMs,
         details: {
           sha256: verdict.evidence.sha256,
           detectedType: verdict.evidence.detectedType,
@@ -359,9 +367,11 @@ function scheduleAdjudication(addon: any, kernel: any, event: any): void {
         fileName: event.fileName,
         processId: event.processId || event.pid || 0,
         processName: event.processName || '',
+        processKey: scanProcessKey,
         channel: event.channel || 'vmware',
+        direction: event.direction || 'inbound',
         timestamp: new Date().toISOString(),
-        timestampMs: Date.now(),
+        timestampMs: scanTimestampMs,
         details: { reason: verdict.reason },
       }])
     }
@@ -544,9 +554,6 @@ async function dispatch(request: BrokerRequest): Promise<any> {
       return requireEdrRuntime().getStatus()
     case 'edr.findings':
       return requireEdrRuntime().getFindings(Math.max(1, Math.min(1000, Number(request.params?.limit) || 200)))
-    case 'edr.findings.clear':
-      requireEdrRuntime().clearFindings()
-      return { cleared: true }
     case 'edr.policy.get':
       return requireEdrRuntime().getPolicy()
     case 'edr.policy.set':
@@ -564,7 +571,7 @@ function requireEdrRuntime(): EdrRuntime {
   return edrRuntime
 }
 
-function startEdrRuntime(): void {
+function startEdrRuntime(storageRoot?: string): void {
   if (edrRuntime) return
   edrRuntime = new EdrRuntime({
     processProvider: () => {
@@ -572,7 +579,8 @@ function startEdrRuntime(): void {
       if (!sensor?.enumerateProcesses) throw new Error('EDR_PROCESS_SENSOR_UNAVAILABLE')
       return sensor.enumerateProcesses()
     },
-    identityResolver: (pid, processName) => resolveProcessIdentity(pid, processName),
+    storageRoot,
+    identityResolver: (pid, processName, createTimeMs) => resolveProcessIdentity(pid, processName, createTimeMs),
   })
   edrRuntime.start()
 }
@@ -633,19 +641,32 @@ export async function startSystemBroker(): Promise<void> {
     throw new Error('SYSTEM_BROKER_REQUIRES_LOCAL_SYSTEM')
   }
   initializePolicyStore()
+  const packaged = isPackagedRuntime()
+  const edrStorageRoot = process.env.PS_EDR_STORAGE_ROOT || (packaged
+    ? join(process.env.ProgramData || 'C:\\ProgramData', 'PersonalSafer', 'edr')
+    : join(process.cwd(), '.personalsafer-dev', 'edr'))
+  if (packaged) initializeManagedStorage(brokerQuarantineRoot())
+  startEdrRuntime(edrStorageRoot)
   startedAt = Date.now()
-  brokerServer = createServer(handleConnection)
-  brokerServer.on('error', (error) => console.error('[broker] pipe error:', error))
-  await new Promise<void>((resolve, reject) => {
-    brokerServer!.once('listening', resolve)
-    brokerServer!.once('error', reject)
-    brokerServer!.listen(BROKER_PIPE_PATH)
-  })
-  console.log(`[broker] listening on ${BROKER_PIPE_PATH}`)
-  startEdrRuntime()
+  const server = createServer(handleConnection)
+  brokerServer = server
+  server.on('error', (error) => console.error('[broker] pipe error:', error))
   try {
-    if (isPackagedRuntime()) {
-      initializeManagedStorage(brokerQuarantineRoot())
+    await new Promise<void>((resolve, reject) => {
+      server.once('listening', resolve)
+      server.once('error', reject)
+      server.listen(BROKER_PIPE_PATH)
+    })
+  } catch (error) {
+    brokerServer = null
+    edrRuntime?.stop()
+    edrRuntime = null
+    try { server.close() } catch {}
+    throw error
+  }
+  console.log(`[broker] listening on ${BROKER_PIPE_PATH}`)
+  try {
+    if (packaged) {
       const cacheRestore = restoreCachedPolicyFromSource()
       if (cacheRestore.error) console.warn('[broker] policy source cache restore failed:', cacheRestore.error)
       loadAndRestore(true)

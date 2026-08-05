@@ -80,7 +80,7 @@ onMounted(() => void store.refresh())
                 <select :value="rule.mode" :aria-label="`Mode for ${rule.id}`" @change="store.setRuleMode(rule.id, ($event.target as HTMLSelectElement).value as any)">
                   <option value="disabled">Disabled</option>
                   <option value="audit">Audit</option>
-                  <option value="block">Block</option>
+                  <option v-if="rule.blockSupported" value="block">Block</option>
                 </select>
               </td>
               <td>{{ rule.response }}</td>
@@ -91,10 +91,7 @@ onMounted(() => void store.refresh())
     </section>
 
     <section class="data-section incidents">
-      <header>
-        <h2>Recent findings</h2>
-        <button type="button" :disabled="!store.findings.length" @click="store.clearFindings">Clear</button>
-      </header>
+      <header><h2>Recent findings</h2></header>
       <div class="table-wrap">
         <table>
           <thead><tr><th>Time</th><th>Severity</th><th>Rule</th><th>Process</th><th>Target</th></tr></thead>

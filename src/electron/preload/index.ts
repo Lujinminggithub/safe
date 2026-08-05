@@ -23,63 +23,13 @@ const api = {
     getFindings: (limit?: number) => ipcRenderer.invoke('edr:get-findings', limit),
     getPolicy: () => ipcRenderer.invoke('edr:get-policy'),
     setPolicy: (policy: any) => ipcRenderer.invoke('edr:set-policy', toIpcDto(policy)),
-    clearFindings: () => ipcRenderer.invoke('edr:clear-findings'),
   },
 
-  dlp: {
-    getStatus: () => ipcRenderer.invoke('dlp:get-status'),
-    loadDriver: () => ipcRenderer.invoke('dlp:load-driver'),
-    unloadDriver: () => ipcRenderer.invoke('dlp:unload-driver'),
-    getPolicy: () => ipcRenderer.invoke('dlp:get-policy'),
-    setPolicy: (policy: any) => ipcRenderer.invoke('dlp:set-policy', toIpcDto(policy)),
-    getPolicySourceStatus: () => ipcRenderer.invoke('dlp:get-policy-source-status'),
-    getEndpointControlStatus: () => ipcRenderer.invoke('dlp:get-endpoint-control-status'),
-    refreshPolicySource: () => ipcRenderer.invoke('dlp:refresh-policy-source'),
-    getQuarantineConfig: () => ipcRenderer.invoke('dlp:get-quarantine-config'),
-    setQuarantineConfig: (config: any) => ipcRenderer.invoke('dlp:set-quarantine-config', config),
-    getQuarantineCatalog: (query?: any) => ipcRenderer.invoke('dlp:get-quarantine-catalog', query),
-    getQuarantineCatalogInfo: () => ipcRenderer.invoke('dlp:get-quarantine-catalog-info'),
-    restoreQuarantineEntry: (id: number) => ipcRenderer.invoke('dlp:restore-quarantine-entry', id),
-    purgeQuarantineEntry: (id: number) => ipcRenderer.invoke('dlp:purge-quarantine-entry', id),
+  security: {
     onAlert: (callback: (alert: any) => void) => {
       const listener = (_event: Electron.IpcRendererEvent, data: any) => callback(data)
       ipcRenderer.on('dlp:alert', listener)
       return () => ipcRenderer.removeListener('dlp:alert', listener)
-    },
-  },
-
-  proxy: {
-    getStatus: () => ipcRenderer.invoke('proxy:get-status'),
-    start: (config?: any) => ipcRenderer.invoke('proxy:start', config),
-    stop: () => ipcRenderer.invoke('proxy:stop'),
-    getCertificateStatus: () => ipcRenderer.invoke('proxy:get-certificate-status'),
-    rotateCertificateAuthority: () => ipcRenderer.invoke('proxy:rotate-certificate-authority'),
-    repairCertificateAuthority: () => ipcRenderer.invoke('proxy:repair-certificate-authority'),
-    uninstallCertificateAuthority: () => ipcRenderer.invoke('proxy:uninstall-certificate-authority'),
-  },
-
-  audit: {
-    getLogs: (filters?: any) => ipcRenderer.invoke('audit:get-logs', filters),
-    getStats: () => ipcRenderer.invoke('audit:get-stats'),
-    clearLogs: () => ipcRenderer.invoke('audit:clear-logs'),
-    getDeliveryStatus: () => ipcRenderer.invoke('audit:get-delivery-status'),
-    getDeliverySinkConfig: () => ipcRenderer.invoke('audit:get-delivery-sink-config'),
-    setDeliverySinkConfig: (config: any) => ipcRenderer.invoke('audit:set-delivery-sink-config', config),
-    startDeliveryWorker: (intervalMs?: number, batchSize?: number) => ipcRenderer.invoke('audit:start-delivery-worker', intervalMs, batchSize),
-    stopDeliveryWorker: () => ipcRenderer.invoke('audit:stop-delivery-worker'),
-    clearDeliveryBackpressure: (sinkId?: string) => ipcRenderer.invoke('audit:clear-delivery-backpressure', sinkId),
-    getDeadLetterQueue: (limit?: number) => ipcRenderer.invoke('audit:get-dead-letter-queue', limit),
-    getDeadLetterRecords: (limit?: number) => ipcRenderer.invoke('audit:get-dead-letter-records', limit),
-    getDeliveredQueue: (limit?: number) => ipcRenderer.invoke('audit:get-delivered-queue', limit),
-    getDeliveredRecords: (limit?: number) => ipcRenderer.invoke('audit:get-delivered-records', limit),
-    getDeliveryCheckpoints: (limit?: number) => ipcRenderer.invoke('audit:get-delivery-checkpoints', limit),
-    getArchivedCheckpoints: (limit?: number) => ipcRenderer.invoke('audit:get-archived-checkpoints', limit),
-    getDeliveryPipelineHistory: (limit?: number) => ipcRenderer.invoke('audit:get-delivery-pipeline-history', limit),
-    requeueAbandonedEvents: (limit?: number) => ipcRenderer.invoke('audit:requeue-abandoned-events', limit),
-    clearCompletedCheckpoints: () => ipcRenderer.invoke('audit:clear-completed-checkpoints'),
-    exportDeliveryReport: (reason?: string) => ipcRenderer.invoke('audit:export-delivery-report', reason),
-    onEvent: (callback: (event: any) => void) => {
-      ipcRenderer.on('audit:event', (_event, data) => callback(data))
     },
   },
 

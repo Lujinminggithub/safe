@@ -87,7 +87,7 @@ export interface NativeAddon {
       reloadPolicy: () => any
     }
     identity_resolver?: {
-      resolveProcess: (processId: number) => any
+      resolveProcess: (processId: number, expectedCreateTimeMs?: number) => any
       resolveSidName: (sid: string) => any
     }
     endpoint_control?: {

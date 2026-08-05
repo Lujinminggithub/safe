@@ -7,7 +7,7 @@ export interface EdrRuntimeOptions {
   store?: EdrStore
   storageRoot?: string
   processProvider: () => EdrProcessSnapshot[]
-  identityResolver?: (pid: number, processName: string) => EdrProcessIdentity
+  identityResolver?: (pid: number, processName: string, createTimeMs: number) => EdrProcessIdentity
   evaluateInitialSnapshot?: boolean
 }
 
@@ -24,6 +24,8 @@ export class EdrRuntime {
     this.engine = new EdrEngine({ policy: persistedPolicy || createDefaultEdrPolicy() })
     this.engine.restoreFindings(this.store.loadFindings())
     this.engine.setCapability('finding_store', 'active', 'Bounded JSONL journal ready')
+    const policyWarning = this.store.getPolicyLoadWarning?.()
+    this.engine.setCapability('policy_store', policyWarning ? 'degraded' : 'active', policyWarning || 'Redundant atomic policy store ready')
   }
 
   start(intervalMs = 1000): void {
@@ -46,9 +48,9 @@ export class EdrRuntime {
       const evaluateStarts = this.processBaselineEstablished || this.options.evaluateInitialSnapshot === true
       this.processBaselineEstablished = true
       for (const node of started) {
-        const identity = this.options.identityResolver?.(node.pid, node.processName)
-        if (identity) this.engine.enrichProcess(node.processKey, identity)
         if (!evaluateStarts) continue
+        const identity = this.options.identityResolver?.(node.pid, node.processName, node.createTimeMs)
+        if (identity) this.engine.enrichProcess(node.processKey, identity)
         emitted.push(...this.engine.ingest({
           schemaVersion: EDR_SCHEMA_VERSION,
           type: 'process_start',
@@ -61,7 +63,7 @@ export class EdrRuntime {
       this.persist(emitted)
       return emitted
     } catch (error: any) {
-      this.engine.setCapability('process_snapshot', 'degraded', error?.message || String(error), observedAtMs)
+      this.engine.setCapability('process_snapshot', 'degraded', `Polling sensor error; short-lived process coverage is incomplete: ${error?.message || String(error)}`, observedAtMs)
       return []
     }
   }
@@ -73,6 +75,7 @@ export class EdrRuntime {
       schemaVersion: EDR_SCHEMA_VERSION,
       type: event.type,
       timestampMs: this.eventTime(event),
+      processKey: typeof event.processKey === 'string' ? event.processKey : undefined,
       pid: Number(event.processId || event.pid) || 0,
       processName: String(event.processName || 'unknown'),
       path: String(event.fileName || event.originalFileName || ''),
@@ -96,7 +99,7 @@ export class EdrRuntime {
       processName: String(event.processName || 'unknown'),
       target: host ? `${host}${port ? `:${port}` : ''}` : String(event.url || ''),
       action: String(event.action || ''),
-      details: { sourceType: event.type, url: event.url || '', protocol: event.protocol || 0 },
+      details: { sourceType: event.type, url: event.url || '', protocol: event.protocol || 0, remoteAddress: event.remoteAddress || '' },
     })
   }
 
@@ -121,6 +124,10 @@ export class EdrRuntime {
     return this.engine.getPolicy()
   }
 
+  resolveProcessKey(pid: number, timestampMs: number): string | null {
+    return this.engine.resolveProcessKey({ schemaVersion: EDR_SCHEMA_VERSION, type: 'process_start', pid, timestampMs })
+  }
+
   setPolicy(policy: EdrPolicy): EdrPolicy {
     const current = this.engine.getPolicy()
     if (policy?.policyGeneration < current.policyGeneration) throw new Error('EDR_POLICY_ROLLBACK_REJECTED')
@@ -135,7 +142,29 @@ export class EdrRuntime {
   }
 
   private ingest(observation: EdrObservation): EdrFinding[] {
-    const findings = this.engine.ingest(observation)
+    const findings: EdrFinding[] = []
+    if (observation.pid && !observation.processKey && !this.engine.resolveProcessKey(observation)) {
+      try {
+        const started = this.engine.reconcileProcesses(this.options.processProvider(), Date.now())
+        for (const node of started) {
+          const identity = this.options.identityResolver?.(node.pid, node.processName, node.createTimeMs)
+          if (identity && identity.available !== false && (!identity.createTimeMs || identity.createTimeMs === node.createTimeMs)) {
+            this.engine.enrichProcess(node.processKey, identity)
+          }
+          findings.push(...this.engine.ingest({
+            schemaVersion: EDR_SCHEMA_VERSION,
+            type: 'process_start',
+            timestampMs: Math.max(node.createTimeMs, observation.timestampMs),
+            processKey: node.processKey,
+            pid: node.pid,
+            processName: node.processName,
+          }))
+        }
+      } catch (error: any) {
+        this.engine.setCapability('process_snapshot', 'degraded', `Event-time snapshot failed: ${error?.message || String(error)}`)
+      }
+    }
+    findings.push(...this.engine.ingest(observation))
     this.persist(findings)
     return findings
   }

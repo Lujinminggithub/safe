@@ -67,11 +67,5 @@ export const useEdrStore = defineStore('edr', () => {
     await refresh()
   }
 
-  async function clearFindings() {
-    await window.saferAPI.edr.clearFindings()
-    findings.value = []
-    await refresh()
-  }
-
-  return { status, findings, policy, loading, error, statusText, refresh, setRuleMode, clearFindings }
+  return { status, findings, policy, loading, error, statusText, refresh, setRuleMode }
 })
