@@ -17,6 +17,7 @@
         "src/dlp/policy_manager.cpp",
         "src/dlp/identity_resolver.cpp",
         "src/dlp/endpoint_control.cpp",
+        "src/edr/process_sensor.cpp",
         "src/audit/file_audit.cpp",
         "src/audit/net_audit.cpp",
         "src/common/event_buffer.cpp",

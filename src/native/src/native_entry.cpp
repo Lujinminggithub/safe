@@ -44,6 +44,7 @@ Napi::Object InitNetFilterHandlerAddon(Napi::Env env, Napi::Object exports);
 Napi::Object InitPolicyManagerAddon(Napi::Env env, Napi::Object exports);
 Napi::Object InitIdentityResolverAddon(Napi::Env env, Napi::Object exports);
 Napi::Object InitEndpointControlAddon(Napi::Env env, Napi::Object exports);
+Napi::Object InitEdrProcessSensorAddon(Napi::Env env, Napi::Object exports);
 
 // Forward declarations for audit sub-module initializers.
 // "audit" is also a nested namespace (audit.file_audit, audit.net_audit).
@@ -118,6 +119,13 @@ Napi::Object InitAuditAddon(Napi::Env env, Napi::Object exports) {
     return exports;
 }
 
+Napi::Object InitEdrAddon(Napi::Env env, Napi::Object exports) {
+    Napi::Object processSensor = Napi::Object::New(env);
+    InitEdrProcessSensorAddon(env, processSensor);
+    exports.Set("process_sensor", processSensor);
+    return exports;
+}
+
 // Addon registry
 struct AddonRegistry {
     const char* name;
@@ -127,6 +135,7 @@ struct AddonRegistry {
 static const std::vector<AddonRegistry> addons = {
     {"monitor", InitMonitorAddon},
     {"dlp", InitDlpAddon},
+    {"edr", InitEdrAddon},
     {"audit", InitAuditAddon}
 };
 

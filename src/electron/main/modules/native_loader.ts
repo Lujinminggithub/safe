@@ -100,6 +100,19 @@ export interface NativeAddon {
       getForegroundProcessId: () => number
     }
   }
+  edr?: {
+    process_sensor?: {
+      enumerateProcesses: () => Array<{
+        pid: number
+        parentPid: number
+        createTimeMs: number
+        imagePath: string
+        processName: string
+        available: boolean
+        errorCode: number
+      }>
+    }
+  }
   audit: {
     file_audit: {
       logEvent: (...args: any[]) => any
