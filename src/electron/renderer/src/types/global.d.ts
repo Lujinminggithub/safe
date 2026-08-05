@@ -12,6 +12,13 @@ declare global {
         onStop: (moduleName: string) => void
         onEvent: (callback: (data: any) => void) => void
       }
+      edr: {
+        getStatus: () => Promise<any>
+        getFindings: (limit?: number) => Promise<any[]>
+        getPolicy: () => Promise<any>
+        setPolicy: (policy: any) => Promise<any>
+        clearFindings: () => Promise<{ cleared: boolean }>
+      }
       dlp: {
         getStatus: () => Promise<any>
         loadDriver: () => Promise<any>

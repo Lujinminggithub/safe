@@ -18,6 +18,14 @@ const api = {
     },
   },
 
+  edr: {
+    getStatus: () => ipcRenderer.invoke('edr:get-status'),
+    getFindings: (limit?: number) => ipcRenderer.invoke('edr:get-findings', limit),
+    getPolicy: () => ipcRenderer.invoke('edr:get-policy'),
+    setPolicy: (policy: any) => ipcRenderer.invoke('edr:set-policy', toIpcDto(policy)),
+    clearFindings: () => ipcRenderer.invoke('edr:clear-findings'),
+  },
+
   dlp: {
     getStatus: () => ipcRenderer.invoke('dlp:get-status'),
     loadDriver: () => ipcRenderer.invoke('dlp:load-driver'),

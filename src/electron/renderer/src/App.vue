@@ -1,24 +1,17 @@
 <script setup lang="ts">
+import { onMounted, onUnmounted, ref } from 'vue'
 import SystemDashboard from '@/components/dashboard/SystemDashboard.vue'
-import DlpStatus from '@/components/dlp/DlpStatus.vue'
-import AuditLog from '@/components/audit/FileAuditLog.vue'
+import EdrStatus from '@/components/edr/EdrStatus.vue'
 import AppErrorDialog from '@/components/common/AppErrorDialog.vue'
-import { useMonitorStore } from '@/stores/monitor'
-import { useDlpStore } from '@/stores/dlp'
-import { useAuditStore } from '@/stores/audit'
-import { ref, onMounted, onUnmounted } from 'vue'
+import { useEdrStore } from '@/stores/edr'
 
-const activeTab = ref<'monitor' | 'dlp' | 'audit'>('monitor')
-
-const monitorStore = useMonitorStore()
-const dlpStore = useDlpStore()
-const auditStore = useAuditStore()
-
-let refreshTimer: ReturnType<typeof setInterval> | null = null
-let removeAlertListener: (() => void) | null = null
+const activeTab = ref<'monitor' | 'edr'>('edr')
+const edrStore = useEdrStore()
 const alertOpen = ref(false)
 const alertTitle = ref('')
 const alertMessage = ref('')
+let refreshTimer: ReturnType<typeof setInterval> | null = null
+let removeAlertListener: (() => void) | null = null
 
 function closeWindow() {
   window.saferAPI.app.closeWindow()
@@ -26,205 +19,70 @@ function closeWindow() {
 
 onMounted(() => {
   removeAlertListener = window.saferAPI.dlp.onAlert((alert) => {
-    alertTitle.value = alert?.title || 'DLP 拦截提示'
-    alertMessage.value = alert?.message || alert?.details || '操作已被安全策略阻止。'
+    alertTitle.value = alert?.title || 'Endpoint protection alert'
+    alertMessage.value = alert?.message || alert?.details || 'PersonalSafer blocked an operation according to endpoint policy.'
     alertOpen.value = true
   })
-  // 启动监控数据自动刷新
-  refreshTimer = setInterval(async () => {
-    if (activeTab.value === 'monitor') {
-      await monitorStore.refreshAll()
-    }
-  }, 2000)
-
-  // 加载DLP状态
-  dlpStore.loadStatus()
+  void edrStore.refresh()
+  refreshTimer = setInterval(() => {
+    if (activeTab.value === 'edr') void edrStore.refresh()
+  }, 3000)
 })
 
 onUnmounted(() => {
   removeAlertListener?.()
-  removeAlertListener = null
-  if (refreshTimer) {
-    clearInterval(refreshTimer)
-  }
+  if (refreshTimer) clearInterval(refreshTimer)
 })
 </script>
 
 <template>
   <div class="app-container">
-    <!-- 顶部导航栏 -->
     <header class="app-header">
       <div class="header-left">
-        <span class="app-icon">🛡️</span>
-        <h1 class="app-title">PersonalSafer</h1>
-        <span class="app-version">v1.0.0.1</span>
+        <span class="product-mark" aria-hidden="true">PS</span>
+        <h1>PersonalSafer</h1>
+        <span class="edition">EDR</span>
+        <span class="version">v1.0.0.1</span>
       </div>
-      <nav class="header-tabs">
-        <button
-          class="tab-btn"
-          :class="{ active: activeTab === 'monitor' }"
-          @click="activeTab = 'monitor'"
-        >
-          <span class="tab-icon">📊</span>
-          系统监控
-        </button>
-        <button
-          class="tab-btn"
-          :class="{ active: activeTab === 'dlp' }"
-          @click="activeTab = 'dlp'"
-        >
-          <span class="tab-icon">🔒</span>
-          DLP 防护
-        </button>
-        <button
-          class="tab-btn"
-          :class="{ active: activeTab === 'audit' }"
-          @click="activeTab = 'audit'"
-        >
-          <span class="tab-icon">📋</span>
-          审计日志
-        </button>
+      <nav class="header-tabs" aria-label="Primary views">
+        <button :class="{ active: activeTab === 'edr' }" type="button" @click="activeTab = 'edr'">Endpoint security</button>
+        <button :class="{ active: activeTab === 'monitor' }" type="button" @click="activeTab = 'monitor'">System health</button>
       </nav>
       <div class="header-right">
-        <span class="status-text">{{ dlpStore.statusText }}</span>
-        <button class="window-close" type="button" title="关闭" aria-label="关闭" @click="closeWindow">×</button>
+        <span :class="['runtime-state', { error: edrStore.error }]">{{ edrStore.statusText }}</span>
+        <button class="window-close" type="button" title="Close" aria-label="Close" @click="closeWindow">×</button>
       </div>
     </header>
-
-    <!-- 主内容区 -->
     <main class="app-main">
-      <SystemDashboard v-if="activeTab === 'monitor'" />
-      <DlpStatus v-else-if="activeTab === 'dlp'" />
-      <AuditLog v-else-if="activeTab === 'audit'" />
+      <EdrStatus v-if="activeTab === 'edr'" />
+      <SystemDashboard v-else />
     </main>
-    <AppErrorDialog
-      :open="alertOpen"
-      :title="alertTitle"
-      :message="alertMessage"
-      @close="alertOpen = false"
-    />
+    <AppErrorDialog :open="alertOpen" :title="alertTitle" :message="alertMessage" @close="alertOpen = false" />
   </div>
 </template>
 
 <style scoped>
-.app-container {
-  display: flex;
-  flex-direction: column;
-  height: 100vh;
-  background: #0f0f23;
-  color: #e0e0e0;
-}
-
-.app-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  min-height: 52px;
-  padding: 0 0 0 20px;
-  background: #1a1a2e;
-  border-bottom: 1px solid #2a2a4a;
-  flex-shrink: 0;
-  -webkit-app-region: drag;
-}
-
-.header-left {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.app-icon {
-  font-size: 24px;
-}
-
-.app-title {
-  font-size: 18px;
-  font-weight: 600;
-  color: #00d4ff;
-}
-
-.app-version {
-  font-size: 12px;
-  color: #888;
-  background: #2a2a4a;
-  padding: 2px 8px;
-  border-radius: 10px;
-}
-
-.header-tabs {
-  display: flex;
-  gap: 4px;
-  -webkit-app-region: no-drag;
-}
-
-.tab-btn {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 16px;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: #aaa;
-  cursor: pointer;
-  font-size: 14px;
-  transition: all 0.2s;
-}
-
-.tab-btn:hover {
-  background: #2a2a4a;
-  color: #ddd;
-}
-
-.tab-btn.active {
-  background: #00d4ff;
-  color: #1a1a2e;
-  font-weight: 500;
-}
-
-.tab-icon {
-  font-size: 16px;
-}
-
-.header-right {
-  align-self: stretch;
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  -webkit-app-region: no-drag;
-}
-
-.status-text {
-  font-size: 13px;
-  color: #888;
-}
-
-.window-close {
-  width: 48px;
-  height: 100%;
-  min-height: 52px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: #a8b0c2;
-  cursor: pointer;
-  font-size: 24px;
-  line-height: 1;
-}
-
-.window-close:hover {
-  background: #c42b3a;
-  color: #fff;
-}
-
-.window-close:focus-visible {
-  outline: 2px solid #59c2df;
-  outline-offset: -3px;
-}
-
-.app-main {
-  flex: 1;
-  overflow-y: auto;
-  padding: 20px;
+.app-container { display: flex; flex-direction: column; height: 100vh; background: #0b121d; color: #dce5ee; }
+.app-header { min-height: 52px; display: grid; grid-template-columns: minmax(240px, 1fr) auto minmax(240px, 1fr); align-items: stretch; padding-left: 16px; background: #111a28; border-bottom: 1px solid #2b394b; -webkit-app-region: drag; }
+.header-left, .header-right { display: flex; align-items: center; gap: 9px; }
+.header-left h1 { margin: 0; color: #eef5fa; font-size: 16px; font-weight: 650; letter-spacing: 0; }
+.product-mark { width: 28px; height: 28px; display: grid; place-items: center; border: 1px solid #3e8ba3; color: #67c4dc; font-size: 10px; font-weight: 750; }
+.edition { padding: 2px 6px; background: #214f45; color: #7ee0bd; font-size: 10px; font-weight: 700; }
+.version { color: #718194; font-size: 11px; }
+.header-tabs { display: flex; align-items: stretch; -webkit-app-region: no-drag; }
+.header-tabs button { min-width: 128px; padding: 0 18px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: #8797a9; cursor: pointer; }
+.header-tabs button:hover { color: #dce5ee; background: #172333; }
+.header-tabs button.active { border-bottom-color: #4bb7d1; color: #eef8fb; background: #142332; }
+.header-right { justify-content: flex-end; gap: 14px; -webkit-app-region: no-drag; }
+.runtime-state { color: #72d5b1; font-size: 12px; }
+.runtime-state.error { color: #ee7b84; }
+.window-close { width: 48px; align-self: stretch; border: 0; background: transparent; color: #9dacbc; cursor: pointer; font-size: 23px; }
+.window-close:hover { background: #c42b3a; color: #fff; }
+.window-close:focus-visible, .header-tabs button:focus-visible { outline: 2px solid #59c2df; outline-offset: -3px; }
+.app-main { flex: 1; min-height: 0; overflow-y: auto; padding: 16px; }
+@media (max-width: 760px) {
+  .app-header { grid-template-columns: 1fr auto; }
+  .header-tabs { grid-row: 2; grid-column: 1 / -1; height: 42px; justify-content: center; border-top: 1px solid #202d3d; }
+  .runtime-state, .version { display: none; }
 }
 </style>
