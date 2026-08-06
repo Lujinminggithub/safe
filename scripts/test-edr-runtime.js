@@ -12,6 +12,7 @@ const sources = [
   'edr_types.ts',
   'edr_engine.ts',
   'edr_store.ts',
+  'edr_event_store.ts',
   'edr_runtime.ts',
 ].map((name) => join(electronRoot, 'main', 'modules', name))
 
@@ -30,13 +31,14 @@ function compileRuntime() {
   if (result.status !== 0) throw new Error(`EDR runtime compilation failed:\n${result.stdout}${result.stderr}`)
 }
 
-function main() {
+async function main() {
   const storageRoot = mkdtempSync(join(tmpdir(), 'personalsafer-edr-'))
   try {
     assert(existsSync(sources[2]), 'edr_store.ts is missing')
     assert(existsSync(sources[3]), 'edr_runtime.ts is missing')
     compileRuntime()
     const { EdrStore } = require(join(outputRoot, 'edr_store.js'))
+    const { EdrEventStore } = require(join(outputRoot, 'edr_event_store.js'))
     const { EdrRuntime } = require(join(outputRoot, 'edr_runtime.js'))
     const { createDefaultEdrPolicy } = require(join(outputRoot, 'edr_engine.js'))
 
@@ -50,8 +52,12 @@ function main() {
       errorCode: 0,
     }]
     const store = new EdrStore(storageRoot, 3)
+    const eventRoot = join(storageRoot, 'events')
+    const eventStore = new EdrEventStore(eventRoot)
     const runtime = new EdrRuntime({
       store,
+      eventStore,
+      storageRoot,
       processProvider: () => snapshots,
       identityResolver: (pid, name, createTimeMs) => {
         assert.equal(createTimeMs, 9_000)
@@ -73,8 +79,12 @@ function main() {
       remoteAddress: '203.0.113.8', remotePort: 443, timestampMs: 11_100,
     })
     assert(networkFindings.some((item) => item.ruleId === 'EDR-EXFIL-001'), 'file/network correlation was not detected')
+    await eventStore.flush()
+    const replayedEvents = new EdrEventStore(eventRoot).replay()
+    assert(replayedEvents.some((item) => item.observation.type === 'content_scan'), 'observations did not survive runtime restart')
+    assert(runtime.getStatus().capabilities.some((item) => item.id === 'event_store' && item.state === 'active'), 'event store health was not exposed')
 
-    const reloaded = new EdrRuntime({ store: new EdrStore(storageRoot, 3), processProvider: () => [] })
+    const reloaded = new EdrRuntime({ store: new EdrStore(storageRoot, 3), storageRoot, processProvider: () => [] })
     assert(reloaded.getFindings().some((item) => item.ruleId === 'EDR-EXFIL-001'), 'journal findings did not survive restart')
 
     const policy = createDefaultEdrPolicy()
@@ -97,6 +107,7 @@ function main() {
     const baselineStore = new EdrStore(join(storageRoot, 'baseline'), 3)
     const baselineRuntime = new EdrRuntime({
       store: baselineStore,
+      storageRoot: join(storageRoot, 'baseline'),
       processProvider: () => snapshots,
       identityResolver: () => ({ signatureTrusted: false }),
     })
@@ -117,6 +128,7 @@ function main() {
     }
     const resilientRuntime = new EdrRuntime({
       store: failingStore,
+      storageRoot: join(storageRoot, 'resilient'),
       processProvider: () => snapshots,
       identityResolver: () => ({ signatureTrusted: false }),
       evaluateInitialSnapshot: true,
@@ -157,6 +169,7 @@ function main() {
     })
     const kernelRuntime = new EdrRuntime({
       store: new EdrStore(join(storageRoot, 'kernel-processes'), 3),
+      storageRoot: join(storageRoot, 'kernel-processes'),
       processProvider: () => [],
       identityResolver: () => ({ signatureTrusted: false }),
     })
@@ -188,4 +201,7 @@ function main() {
   }
 }
 
-main()
+main().catch((error) => {
+  console.error(error)
+  process.exitCode = 1
+})

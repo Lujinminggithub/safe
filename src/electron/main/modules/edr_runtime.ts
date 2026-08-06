@@ -1,10 +1,12 @@
 import { join, win32 } from 'node:path'
 import { EdrEngine, createDefaultEdrPolicy } from './edr_engine'
+import { EdrEventStore } from './edr_event_store'
 import { EdrStore } from './edr_store'
 import { EDR_SCHEMA_VERSION, type EdrFinding, type EdrObservation, type EdrObservationType, type EdrPolicy, type EdrProcessIdentity, type EdrProcessSnapshot, type EdrStatus, type EdrTransportEvent, type EdrTransportRecord } from './edr_types'
 
 export interface EdrRuntimeOptions {
   store?: EdrStore
+  eventStore?: EdrEventStore
   storageRoot?: string
   processProvider: () => EdrProcessSnapshot[]
   identityResolver?: (pid: number, processName: string, createTimeMs: number) => EdrProcessIdentity
@@ -14,6 +16,7 @@ export interface EdrRuntimeOptions {
 export class EdrRuntime {
   private readonly engine: EdrEngine
   private readonly store: EdrStore
+  private readonly eventStore: EdrEventStore
   private timer: NodeJS.Timeout | null = null
   private processBaselineEstablished = false
   private kernelProcessLifecycleActive = false
@@ -21,12 +24,14 @@ export class EdrRuntime {
   constructor(private readonly options: EdrRuntimeOptions) {
     const storageRoot = options.storageRoot || join(process.env.ProgramData || 'C:\\ProgramData', 'PersonalSafer', 'edr')
     this.store = options.store || new EdrStore(storageRoot)
+    this.eventStore = options.eventStore || new EdrEventStore(join(storageRoot, 'events'))
     const persistedPolicy = this.store.loadPolicy()
     this.engine = new EdrEngine({ policy: persistedPolicy || createDefaultEdrPolicy() })
     this.engine.restoreFindings(this.store.loadFindings())
     this.engine.setCapability('finding_store', 'active', 'Bounded JSONL journal ready')
     const policyWarning = this.store.getPolicyLoadWarning?.()
     this.engine.setCapability('policy_store', policyWarning ? 'degraded' : 'active', policyWarning || 'Redundant atomic policy store ready')
+    this.syncEventStoreCapability()
   }
 
   start(intervalMs = 1000): void {
@@ -39,6 +44,7 @@ export class EdrRuntime {
   stop(): void {
     if (this.timer) clearInterval(this.timer)
     this.timer = null
+    void this.eventStore.close()
   }
 
   pollProcesses(observedAtMs = Date.now()): EdrFinding[] {
@@ -55,14 +61,18 @@ export class EdrRuntime {
         if (!evaluateStarts) continue
         const identity = this.options.identityResolver?.(node.pid, node.processName, node.createTimeMs)
         if (identity) this.engine.enrichProcess(node.processKey, identity)
-        emitted.push(...this.engine.ingest({
+        const observation: EdrObservation = {
           schemaVersion: EDR_SCHEMA_VERSION,
           type: 'process_start',
           timestampMs: observedAtMs,
           processKey: node.processKey,
           pid: node.pid,
           processName: node.processName,
-        }))
+        }
+        const sequence = this.persistObservation(observation)
+        const produced = this.engine.ingest(observation)
+        this.attachEventSequence(produced, sequence)
+        emitted.push(...produced)
       }
       this.persist(emitted)
       return emitted
@@ -209,6 +219,7 @@ export class EdrRuntime {
   }
 
   getStatus(): EdrStatus {
+    this.syncEventStoreCapability()
     return this.engine.getStatus()
   }
 
@@ -256,20 +267,27 @@ export class EdrRuntime {
           if (identity && identity.available !== false && (!identity.createTimeMs || identity.createTimeMs === node.createTimeMs)) {
             this.engine.enrichProcess(node.processKey, identity)
           }
-          findings.push(...this.engine.ingest({
+          const processObservation: EdrObservation = {
             schemaVersion: EDR_SCHEMA_VERSION,
             type: 'process_start',
             timestampMs: Math.max(node.createTimeMs, observation.timestampMs),
             processKey: node.processKey,
             pid: node.pid,
             processName: node.processName,
-          }))
+          }
+          const sequence = this.persistObservation(processObservation)
+          const produced = this.engine.ingest(processObservation)
+          this.attachEventSequence(produced, sequence)
+          findings.push(...produced)
         }
       } catch (error: any) {
         this.engine.setCapability('process_snapshot', 'degraded', `Event-time snapshot failed: ${error?.message || String(error)}`)
       }
     }
-    findings.push(...this.engine.ingest(observation))
+    const sequence = this.persistObservation(observation)
+    const produced = this.engine.ingest(observation)
+    this.attachEventSequence(produced, sequence)
+    findings.push(...produced)
     this.persist(findings)
     return findings
   }
@@ -282,6 +300,23 @@ export class EdrRuntime {
     } catch (error: any) {
       this.engine.setCapability('finding_store', 'degraded', error?.message || String(error))
     }
+  }
+
+  private persistObservation(observation: EdrObservation): string {
+    const result = this.eventStore.enqueue(observation)
+    this.syncEventStoreCapability()
+    return result.accepted ? result.sequence : ''
+  }
+
+  private attachEventSequence(findings: EdrFinding[], sequence: string): void {
+    if (!sequence) return
+    for (const finding of findings) finding.evidence = { ...finding.evidence, eventSequence: sequence }
+  }
+
+  private syncEventStoreCapability(): void {
+    const health = this.eventStore.health()
+    this.engine.setCapability('event_store', health.state,
+      `${health.details}; queued=${health.queued}; dropped=${health.dropped}; lastSequence=${health.lastSequence}`)
   }
 
   private eventTime(event: any): number {
