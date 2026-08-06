@@ -20,6 +20,7 @@
         "src/edr/process_sensor.cpp",
         "src/edr/event_reader.cpp",
         "src/edr/local_sensor.cpp",
+        "src/edr/response_executor.cpp",
         "src/audit/file_audit.cpp",
         "src/audit/net_audit.cpp",
         "src/common/event_buffer.cpp",

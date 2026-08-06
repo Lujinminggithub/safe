@@ -1,0 +1,50 @@
+const { strict: assert } = require('assert')
+const { existsSync, readFileSync } = require('fs')
+const { join, resolve } = require('path')
+
+const root = resolve(__dirname, '..')
+const header = join(root, 'src', 'native', 'src', 'edr', 'response_executor.h')
+const source = join(root, 'src', 'native', 'src', 'edr', 'response_executor.cpp')
+const binding = join(root, 'src', 'native', 'binding.gyp')
+const entry = join(root, 'src', 'native', 'src', 'native_entry.cpp')
+const loader = join(root, 'src', 'electron', 'main', 'modules', 'native_loader.ts')
+
+assert(existsSync(header), 'native response executor header is missing')
+assert(existsSync(source), 'native response executor source is missing')
+const text = readFileSync(source, 'utf8')
+assert(text.includes('Napi::AsyncWorker'), 'process response runs on the Node main thread')
+assert(text.includes('GetProcessTimes'), 'process creation time is not revalidated')
+assert(text.includes('GetCurrentProcessId'), 'current process self-protection is missing')
+assert(text.includes('kMaxTargets = 256'), 'target count is not bounded')
+assert(text.includes('kMaxDeadlineMs = 10000'), 'response deadline is not bounded')
+assert(text.includes('SuspendThread') && text.includes('ResumeThread'), 'transactional thread suspension is missing')
+assert(text.includes('TerminateProcess'), 'guarded termination is missing')
+assert(text.includes('QueryFullProcessImageNameW'), 'PersonalSafer process self-protection is missing')
+assert(readFileSync(binding, 'utf8').includes('src/edr/response_executor.cpp'), 'response executor is absent from native build')
+assert(readFileSync(entry, 'utf8').includes('InitEdrResponseExecutorAddon'), 'response executor is absent from addon registry')
+const loaderText = readFileSync(loader, 'utf8')
+assert(loaderText.includes('executeProcessAction'), 'Electron native contract does not expose process response')
+
+async function main() {
+  const addonPath = join(root, 'src', 'native', 'build', 'Release', 'personal_safer.node')
+  if (existsSync(addonPath)) {
+    const addon = require(addonPath)
+    const execute = addon.edr?.response_executor?.executeProcessAction
+    assert.equal(typeof execute, 'function', 'built addon is stale')
+    const self = addon.edr.process_sensor.enumerateProcesses().find((item) => item.pid === process.pid)
+    assert(self?.createTimeMs > 0, 'current process identity was unavailable for self-protection smoke')
+    const protectedResult = await execute({ action: 'terminate', targets: [{ pid: process.pid, createTimeMs: self.createTimeMs }], deadlineMs: 1000 })
+    assert.equal(protectedResult.success, false)
+    assert.equal(protectedResult.results[0].matched, false)
+    assert.equal(protectedResult.results[0].win32Error, 5)
+    const missing = await execute({ action: 'terminate', targets: [{ pid: 0xffffffff - 1, createTimeMs: 1 }], deadlineMs: 1000 })
+    assert.equal(missing.success, false)
+    assert.equal(missing.results[0].matched, false)
+  }
+  process.stdout.write('EDR native response contract passed.\n')
+}
+
+main().catch((error) => {
+  console.error(error)
+  process.exitCode = 1
+})

@@ -116,6 +116,16 @@ export interface NativeAddon {
         errorCode: number
       }>
     }
+    response_executor?: {
+      executeProcessAction: (input: {
+        action: 'suspend' | 'resume' | 'terminate'
+        targets: Array<{ pid: number; createTimeMs: number }>
+        deadlineMs: number
+      }) => Promise<{
+        success: boolean
+        results: Array<{ pid: number; matched: boolean; win32Error: number }>
+      }>
+    }
     event_reader?: {
       decodeEventPayload: (payload: Buffer) => {
         records: Array<Record<string, unknown>>
