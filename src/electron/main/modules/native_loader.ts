@@ -112,6 +112,40 @@ export interface NativeAddon {
         errorCode: number
       }>
     }
+    event_reader?: {
+      readEventBatch: () => {
+        available: boolean
+        errorCode: number
+        events: Array<{
+          type: number
+          priority: number
+          outcome: number
+          flags: number
+          sequence: string
+          monotonicTime100ns: string
+          wallClockTime100ns: string
+          processCreateTime100ns: string
+          processId: number
+          parentProcessId: number
+          policyGeneration: number
+          bootIdHash: string
+          payload: Buffer
+        }>
+      }
+      getQueueStats: () => {
+        available: boolean
+        errorCode: number
+        criticalDepth?: number
+        criticalCapacity?: number
+        criticalDropped?: string
+        criticalHighWater?: number
+        normalDepth?: number
+        normalCapacity?: number
+        normalDropped?: string
+        normalHighWater?: number
+        lastSequence?: string
+      }
+    }
   }
   audit: {
     file_audit: {

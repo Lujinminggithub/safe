@@ -27,6 +27,7 @@ struct KernelCommState {
 };
 
 Napi::Object InitKernelCommAddon(Napi::Env env, Napi::Object exports);
+HANDLE GetKernelDeviceHandle();
 Napi::Value ConnectToDevice(const Napi::CallbackInfo& info);
 Napi::Value DisconnectFromDevice(const Napi::CallbackInfo& info);
 Napi::Value GetConnectionState(const Napi::CallbackInfo& info);

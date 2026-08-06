@@ -17,6 +17,10 @@
 
 static KernelCommState g_commState;
 
+HANDLE GetKernelDeviceHandle() {
+    return g_commState.isConnected ? g_commState.deviceHandle : INVALID_HANDLE_VALUE;
+}
+
 // 设备符号链接路径：\\.\PersonalSafer
 static const wchar_t* kDevicePath = L"\\\\.\\PersonalSafer";
 static const wchar_t* kPipePath = L"\\\\.\\pipe\\PersonalSafer\\Control";

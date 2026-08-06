@@ -18,6 +18,7 @@
         "src/dlp/identity_resolver.cpp",
         "src/dlp/endpoint_control.cpp",
         "src/edr/process_sensor.cpp",
+        "src/edr/event_reader.cpp",
         "src/audit/file_audit.cpp",
         "src/audit/net_audit.cpp",
         "src/common/event_buffer.cpp",
@@ -63,6 +64,7 @@
       "target_name": "PersonalSaferBroker",
       "type": "executable",
       "sources": ["src/broker/service_main.cpp"],
+      "include_dirs": ["../shared"],
       "conditions": [
         ["OS=='win'", {
           "libraries": ["-ladvapi32.lib", "-lfltlib.lib"],
