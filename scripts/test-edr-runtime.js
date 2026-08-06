@@ -13,6 +13,7 @@ const sources = [
   'edr_engine.ts',
   'edr_store.ts',
   'edr_event_store.ts',
+  'edr_incident_store.ts',
   'edr_runtime.ts',
 ].map((name) => join(electronRoot, 'main', 'modules', name))
 
@@ -39,6 +40,7 @@ async function main() {
     compileRuntime()
     const { EdrStore } = require(join(outputRoot, 'edr_store.js'))
     const { EdrEventStore } = require(join(outputRoot, 'edr_event_store.js'))
+    const { EdrIncidentStore } = require(join(outputRoot, 'edr_incident_store.js'))
     const { EdrRuntime } = require(join(outputRoot, 'edr_runtime.js'))
     const { createDefaultEdrPolicy } = require(join(outputRoot, 'edr_engine.js'))
 
@@ -57,6 +59,7 @@ async function main() {
     const runtime = new EdrRuntime({
       store,
       eventStore,
+      incidentStore: new EdrIncidentStore(join(storageRoot, 'incidents'), { now: () => 30_000 }),
       storageRoot,
       processProvider: () => snapshots,
       identityResolver: (pid, name, createTimeMs) => {
@@ -79,13 +82,29 @@ async function main() {
       remoteAddress: '203.0.113.8', remotePort: 443, timestampMs: 11_100,
     })
     assert(networkFindings.some((item) => item.ruleId === 'EDR-EXFIL-001'), 'file/network correlation was not detected')
+    assert(runtime.getIncidents().some((item) => item.findingIds.includes(networkFindings[0].id)), 'finding was not aggregated into an incident')
+    runtime.checkpoint()
     await eventStore.flush()
     const replayedEvents = new EdrEventStore(eventRoot).replay()
     assert(replayedEvents.some((item) => item.observation.type === 'content_scan'), 'observations did not survive runtime restart')
     assert(runtime.getStatus().capabilities.some((item) => item.id === 'event_store' && item.state === 'active'), 'event store health was not exposed')
 
-    const reloaded = new EdrRuntime({ store: new EdrStore(storageRoot, 3), storageRoot, processProvider: () => [] })
+    const reloaded = new EdrRuntime({
+      store: new EdrStore(storageRoot, 3), storageRoot, processProvider: () => [],
+      incidentStore: new EdrIncidentStore(join(storageRoot, 'incidents'), { now: () => 30_000 }),
+    })
     assert(reloaded.getFindings().some((item) => item.ruleId === 'EDR-EXFIL-001'), 'journal findings did not survive restart')
+    assert(reloaded.getIncidents().some((item) => item.findingIds.includes(networkFindings[0].id)), 'incidents did not survive restart')
+    assert.equal(reloaded.resolveProcessKey(900, 12_000), '900:9000', 'process checkpoint did not survive restart')
+
+    const findingCorruptRoot = join(storageRoot, 'finding-corruption')
+    const redundantFindings = new EdrStore(findingCorruptRoot, 3)
+    redundantFindings.appendFindings(networkFindings)
+    writeFileSync(join(findingCorruptRoot, 'findings.json'), '{broken', 'utf8')
+    const recoveredFindings = new EdrStore(findingCorruptRoot, 3)
+    assert.equal(recoveredFindings.loadFindings().length, networkFindings.length, 'finding backup did not recover corrupt primary')
+    writeFileSync(join(findingCorruptRoot, 'findings.backup.json'), '{broken', 'utf8')
+    assert.throws(() => new EdrStore(findingCorruptRoot, 3), /EDR_FINDING_STORE_CORRUPT/)
 
     const policy = createDefaultEdrPolicy()
     policy.policyGeneration = 2

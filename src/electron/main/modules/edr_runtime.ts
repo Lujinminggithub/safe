@@ -1,12 +1,14 @@
 import { join, win32 } from 'node:path'
 import { EdrEngine, createDefaultEdrPolicy } from './edr_engine'
 import { EdrEventStore } from './edr_event_store'
+import { EdrIncidentStore } from './edr_incident_store'
 import { EdrStore } from './edr_store'
-import { EDR_SCHEMA_VERSION, type EdrFinding, type EdrObservation, type EdrObservationType, type EdrPolicy, type EdrProcessIdentity, type EdrProcessSnapshot, type EdrStatus, type EdrTransportEvent, type EdrTransportRecord } from './edr_types'
+import { EDR_SCHEMA_VERSION, type EdrCheckpoint, type EdrFinding, type EdrIncident, type EdrObservation, type EdrObservationType, type EdrPolicy, type EdrProcessIdentity, type EdrProcessSnapshot, type EdrStatus, type EdrTransportEvent, type EdrTransportRecord } from './edr_types'
 
 export interface EdrRuntimeOptions {
   store?: EdrStore
   eventStore?: EdrEventStore
+  incidentStore?: EdrIncidentStore
   storageRoot?: string
   processProvider: () => EdrProcessSnapshot[]
   identityResolver?: (pid: number, processName: string, createTimeMs: number) => EdrProcessIdentity
@@ -17,21 +19,33 @@ export class EdrRuntime {
   private readonly engine: EdrEngine
   private readonly store: EdrStore
   private readonly eventStore: EdrEventStore
+  private readonly incidentStore: EdrIncidentStore
   private timer: NodeJS.Timeout | null = null
   private processBaselineEstablished = false
   private kernelProcessLifecycleActive = false
+  private changesSinceCheckpoint = 0
+  private lastCheckpointMs = 0
 
   constructor(private readonly options: EdrRuntimeOptions) {
     const storageRoot = options.storageRoot || join(process.env.ProgramData || 'C:\\ProgramData', 'PersonalSafer', 'edr')
     this.store = options.store || new EdrStore(storageRoot)
     this.eventStore = options.eventStore || new EdrEventStore(join(storageRoot, 'events'))
+    this.incidentStore = options.incidentStore || new EdrIncidentStore(join(storageRoot, 'incidents'))
     const persistedPolicy = this.store.loadPolicy()
     this.engine = new EdrEngine({ policy: persistedPolicy || createDefaultEdrPolicy() })
     this.engine.restoreFindings(this.store.loadFindings())
-    this.engine.setCapability('finding_store', 'active', 'Bounded JSONL journal ready')
+    const checkpoint = this.incidentStore.loadCheckpoint()
+    if (checkpoint) {
+      this.engine.restoreProcesses(checkpoint.processNodes)
+      this.lastCheckpointMs = checkpoint.createdAtMs
+    }
+    const findingWarning = this.store.getFindingLoadWarning?.()
+    this.engine.setCapability('finding_store', findingWarning ? 'degraded' : 'active', findingWarning || 'Redundant bounded finding store ready')
     const policyWarning = this.store.getPolicyLoadWarning?.()
     this.engine.setCapability('policy_store', policyWarning ? 'degraded' : 'active', policyWarning || 'Redundant atomic policy store ready')
     this.syncEventStoreCapability()
+    const incidentHealth = this.incidentStore.health()
+    this.engine.setCapability('incident_store', incidentHealth.state, incidentHealth.details)
   }
 
   start(intervalMs = 1000): void {
@@ -44,6 +58,7 @@ export class EdrRuntime {
   stop(): void {
     if (this.timer) clearInterval(this.timer)
     this.timer = null
+    this.checkpoint()
     void this.eventStore.close()
   }
 
@@ -231,6 +246,27 @@ export class EdrRuntime {
     return this.engine.getFindings(limit)
   }
 
+  getIncidents(limit = 200): EdrIncident[] {
+    return this.incidentStore.loadIncidents().slice(-Math.max(0, limit)).reverse()
+  }
+
+  checkpoint(createdAtMs = Date.now()): EdrCheckpoint {
+    const value: EdrCheckpoint = {
+      schemaVersion: EDR_SCHEMA_VERSION,
+      createdAtMs,
+      lastEventSequence: this.eventStore.health().lastSequence,
+      policyGeneration: this.engine.getPolicy().policyGeneration,
+      processNodes: this.engine.getProcesses(),
+      fileIdentities: [],
+    }
+    this.incidentStore.saveCheckpoint(value)
+    this.changesSinceCheckpoint = 0
+    this.lastCheckpointMs = createdAtMs
+    const health = this.incidentStore.health()
+    this.engine.setCapability('incident_store', health.state, health.details)
+    return value
+  }
+
   clearFindings(): void {
     this.engine.clearFindings()
     this.store.clearFindings()
@@ -296,14 +332,29 @@ export class EdrRuntime {
     if (!findings.length) return
     try {
       this.store.appendFindings(findings)
-      this.engine.setCapability('finding_store', 'active', 'Bounded JSONL journal ready')
+      this.engine.setCapability('finding_store', 'active', 'Redundant bounded finding store ready')
     } catch (error: any) {
       this.engine.setCapability('finding_store', 'degraded', error?.message || String(error))
+    }
+    try {
+      this.incidentStore.recordFindings(findings)
+      const health = this.incidentStore.health()
+      this.engine.setCapability('incident_store', health.state, health.details)
+    } catch (error: any) {
+      this.engine.setCapability('incident_store', 'degraded', error?.message || String(error))
     }
   }
 
   private persistObservation(observation: EdrObservation): string {
     const result = this.eventStore.enqueue(observation)
+    if (result.accepted) this.changesSinceCheckpoint++
+    if (this.changesSinceCheckpoint >= 1000 || observation.timestampMs - this.lastCheckpointMs >= 60_000) {
+      try {
+        this.checkpoint(observation.timestampMs)
+      } catch (error: any) {
+        this.engine.setCapability('incident_store', 'degraded', `Checkpoint failed: ${error?.message || String(error)}`)
+      }
+    }
     this.syncEventStoreCapability()
     return result.accepted ? result.sequence : ''
   }

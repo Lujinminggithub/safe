@@ -222,6 +222,14 @@ export class EdrEngine {
     return Array.from(this.processes.values()).sort((left, right) => right.lastSeenMs - left.lastSeenMs)
   }
 
+  restoreProcesses(nodes: EdrProcessNode[]): void {
+    for (const node of nodes.slice(-this.maxProcesses)) {
+      if (!node || node.processKey !== processKey(node) || node.pid <= 0 || node.createTimeMs <= 0 ||
+          !['running', 'exited'].includes(node.state)) continue
+      this.processes.set(node.processKey, structuredClone(node))
+    }
+  }
+
   getFindings(limit = this.maxFindings): EdrFinding[] {
     return this.findings.slice(-Math.max(0, limit)).reverse()
   }

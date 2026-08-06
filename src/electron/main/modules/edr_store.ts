@@ -1,24 +1,43 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { EdrFinding, EdrPolicy } from './edr_types'
 import { EdrEngine } from './edr_engine'
 
 export class EdrStore {
   private readonly journalPath: string
+  private readonly findingPath: string
+  private readonly findingBackupPath: string
   private readonly policyPath: string
   private readonly policyBackupPath: string
-  private journalCount: number
+  private findings: EdrFinding[] = []
+  private findingLoadWarning = ''
   private policyLoadWarning = ''
 
   constructor(rootDirectory: string, private readonly maxFindings = 5000) {
     this.journalPath = join(rootDirectory, 'findings.jsonl')
+    this.findingPath = join(rootDirectory, 'findings.json')
+    this.findingBackupPath = join(rootDirectory, 'findings.backup.json')
     this.policyPath = join(rootDirectory, 'policy.json')
     this.policyBackupPath = join(rootDirectory, 'policy.backup.json')
     mkdirSync(rootDirectory, { recursive: true })
-    this.journalCount = this.loadFindings().length
+    this.findings = this.loadFindings()
   }
 
   loadFindings(): EdrFinding[] {
+    this.findingLoadWarning = ''
+    const existing = [this.findingPath, this.findingBackupPath].filter(existsSync)
+    if (existing.length) {
+      const valid = existing.map((path) => ({ path, value: this.readFindings(path) }))
+        .filter((item): item is { path: string; value: { updatedAtMs: number; findings: EdrFinding[] } } => item.value !== null)
+        .sort((left, right) => right.value.updatedAtMs - left.value.updatedAtMs)
+      if (!valid.length) throw new Error('EDR_FINDING_STORE_CORRUPT')
+      if (valid.length !== existing.length || valid[0].path !== this.findingPath) {
+        this.findingLoadWarning = 'Recovered EDR findings from a valid redundant copy'
+      }
+      this.findings = valid[0].value.findings.slice(-this.maxFindings)
+      return structuredClone(this.findings)
+    }
     if (!existsSync(this.journalPath)) return []
     const findings: EdrFinding[] = []
     for (const line of readFileSync(this.journalPath, 'utf8').split(/\r?\n/)) {
@@ -28,14 +47,19 @@ export class EdrStore {
         if (finding && typeof finding.id === 'string' && typeof finding.ruleId === 'string') findings.push(finding)
       } catch {}
     }
-    return findings.slice(-this.maxFindings)
+    this.findings = findings.slice(-this.maxFindings)
+    if (this.findings.length) {
+      this.findingLoadWarning = 'Migrated legacy finding journal to redundant storage'
+      this.rewriteFindings(this.findings)
+    }
+    return structuredClone(this.findings)
   }
 
   appendFindings(findings: EdrFinding[]): void {
     if (!findings.length) return
-    appendFileSync(this.journalPath, `${findings.map((item) => JSON.stringify(item)).join('\n')}\n`, 'utf8')
-    this.journalCount += findings.length
-    if (this.journalCount > this.maxFindings * 2) this.rewriteFindings(this.loadFindings())
+    const valid = findings.filter((item) => item?.schemaVersion === 1 && typeof item.id === 'string' && typeof item.ruleId === 'string')
+    this.findings = [...this.findings, ...structuredClone(valid)].slice(-this.maxFindings)
+    this.rewriteFindings(this.findings)
   }
 
   clearFindings(): void {
@@ -70,17 +94,49 @@ export class EdrStore {
     return this.policyLoadWarning
   }
 
+  getFindingLoadWarning(): string {
+    return this.findingLoadWarning
+  }
+
   private rewriteFindings(findings: EdrFinding[]): void {
     const bounded = findings.slice(-this.maxFindings)
-    const content = bounded.length ? `${bounded.map((item) => JSON.stringify(item)).join('\n')}\n` : ''
-    this.atomicWrite(this.journalPath, content)
-    this.journalCount = bounded.length
+    const unsigned = { schemaVersion: 1, updatedAtMs: Date.now(), findings: bounded }
+    const value = { ...unsigned, checksum: this.digest(unsigned) }
+    const content = `${JSON.stringify(value)}\n`
+    this.atomicWrite(this.findingBackupPath, content)
+    this.atomicWrite(this.findingPath, content)
+    this.findings = structuredClone(bounded)
   }
 
   private atomicWrite(path: string, content: string): void {
     mkdirSync(dirname(path), { recursive: true })
-    const temporary = `${path}.${process.pid}.tmp`
-    writeFileSync(temporary, content, 'utf8')
+    const temporary = `${path}.${process.pid}.${Date.now()}.tmp`
+    const fd = openSync(temporary, 'w')
+    try {
+      writeSync(fd, content, undefined, 'utf8')
+      fsyncSync(fd)
+    } finally {
+      closeSync(fd)
+    }
+    rmSync(path, { force: true })
     renameSync(temporary, path)
+  }
+
+  private readFindings(path: string): { updatedAtMs: number; findings: EdrFinding[] } | null {
+    try {
+      const value = JSON.parse(readFileSync(path, 'utf8'))
+      if (value?.schemaVersion !== 1 || !Number.isFinite(value.updatedAtMs) || !Array.isArray(value.findings) || typeof value.checksum !== 'string') return null
+      const unsigned = { schemaVersion: value.schemaVersion, updatedAtMs: value.updatedAtMs, findings: value.findings }
+      if (this.digest(unsigned) !== value.checksum) return null
+      const findings = value.findings.filter((item: EdrFinding) => item?.schemaVersion === 1 && typeof item.id === 'string' && typeof item.ruleId === 'string')
+      if (findings.length !== value.findings.length) return null
+      return { updatedAtMs: value.updatedAtMs, findings }
+    } catch {
+      return null
+    }
+  }
+
+  private digest(value: unknown): string {
+    return createHash('sha256').update(JSON.stringify(value), 'utf8').digest('hex')
   }
 }
