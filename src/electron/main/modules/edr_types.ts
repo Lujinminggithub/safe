@@ -6,6 +6,28 @@ export type EdrRuleMode = 'disabled' | 'audit' | 'block'
 export type EdrResponse = 'observe' | 'alert' | 'block_operation' | 'quarantine' | 'isolate_network'
 export type EdrProcessState = 'running' | 'exited'
 
+export const EDR_RESPONSE_ACTIONS = [
+  'suspend_process_tree',
+  'terminate_process_tree',
+  'isolate_network',
+  'quarantine_file',
+  'rollback_persistence',
+  'release_network',
+] as const
+export type EdrResponseAction = typeof EDR_RESPONSE_ACTIONS[number]
+
+export const EDR_RESPONSE_STATES = [
+  'requested',
+  'authorized',
+  'executing',
+  'succeeded',
+  'failed',
+  'recovered',
+] as const
+export type EdrResponseState = typeof EDR_RESPONSE_STATES[number]
+export type EdrIncidentStatus = 'open' | 'contained' | 'closed'
+export type EdrBoundedValue = string | number | boolean
+
 export interface EdrProcessSnapshot {
   pid: number
   parentPid: number
@@ -88,6 +110,77 @@ export interface EdrFinding {
   summary: string
   evidence: Record<string, unknown>
   policyGeneration: number
+}
+
+export interface EdrIncident {
+  schemaVersion: number
+  id: string
+  severity: EdrSeverity
+  status: EdrIncidentStatus
+  ruleIds: string[]
+  findingIds: string[]
+  processKeys: string[]
+  firstSeenMs: number
+  lastSeenMs: number
+  responseIds: string[]
+  summary: string
+  evidence: Record<string, EdrBoundedValue>
+}
+
+export interface EdrResponseRequest {
+  schemaVersion: number
+  responseId: string
+  incidentId: string
+  findingId: string
+  action: EdrResponseAction
+  policyGeneration: number
+  requestedAtMs: number
+  requestedBy: 'signed_policy' | 'rule_engine' | 'recovery'
+  target: Record<string, EdrBoundedValue>
+}
+
+export interface EdrResponseRecord {
+  schemaVersion: number
+  responseId: string
+  incidentId: string
+  findingId: string
+  action: EdrResponseAction
+  state: EdrResponseState
+  policyGeneration: number
+  requestedAtMs: number
+  updatedAtMs: number
+  attempts: number
+  errorCode: string
+  target: Record<string, EdrBoundedValue>
+  result: Record<string, EdrBoundedValue>
+}
+
+export interface EdrRecoveryRecord {
+  schemaVersion: number
+  recoveryId: string
+  responseId: string
+  incidentId: string
+  findingId: string
+  targetKind: 'file' | 'registry' | 'scheduled_task' | 'network_isolation'
+  normalizedTarget: string
+  originalType: string
+  originalValueDigest: string
+  aclDigest: string
+  actorProcessKey: string
+  policyGeneration: number
+  fileIdentity: Record<string, EdrBoundedValue>
+  createdAtMs: number
+  restoredAtMs: number
+  validationState: 'pending' | 'validated' | 'rejected' | 'restored'
+}
+
+export interface EdrCheckpoint {
+  schemaVersion: number
+  createdAtMs: number
+  lastEventSequence: string
+  policyGeneration: number
+  processNodes: EdrProcessNode[]
+  fileIdentities: Array<Record<string, EdrBoundedValue>>
 }
 
 export interface EdrRuleException {
