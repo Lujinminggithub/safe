@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import { EdrEngine, createDefaultEdrPolicy } from './edr_engine'
 import { EdrStore } from './edr_store'
-import { EDR_SCHEMA_VERSION, type EdrFinding, type EdrObservation, type EdrPolicy, type EdrProcessIdentity, type EdrProcessSnapshot, type EdrStatus } from './edr_types'
+import { EDR_SCHEMA_VERSION, type EdrFinding, type EdrObservation, type EdrObservationType, type EdrPolicy, type EdrProcessIdentity, type EdrProcessSnapshot, type EdrStatus, type EdrTransportEvent } from './edr_types'
 
 export interface EdrRuntimeOptions {
   store?: EdrStore
@@ -103,6 +103,43 @@ export class EdrRuntime {
     })
   }
 
+  ingestTransportEvent(event: EdrTransportEvent): EdrFinding[] {
+    const types: Record<number, EdrObservationType> = {
+      1: 'process_start',
+      2: 'process_exit',
+      3: 'image_load',
+      4: 'handle_access',
+      5: 'registry_change',
+      6: 'file_write',
+      7: 'network_connect',
+      8: 'task_change',
+      9: 'wmi_activity',
+      10: 'account_change',
+      11: 'response_action',
+    }
+    const type = types[event.type]
+    if (!type) return []
+    return this.ingest({
+      schemaVersion: EDR_SCHEMA_VERSION,
+      type,
+      timestampMs: this.fileTimeToUnixMs(event.wallClockTime100ns),
+      pid: event.processId,
+      processName: 'unknown',
+      action: String(event.outcome),
+      details: {
+        source: 'kernel_v2',
+        sequence: event.sequence,
+        priority: event.priority,
+        flags: event.flags,
+        parentProcessId: event.parentProcessId,
+        processCreateTime100ns: event.processCreateTime100ns,
+        policyGeneration: event.policyGeneration,
+        bootIdHash: event.bootIdHash,
+        payloadBytes: event.payload.length,
+      },
+    })
+  }
+
   getStatus(): EdrStatus {
     return this.engine.getStatus()
   }
@@ -181,5 +218,17 @@ export class EdrRuntime {
 
   private eventTime(event: any): number {
     return Number.isFinite(event?.timestampMs) && event.timestampMs > 0 ? event.timestampMs : Date.now()
+  }
+
+  private fileTimeToUnixMs(value: string): number {
+    try {
+      const ticks = BigInt(value)
+      const epoch = 116444736000000000n
+      if (ticks <= epoch) return Date.now()
+      const milliseconds = (ticks - epoch) / 10000n
+      return milliseconds <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(milliseconds) : Date.now()
+    } catch {
+      return Date.now()
+    }
   }
 }

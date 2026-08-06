@@ -14,6 +14,8 @@ import { processOutboundReady, pruneDeliveredTransactions, recoverOutboundTransa
 import { isPackagedRuntime, quitRuntime, runtimeResourcesPath } from './runtime'
 import { resolveProcessIdentity } from './process_identity'
 import { EdrRuntime } from './edr_runtime'
+import { EdrIngestion } from './edr_ingestion'
+import type { EdrQueueStats, EdrTransportEvent } from './edr_types'
 import {
   getPolicySourceStatus,
   refreshPolicySource,
@@ -34,6 +36,7 @@ const realtimeScanPool = new IndependentTaskPool(MAX_REALTIME_SCANS,
 let localSystemIdentity: boolean | null = null
 let recoveryStarted = false
 let edrRuntime: EdrRuntime | null = null
+let edrIngestion: EdrIngestion | null = null
 const brokerFileEvents: any[] = []
 const brokerNetEvents: any[] = []
 const MAX_BROKER_EVENTS = 512
@@ -252,6 +255,53 @@ function recordBrokerNetEvents(values: any[]): void {
   for (const value of values) logEdrFindings(edrRuntime.ingestNetEvent(value))
 }
 
+function publishEdrTransportHealth(stats: EdrQueueStats | null | undefined): void {
+  if (!edrRuntime || !edrIngestion) return
+  const health = edrIngestion.health(stats)
+  edrRuntime.setCapability(
+    'event_transport',
+    health.state,
+    `${health.details}; metrics=${JSON.stringify(health.metrics)}`,
+  )
+}
+
+function drainEdrTransport(): void {
+  if (!edrRuntime || !edrIngestion) return
+  const reader = getAddon()?.edr?.event_reader
+  if (!reader?.readEventBatch || !reader?.getQueueStats) {
+    publishEdrTransportHealth(null)
+    return
+  }
+
+  try {
+    const stats = reader.getQueueStats() as EdrQueueStats
+    for (let batchIndex = 0; batchIndex < 8; ++batchIndex) {
+      const batch = reader.readEventBatch()
+      if (!batch?.available) {
+        edrRuntime.setCapability(
+          'event_transport',
+          'degraded',
+          `EDR V2 event read unavailable (${Number(batch?.errorCode) || 0})`,
+        )
+        return
+      }
+      const events = Array.isArray(batch.events) ? batch.events as EdrTransportEvent[] : []
+      if (events.length === 0) break
+      for (const event of events) {
+        const accepted = edrIngestion.accept(event)
+        if (accepted.accepted) logEdrFindings(edrRuntime.ingestTransportEvent(event))
+      }
+    }
+    publishEdrTransportHealth(stats)
+  } catch (error: any) {
+    edrRuntime.setCapability(
+      'event_transport',
+      'degraded',
+      `EDR V2 event drain failed: ${error?.message || String(error)}`,
+    )
+  }
+}
+
 function scheduleRecovery(addon: any): void {
   if (recoveryStarted) return
   recoveryStarted = true
@@ -417,6 +467,7 @@ function startBrokerEventPump(kernel: any): void {
       await new Promise((resolve) => setTimeout(resolve, 250))
       if (!eventPumpActive) break
       try {
+        drainEdrTransport()
         if (firstDrain) console.log('[broker] first raw file-event drain started')
         for (let i = 0; i < 64; ++i) {
           const rawEvent = kernel.readFileEventRaw?.()
@@ -573,6 +624,7 @@ function requireEdrRuntime(): EdrRuntime {
 
 function startEdrRuntime(storageRoot?: string): void {
   if (edrRuntime) return
+  edrIngestion = new EdrIngestion()
   edrRuntime = new EdrRuntime({
     processProvider: () => {
       const sensor = getAddon()?.edr?.process_sensor
@@ -582,6 +634,7 @@ function startEdrRuntime(storageRoot?: string): void {
     storageRoot,
     identityResolver: (pid, processName, createTimeMs) => resolveProcessIdentity(pid, processName, createTimeMs),
   })
+  edrRuntime.setCapability('event_transport', 'unsupported', 'Waiting for the EDR V2 driver transport')
   edrRuntime.start()
 }
 
@@ -661,6 +714,7 @@ export async function startSystemBroker(): Promise<void> {
     brokerServer = null
     edrRuntime?.stop()
     edrRuntime = null
+    edrIngestion = null
     try { server.close() } catch {}
     throw error
   }
@@ -687,6 +741,7 @@ export async function startSystemBroker(): Promise<void> {
 export async function stopSystemBroker(): Promise<void> {
   edrRuntime?.stop()
   edrRuntime = null
+  edrIngestion = null
   const server = brokerServer
   brokerServer = null
   if (!server) return

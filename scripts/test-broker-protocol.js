@@ -106,6 +106,9 @@ async function main() {
   if (!edrStatus.success || edrStatus.result?.schemaVersion !== 1 || !Array.isArray(edrStatus.result?.capabilities)) {
     throw new Error(`EDR status request failed: ${JSON.stringify(edrStatus)}`)
   }
+  if (!edrStatus.result.capabilities.some((item) => item.id === 'event_transport')) {
+    throw new Error('EDR status omitted event_transport capability')
+  }
   const edrPolicy = await request(JSON.stringify({ version: 1, id: 'edr-policy', method: 'edr.policy.get' }))
   if (!edrPolicy.success || edrPolicy.result?.schemaVersion !== 1) throw new Error('EDR policy request failed')
   const edrClear = await request(JSON.stringify({ version: 1, id: 'edr-clear', method: 'edr.findings.clear' }))

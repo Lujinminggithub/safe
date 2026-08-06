@@ -41,6 +41,8 @@ export interface EdrProcessNode extends EdrProcessSnapshot {
 export type EdrObservationType =
   | 'process_start'
   | 'process_exit'
+  | 'image_load'
+  | 'handle_access'
   | 'file_create'
   | 'file_write'
   | 'file_read'
@@ -50,6 +52,10 @@ export type EdrObservationType =
   | 'network_connect'
   | 'content_scan'
   | 'protection_change'
+  | 'task_change'
+  | 'wmi_activity'
+  | 'account_change'
+  | 'response_action'
 
 export interface EdrObservation {
   schemaVersion: number
@@ -129,4 +135,54 @@ export interface EdrStatus {
   findingCount: number
   findingsBySeverity: Record<EdrSeverity, number>
   capabilities: EdrCapability[]
+}
+
+export interface EdrTransportEvent {
+  type: number
+  priority: number
+  outcome: number
+  flags: number
+  sequence: string
+  monotonicTime100ns: string
+  wallClockTime100ns: string
+  processCreateTime100ns: string
+  processId: number
+  parentProcessId: number
+  policyGeneration: number
+  bootIdHash: string
+  payload: Buffer
+}
+
+export interface EdrQueueStats {
+  available: boolean
+  errorCode: number
+  criticalDepth?: number
+  criticalCapacity?: number
+  criticalDropped?: string
+  criticalHighWater?: number
+  normalDepth?: number
+  normalCapacity?: number
+  normalDropped?: string
+  normalHighWater?: number
+  lastSequence?: string
+}
+
+export interface EdrTransportAcceptResult {
+  accepted: boolean
+  lost: number
+}
+
+export interface EdrTransportHealth {
+  state: EdrCapabilityState
+  details: string
+  metrics: {
+    lastSequence: string
+    sequenceGaps: string
+    duplicates: string
+    malformed: string
+    criticalDropped: string
+    normalDropped: string
+    criticalDepth: number
+    normalDepth: number
+  }
 }
