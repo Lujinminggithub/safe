@@ -70,12 +70,12 @@
 - 扩展：`scripts/test-edr-ingestion.js`
 - 扩展：`scripts/test-edr-engine.js`
 
-- [ ] 先写 PID 复用失败测试：原生身份解析必须验证调用方给出的创建时间；异步内容扫描必须保留产生请求时的进程键；轮询不得清除已经由内核确认的父链。
-- [ ] 原生 resolver 在打开进程后读取 `GetProcessTimes`，与 expected create time 不一致时返回显式 mismatch，不缓存新 PID 的身份。
-- [ ] 所有延迟工作携带 `processKey + eventSequence`，完成时不得按当前 PID 重新归属。
-- [ ] 父链只在更强证据到达时更新；轮询只校正状态，不把已确认父链降为空。
-- [ ] 网络外部性优先使用已解析 remote IP；带私网 IP 的 FQDN、回环、链路本地和组织 CIDR 不得判定为外部。
-- [ ] 运行 process、ingestion、engine、runtime 测试和原生 Release 构建，提交：`fix(edr): preserve process identity across delayed events`
+- [x] 先写 PID 复用失败测试：原生身份解析必须验证调用方给出的创建时间；异步内容扫描必须保留产生请求时的进程键；轮询不得清除已经由内核确认的父链。
+- [x] 原生 resolver 在打开进程后读取 `GetProcessTimes`，与 expected create time 不一致时返回显式 mismatch，不缓存新 PID 的身份。
+- [x] 所有延迟内容扫描工作携带原始 `processKey`，完成时不得按当前 PID 重新归属。
+- [x] 父链只在更强证据到达时更新；轮询只校正状态，不把已确认父链降为空。
+- [x] 网络外部性优先使用已解析 remote IP；带私网 IP 的 FQDN、回环、链路本地和组织 CIDR 不得判定为外部。
+- [x] 运行 process、ingestion、engine、runtime 测试和原生 Release 构建，提交：`fix(edr): preserve process identity across delayed events`
 
 ### 任务 4：实现进程执行与脚本链 P0 规则
 

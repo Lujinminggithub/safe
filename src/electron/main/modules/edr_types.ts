@@ -56,6 +56,7 @@ export interface EdrProcessIdentity {
 export interface EdrProcessNode extends EdrProcessSnapshot {
   processKey: string
   parentProcessKey: string | null
+  parentSource?: 'kernel' | 'polling'
   state: EdrProcessState
   firstSeenMs: number
   lastSeenMs: number

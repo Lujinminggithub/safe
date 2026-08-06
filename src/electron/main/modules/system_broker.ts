@@ -12,7 +12,7 @@ import { getTrustedUnlockInfo, trustedUnlock } from './trusted_unlock'
 import { adjudicateFile, invalidateFileVerdicts } from './file_content_adjudicator'
 import { processOutboundReady, pruneDeliveredTransactions, recoverOutboundTransactions } from './outbound_delivery'
 import { isPackagedRuntime, quitRuntime, runtimeResourcesPath } from './runtime'
-import { resolveProcessIdentity } from './process_identity'
+import { resolveProcessIdentity, resolveProcessIdentityForProcessKey } from './process_identity'
 import { EdrRuntime } from './edr_runtime'
 import { EdrIngestion } from './edr_ingestion'
 import { EdrLocalSensors, type EdrLocalSensorSnapshot } from './edr_local_sensors'
@@ -363,9 +363,10 @@ function scheduleAdjudication(addon: any, kernel: any, event: any): void {
   const scanProcessId = Number(event.processId || event.pid) || 0
   const scanProcessKey = edrRuntime?.resolveProcessKey(scanProcessId, scanTimestampMs) || undefined
   enqueueRealtimeScan(scanPath, async () => {
-    const processIdentity = resolveProcessIdentity(
+    const processIdentity = resolveProcessIdentityForProcessKey(
       Number(event.processId || event.pid) || 0,
       event.processName || '',
+      scanProcessKey,
     )
     console.log(`[fileaudit] scan request direction=${event.direction} channel=${event.channel} path=${scanPath}`)
     addonDebugLog('fileaudit', `scan request direction=${event.direction} channel=${event.channel} path=${scanPath}`)

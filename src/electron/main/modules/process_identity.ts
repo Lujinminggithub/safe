@@ -115,6 +115,14 @@ export function resolveProcessIdentity(processId: number, expectedProcessName = 
       stage: typeof raw?.stage === 'string' ? raw.stage : undefined,
       errorCode: Number.isInteger(raw?.errorCode) ? Number(raw.errorCode) : undefined,
     }
+    if (expectedCreateTimeMs !== undefined && expectedCreateTimeMs > 0 && identity.createTimeMs !== expectedCreateTimeMs) {
+      identity = {
+        ...identity,
+        available: false,
+        stage: 'process-reused',
+        errorCode: 1168,
+      }
+    }
   } catch (error: any) {
     identity = {
       available: false,
@@ -128,10 +136,27 @@ export function resolveProcessIdentity(processId: number, expectedProcessName = 
   }
   cache.set(pid, {
     identity,
-    createTimeMs: expectedCreateTimeMs,
+    createTimeMs: identity.createTimeMs,
     expiresAt: Date.now() + (identity.available ? CACHE_TTL_MS : unavailableCacheTtlMs),
   })
   return identity
+}
+
+export function resolveProcessIdentityForProcessKey(processId: number, expectedProcessName: string, processKey: string | undefined): ProcessIdentity {
+  const pid = Number(processId) >>> 0
+  const match = /^(\d+):(\d+)$/.exec(String(processKey || ''))
+  if (!match || Number(match[1]) !== pid || !Number.isSafeInteger(Number(match[2])) || Number(match[2]) <= 0) {
+    return {
+      available: false,
+      processId: pid,
+      processName: String(expectedProcessName || ''),
+      groupSids: [],
+      groupNames: [],
+      stage: 'invalid-process-key',
+      errorCode: 87,
+    }
+  }
+  return resolveProcessIdentity(pid, expectedProcessName, Number(match[2]))
 }
 
 export function invalidateProcessIdentity(processId?: number): void {

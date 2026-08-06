@@ -129,6 +129,7 @@ export class EdrEngine {
     const currentKeys = new Set(valid.map(processKey))
     const snapshotsByPid = new Map(valid.map((snapshot) => [snapshot.pid, snapshot]))
     const parentKey = (snapshot: EdrProcessSnapshot, existing?: EdrProcessNode): string | null => {
+      if (existing?.parentSource === 'kernel') return existing.parentProcessKey
       const parent = snapshotsByPid.get(snapshot.parentPid)
       if (parent && parent.createTimeMs <= snapshot.createTimeMs) return processKey(parent)
       const previousParent = existing?.parentProcessKey ? this.processes.get(existing.parentProcessKey) : undefined
@@ -153,6 +154,7 @@ export class EdrEngine {
       if (existing) {
         Object.assign(existing, snapshot, {
           parentProcessKey: parentKey(snapshot, existing),
+          parentSource: existing.parentSource || 'polling',
           state: 'running',
           lastSeenMs: observedAtMs,
           exitTimeMs: null,
@@ -163,6 +165,7 @@ export class EdrEngine {
         ...snapshot,
         processKey: key,
         parentProcessKey: parentKey(snapshot),
+        parentSource: 'polling',
         state: 'running',
         firstSeenMs: observedAtMs,
         lastSeenMs: observedAtMs,
@@ -192,18 +195,25 @@ export class EdrEngine {
         candidate.lastSeenMs = observedAtMs
       }
     }
-    const existing = this.processes.get(key)
-    if (existing) {
-      Object.assign(existing, normalized, { state: 'running', lastSeenMs: observedAtMs, exitTimeMs: null })
-      return existing
-    }
     const parent = Array.from(this.processes.values())
       .filter((candidate) => candidate.pid === normalized.parentPid && candidate.createTimeMs <= normalized.createTimeMs)
       .sort((left, right) => right.createTimeMs - left.createTimeMs)[0]
+    const existing = this.processes.get(key)
+    if (existing) {
+      Object.assign(existing, normalized, {
+        parentProcessKey: parent?.processKey || null,
+        parentSource: 'kernel',
+        state: 'running',
+        lastSeenMs: observedAtMs,
+        exitTimeMs: null,
+      })
+      return existing
+    }
     const node: EdrProcessNode = {
       ...normalized,
       processKey: key,
       parentProcessKey: parent?.processKey || null,
+      parentSource: 'kernel',
       state: 'running',
       firstSeenMs: observedAtMs,
       lastSeenMs: observedAtMs,

@@ -60,14 +60,17 @@ function main() {
     ], 700)
     assert.equal(lineage.getParent('11:400'), undefined, 'invalid parent relationship reappeared after parent exit')
     const preserved = new EdrEngine()
-    preserved.reconcileProcesses([
-      { pid: 20, parentPid: 0, createTimeMs: 100, imagePath: 'C:\\parent.exe', processName: 'parent.exe', available: true },
-      { pid: 21, parentPid: 20, createTimeMs: 200, imagePath: 'C:\\child.exe', processName: 'child.exe', available: true },
-    ], 300)
+    preserved.observeProcessStart({ pid: 20, parentPid: 0, createTimeMs: 100, imagePath: 'C:\\parent.exe', processName: 'parent.exe', available: true }, 100)
+    preserved.observeProcessStart({ pid: 21, parentPid: 20, createTimeMs: 200, imagePath: 'C:\\child.exe', processName: 'child.exe', available: true }, 200)
     preserved.reconcileProcesses([
       { pid: 21, parentPid: 20, createTimeMs: 200, imagePath: 'C:\\child.exe', processName: 'child.exe', available: true },
     ], 400)
     assert.equal(preserved.getParent('21:200').processKey, '20:100', 'verified parent lineage was discarded after parent exit')
+    preserved.reconcileProcesses([
+      { pid: 22, parentPid: 0, createTimeMs: 300, imagePath: 'C:\\reused-parent.exe', processName: 'reused-parent.exe', available: true },
+      { pid: 21, parentPid: 22, createTimeMs: 200, imagePath: 'C:\\child.exe', processName: 'child.exe', available: true },
+    ], 500)
+    assert.equal(preserved.getProcess('21:200').parentProcessKey, '20:100', 'polling rewrote an immutable kernel-confirmed parent chain')
 
     engine.reconcileProcesses([
       { pid: 1, parentPid: 0, createTimeMs: 1, imagePath: 'C:\\Windows\\init.exe', processName: 'init.exe', available: true },
