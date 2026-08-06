@@ -17,6 +17,7 @@
 #define PS_EDR_BATCH_MAX 16
 #define PS_EDR_MAX_STRING_BYTES 1024
 #define PS_EDR_MAX_COMMAND_LINE_BYTES 384
+#define PS_EDR_MAX_REGISTRY_VALUE_NAME_BYTES 256
 #define PS_EDR_STRING_ENCODING_UTF16LE 1
 #define PS_EDR_EVENT_FLAG_OPTIONAL_DATA_MISSING 0x0001UL
 #define PS_EDR_EVENT_FLAG_COMMAND_LINE_OMITTED 0x0002UL
@@ -37,8 +38,17 @@ typedef enum _PS_EDR_RECORD_TYPE {
     PsEdrRecordHandleAccess = 7,
     PsEdrRecordImageLoad = 8,
     PsEdrRecordFileIdentity = 9,
-    PsEdrRecordHealth = 10
+    PsEdrRecordHealth = 10,
+    PsEdrRecordRegistryValueName = 11
 } PS_EDR_RECORD_TYPE;
+
+#define PS_EDR_REGISTRY_FAMILY_OTHER 0
+#define PS_EDR_REGISTRY_FAMILY_PRODUCT 1
+#define PS_EDR_REGISTRY_FAMILY_PERSISTENCE 2
+#define PS_EDR_REGISTRY_FAMILY_CREDENTIAL 3
+#define PS_EDR_REGISTRY_FAMILY_RECOVERY 4
+#define PS_EDR_REGISTRY_FAMILY_FIREWALL 5
+#define PS_EDR_REGISTRY_FAMILY_ACCOUNT 6
 
 typedef enum _PS_EDR_REGISTRY_OPERATION {
     PsEdrRegistryUnknown = 0,
@@ -47,7 +57,9 @@ typedef enum _PS_EDR_REGISTRY_OPERATION {
     PsEdrRegistryDeleteKey = 3,
     PsEdrRegistryDeleteValue = 4,
     PsEdrRegistryRenameKey = 5,
-    PsEdrRegistrySaveHive = 6
+    PsEdrRegistrySaveHive = 6,
+    PsEdrRegistrySetInformation = 7,
+    PsEdrRegistrySetSecurity = 8
 } PS_EDR_REGISTRY_OPERATION;
 
 typedef enum _PS_EDR_NETWORK_OPERATION {

@@ -105,5 +105,25 @@ assert.equal(
   1,
   'handle sensor must reuse the existing Ob registration',
 )
+for (const token of [
+  'RegNtPreCreateKeyEx',
+  'RegNtPreSetValueKey',
+  'RegNtPreDeleteKey',
+  'RegNtPreDeleteValueKey',
+  'RegNtPreRenameKey',
+  'RegNtPreSaveKey',
+  'RegNtPreSetInformationKey',
+  'RegNtPreSetKeySecurity',
+  'PsEdrEventRegistry',
+  'PsEdrRecordRegistry',
+  'ProtectClassifyRegistryTarget',
+  'PS_EDR_REGISTRY_DIGEST_LIMIT 256',
+  'ProtectEmitRegistryEvent',
+]) assert(protectSource.includes(token), `registry sensor is missing ${token}`)
+assert.equal(
+  (protectSource.match(/CmRegisterCallbackEx/g) || []).length,
+  1,
+  'registry sensor must reuse the existing Cm registration',
+)
 
 process.stdout.write('EDR sensor record contract passed.\n')
