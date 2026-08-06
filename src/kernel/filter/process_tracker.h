@@ -9,10 +9,12 @@
 typedef struct _PROCESS_TRACK_ENTRY {
     LIST_ENTRY ListEntry;
     ULONG ProcessId;
+    ULONG ParentProcessId;
     PEPROCESS ProcessObject;
     WCHAR ProcessName[260];
     USHORT ProcessNameLength;
     LARGE_INTEGER CreateTime;
+    LARGE_INTEGER ParentCreateTime;
     LARGE_INTEGER ExitTime;
     ULONG FileOpCount;
     BOOLEAN Active;

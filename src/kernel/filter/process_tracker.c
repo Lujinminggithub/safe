@@ -4,6 +4,8 @@
 
 #include "process_tracker.h"
 #include "../common/shared_events.h"
+#include "../edr/edr_event_queue.h"
+#include "../edr/edr_record_builder.h"
 
 #undef DLP_LOG
 #define DLP_LOG(level, fmt, ...) DLP_LOG_MODULE(level, "fltmgr", fmt, ##__VA_ARGS__)
@@ -13,6 +15,8 @@ NTKERNELAPI PUCHAR NTAPI PsGetProcessImageFileName(_In_ PEPROCESS Process);
 
 static PROCESS_TRACK_TABLE gProcessTable;
 static BOOLEAN gProcessNotifyRegistered = FALSE;
+static NPAGED_LOOKASIDE_LIST gProcessEventPayloadLookaside;
+static BOOLEAN gProcessEventPayloadLookasideInitialized = FALSE;
 static const LONGLONG kProcessTrackerTombstoneGrace = 5LL * 60LL * 1000LL * 1000LL * 10LL;
 
 static
@@ -260,6 +264,22 @@ ProcessTrackerSetEntryName(
 }
 
 static
+VOID
+ProcessTrackerDestroyEntryLocked(
+    _In_ PPROCESS_TRACK_ENTRY Entry
+    )
+{
+    RemoveEntryList(&Entry->ListEntry);
+    if (Entry->ProcessObject != NULL) {
+        ObDereferenceObject(Entry->ProcessObject);
+    }
+    ExFreePool(Entry);
+    if (gProcessTable.EntryCount > 0) {
+        --gProcessTable.EntryCount;
+    }
+}
+
+static
 PPROCESS_TRACK_ENTRY
 ProcessTrackerUpsertProcessLocked(
     _In_opt_ PEPROCESS Process,
@@ -270,9 +290,18 @@ ProcessTrackerUpsertProcessLocked(
 {
     ULONG pid;
     PPROCESS_TRACK_ENTRY entry;
+    LONGLONG processCreateTime;
 
     pid = (ULONG)(ULONG_PTR)ProcessId;
+    processCreateTime = Process != NULL
+        ? PsGetProcessCreateTimeQuadPart(Process)
+        : 0;
     entry = ProcessTrackerFindEntryLocked(pid);
+    if (entry != NULL && processCreateTime != 0 &&
+        entry->CreateTime.QuadPart != processCreateTime) {
+        ProcessTrackerDestroyEntryLocked(entry);
+        entry = NULL;
+    }
     if (entry != NULL) {
         if (IncrementFileOps) {
             entry->FileOpCount++;
@@ -309,7 +338,11 @@ ProcessTrackerUpsertProcessLocked(
     entry->FileOpCount = IncrementFileOps ? 1 : 0;
     entry->Active = TRUE;
     entry->ExitTime.QuadPart = 0;
-    KeQuerySystemTime(&entry->CreateTime);
+    if (processCreateTime != 0) {
+        entry->CreateTime.QuadPart = processCreateTime;
+    } else {
+        KeQuerySystemTime(&entry->CreateTime);
+    }
 
     if (Process != NULL) {
         ObReferenceObject(Process);
@@ -325,6 +358,90 @@ ProcessTrackerUpsertProcessLocked(
 
 static
 VOID
+ProcessTrackerEmitLifecycleEvent(
+    _In_ USHORT EventType,
+    _In_ ULONG ProcessId,
+    _In_ ULONG ParentProcessId,
+    _In_ LONGLONG ProcessCreateTime,
+    _In_ LONGLONG ParentCreateTime,
+    _In_opt_ PPS_CREATE_NOTIFY_INFO CreateInfo
+    )
+{
+    PUCHAR payload;
+    EDR_RECORD_BUILDER builder;
+    PS_EDR_ACTOR_RECORD actor;
+    PS_EDR_EVENT_CONTEXT context;
+    LARGE_INTEGER wallTime;
+    NTSTATUS status;
+
+    if (!gProcessEventPayloadLookasideInitialized) return;
+    payload = (PUCHAR)ExAllocateFromNPagedLookasideList(&gProcessEventPayloadLookaside);
+    if (payload == NULL) return;
+
+    status = EdrRecordBuilderInitialize(&builder, payload, PS_EDR_MAX_PAYLOAD_SIZE);
+    if (!NT_SUCCESS(status)) goto Exit;
+
+    RtlZeroMemory(&actor, sizeof(actor));
+    actor.ProcessId = ProcessId;
+    actor.ParentProcessId = ParentProcessId;
+    actor.ProcessCreateTime100ns = (ULONGLONG)ProcessCreateTime;
+    actor.ParentCreateTime100ns = (ULONGLONG)ParentCreateTime;
+    status = EdrRecordBuilderAppend(
+        &builder,
+        PsEdrRecordActor,
+        0,
+        &actor,
+        sizeof(actor));
+    if (!NT_SUCCESS(status)) goto Exit;
+
+    RtlZeroMemory(&context, sizeof(context));
+    context.MonotonicTime100ns = KeQueryInterruptTime();
+    KeQuerySystemTimePrecise(&wallTime);
+    context.WallClockTime100ns = (ULONGLONG)wallTime.QuadPart;
+    context.ProcessCreateTime100ns = (ULONGLONG)ProcessCreateTime;
+    context.ProcessId = ProcessId;
+    context.ParentProcessId = ParentProcessId;
+    context.Outcome = PsEdrOutcomeObserved;
+
+    if (CreateInfo != NULL) {
+        if (CreateInfo->ImageFileName != NULL) {
+            status = EdrRecordBuilderAppendUtf16(
+                &builder,
+                PsEdrRecordImagePath,
+                0,
+                CreateInfo->ImageFileName,
+                PS_EDR_MAX_STRING_BYTES);
+            if (!NT_SUCCESS(status)) context.Flags |= PS_EDR_EVENT_FLAG_OPTIONAL_DATA_MISSING;
+        } else {
+            context.Flags |= PS_EDR_EVENT_FLAG_OPTIONAL_DATA_MISSING;
+        }
+
+        if (CreateInfo->CommandLine != NULL) {
+            status = EdrRecordBuilderAppendUtf16(
+                &builder,
+                PsEdrRecordCommandLine,
+                0,
+                CreateInfo->CommandLine,
+                PS_EDR_MAX_COMMAND_LINE_BYTES);
+            if (!NT_SUCCESS(status)) context.Flags |= PS_EDR_EVENT_FLAG_COMMAND_LINE_OMITTED;
+        } else {
+            context.Flags |= PS_EDR_EVENT_FLAG_COMMAND_LINE_OMITTED;
+        }
+    }
+
+    (VOID)EdrEventQueueEnqueue(
+        PsEdrPriorityCritical,
+        EventType,
+        payload,
+        EdrRecordBuilderLength(&builder),
+        &context);
+
+Exit:
+    ExFreeToNPagedLookasideList(&gProcessEventPayloadLookaside, payload);
+}
+
+static
+VOID
 ProcessTrackerProcessNotifyEx(
     _Inout_ PEPROCESS Process,
     _In_ HANDLE ProcessId,
@@ -332,15 +449,55 @@ ProcessTrackerProcessNotifyEx(
     )
 {
     if (CreateInfo != NULL) {
+        PPROCESS_TRACK_ENTRY entry;
+        LONGLONG createTime = PsGetProcessCreateTimeQuadPart(Process);
+        LONGLONG parentCreateTime = 0;
+        ULONG parentProcessId = (ULONG)(ULONG_PTR)CreateInfo->ParentProcessId;
+
         ProtectProcessStarted((ULONG)(ULONG_PTR)ProcessId, CreateInfo->ImageFileName);
         ExAcquireFastMutex(&gProcessTable.TableLock);
-        ProcessTrackerUpsertProcessLocked(
+        entry = ProcessTrackerUpsertProcessLocked(
             Process,
             ProcessId,
             CreateInfo->ImageFileName,
             FALSE);
+        if (entry != NULL) {
+            PPROCESS_TRACK_ENTRY parent = ProcessTrackerFindEntryLocked(parentProcessId);
+            entry->ParentProcessId = parentProcessId;
+            if (parent != NULL) parentCreateTime = parent->CreateTime.QuadPart;
+            entry->ParentCreateTime.QuadPart = parentCreateTime;
+            createTime = entry->CreateTime.QuadPart;
+        }
         ExReleaseFastMutex(&gProcessTable.TableLock);
+        ProcessTrackerEmitLifecycleEvent(
+            PsEdrEventProcessCreate,
+            (ULONG)(ULONG_PTR)ProcessId,
+            parentProcessId,
+            createTime,
+            parentCreateTime,
+            CreateInfo);
     } else {
+        LONGLONG createTime = PsGetProcessCreateTimeQuadPart(Process);
+        LONGLONG parentCreateTime = 0;
+        ULONG parentProcessId = 0;
+
+        ExAcquireFastMutex(&gProcessTable.TableLock);
+        {
+            PPROCESS_TRACK_ENTRY entry = ProcessTrackerFindEntryLocked((ULONG)(ULONG_PTR)ProcessId);
+            if (entry != NULL) {
+                createTime = entry->CreateTime.QuadPart;
+                parentCreateTime = entry->ParentCreateTime.QuadPart;
+                parentProcessId = entry->ParentProcessId;
+            }
+        }
+        ExReleaseFastMutex(&gProcessTable.TableLock);
+        ProcessTrackerEmitLifecycleEvent(
+            PsEdrEventProcessExit,
+            (ULONG)(ULONG_PTR)ProcessId,
+            parentProcessId,
+            createTime,
+            parentCreateTime,
+            NULL);
         ProtectProcessStopped((ULONG)(ULONG_PTR)ProcessId);
         ProcessTrackerUntrackProcess(ProcessId);
     }
@@ -354,12 +511,24 @@ ProcessTrackerInitialize(VOID)
     gProcessTable.MaxEntries = 4096;
     ExInitializeFastMutex(&gProcessTable.TableLock);
 
+    ExInitializeNPagedLookasideList(
+        &gProcessEventPayloadLookaside,
+        NULL,
+        NULL,
+        POOL_NX_ALLOCATION,
+        PS_EDR_MAX_PAYLOAD_SIZE,
+        'pEdP',
+        0);
+    gProcessEventPayloadLookasideInitialized = TRUE;
+
     if (!gProcessNotifyRegistered) {
         NTSTATUS status;
 
         status = PsSetCreateProcessNotifyRoutineEx(ProcessTrackerProcessNotifyEx, FALSE);
         if (!NT_SUCCESS(status)) {
             DLP_LOG(DLP_DEBUG_ERROR, "Process notify registration failed: 0x%x", status);
+            ExDeleteNPagedLookasideList(&gProcessEventPayloadLookaside);
+            gProcessEventPayloadLookasideInitialized = FALSE;
             return status;
         }
         gProcessNotifyRegistered = TRUE;
@@ -375,6 +544,11 @@ ProcessTrackerCleanup(VOID)
     if (gProcessNotifyRegistered) {
         PsSetCreateProcessNotifyRoutineEx(ProcessTrackerProcessNotifyEx, TRUE);
         gProcessNotifyRegistered = FALSE;
+    }
+
+    if (gProcessEventPayloadLookasideInitialized) {
+        gProcessEventPayloadLookasideInitialized = FALSE;
+        ExDeleteNPagedLookasideList(&gProcessEventPayloadLookaside);
     }
 
     ExAcquireFastMutex(&gProcessTable.TableLock);

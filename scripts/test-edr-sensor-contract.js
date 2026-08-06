@@ -44,4 +44,21 @@ assert(!source.includes('min('), 'builder must not silently truncate records')
 assert(readFileSync(resolve(root, 'src/kernel/PersonalSafer.vcxproj'), 'utf8')
   .includes('edr\\edr_record_builder.c'), 'kernel project does not compile the record builder')
 
+const processSource = readFileSync(resolve(root, 'src/kernel/filter/process_tracker.c'), 'utf8')
+for (const token of [
+  'PsGetProcessCreateTimeQuadPart',
+  'PsEdrEventProcessCreate',
+  'PsEdrEventProcessExit',
+  'PsEdrRecordImagePath',
+  'PsEdrRecordCommandLine',
+  'EdrEventQueueEnqueue',
+  'PsEdrPriorityCritical',
+  'ProcessTrackerEmitLifecycleEvent',
+]) assert(processSource.includes(token), `process lifecycle sensor is missing ${token}`)
+assert.equal(
+  (processSource.match(/PsSetCreateProcessNotifyRoutineEx/g) || []).length,
+  2,
+  'process tracker must own exactly one notify registration and one unregister call',
+)
+
 process.stdout.write('EDR sensor record contract passed.\n')
