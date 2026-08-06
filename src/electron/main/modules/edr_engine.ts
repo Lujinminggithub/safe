@@ -17,6 +17,8 @@ import { EDR_RULE_BY_ID, EDR_RULE_CATALOG } from './edr_rule_catalog'
 import { EdrRuleHealthTracker } from './edr_rule_health'
 import { inspectProcessStart, isUserWritableExecutionPath, type EdrScriptCandidate } from './edr_rules/process_rules'
 import { inspectCredentialObservation } from './edr_rules/credential_rules'
+import { inspectPersistenceObservation } from './edr_rules/persistence_rules'
+import { normalizeRegistryTarget } from './edr_registry_normalizer'
 
 export interface EdrEngineOptions {
   maxProcesses?: number
@@ -29,6 +31,15 @@ interface FileMutation {
   path: string
 }
 
+interface ServiceRegistryTransaction {
+  updatedAtMs: number
+  imagePath?: string
+  start?: number
+  type?: number
+  account?: string
+  payloadIdentity?: Record<string, unknown>
+}
+
 const SEVERITIES = new Set(['info', 'low', 'medium', 'high', 'critical'])
 const MODES = new Set(['disabled', 'audit', 'block'])
 const RESPONSES = new Set(['observe', 'alert', 'block_operation', 'quarantine', 'isolate_network'])
@@ -36,6 +47,8 @@ const RESPONSE_ACTIONS = new Set(['suspend_process_tree', 'terminate_process_tre
 const CAPABILITY_ID = /^[a-z][a-z0-9_]{0,63}$/
 const RULE_PACK_VERSION = /^\d+\.\d+\.\d+$/
 const MAX_POLICY_LIFETIME_MS = 366 * 24 * 60 * 60 * 1000
+const SERVICE_TRANSACTION_TTL_MS = 15 * 60_000
+const MAX_SERVICE_TRANSACTIONS = 2048
 
 export function createDefaultEdrPolicy(): EdrPolicy {
   const issuedAtMs = Date.now()
@@ -67,6 +80,7 @@ export function createDefaultEdrPolicy(): EdrPolicy {
     lateralMovementWindowMs: 5 * 60_000,
     c2ObservationWindowMs: 30 * 60_000,
     incidentCooldownMs: 30_000,
+    vulnerableDriverSha256: [],
     managementEndpoints: [],
     responseAuthorizations: rules.map((item) => ({
       ruleId: item.id,
@@ -91,6 +105,7 @@ export class EdrEngine {
   private readonly fileMutations = new Map<string, FileMutation[]>()
   private readonly sensitiveEvidence = new Map<string, { timestampMs: number; path: string }>()
   private readonly scriptCandidates = new Map<string, EdrScriptCandidate>()
+  private readonly serviceTransactions = new Map<string, ServiceRegistryTransaction>()
   private readonly incidentCooldowns = new Map<string, number>()
   private readonly ruleHealth = new EdrRuleHealthTracker(EDR_RULE_CATALOG)
   private capabilities: EdrCapability[]
@@ -300,6 +315,10 @@ export class EdrEngine {
     for (const match of inspectCredentialObservation(observation, node, targetProcess)) {
       this.evaluate(match.ruleId, observation, node, match.target, match.evidence, emitted)
     }
+    const persistenceObservation = this.enrichPersistenceObservation(observation, node)
+    for (const match of inspectPersistenceObservation(persistenceObservation, node)) {
+      this.evaluate(match.ruleId, persistenceObservation, node, match.target, match.evidence, emitted)
+    }
 
     const target = observation.target || observation.path || ''
     if (target && /personalsafer/i.test(target) &&
@@ -374,6 +393,53 @@ export class EdrEngine {
 
   resolveProcessKey(observation: EdrObservation): string | null {
     return this.resolveProcess(observation)?.processKey || null
+  }
+
+  private enrichPersistenceObservation(observation: EdrObservation, actor?: EdrProcessNode): EdrObservation {
+    if (observation.type !== 'registry_change') return observation
+    const valueName = typeof observation.details?.registryValueName === 'string'
+      ? observation.details.registryValueName : ''
+    const target = normalizeRegistryTarget(
+      observation.target || observation.path || '', valueName, actor?.identity?.userSid || '')
+    if (target.family !== 'service_driver') return observation
+
+    for (const [key, transaction] of this.serviceTransactions) {
+      if (observation.timestampMs - transaction.updatedAtMs > SERVICE_TRANSACTION_TTL_MS) {
+        this.serviceTransactions.delete(key)
+      }
+    }
+    const existing = this.serviceTransactions.get(target.canonicalKey) || { updatedAtMs: observation.timestampMs }
+    const transaction: ServiceRegistryTransaction = { ...existing, updatedAtMs: observation.timestampMs }
+    const stringValue = typeof observation.details?.registryData === 'string'
+      ? observation.details.registryData : ''
+    const numericValue = Number(observation.details?.registryNumericData)
+    if (target.canonicalValue === 'imagepath' && stringValue) transaction.imagePath = stringValue
+    if (target.canonicalValue === 'objectname' && stringValue) transaction.account = stringValue
+    if (target.canonicalValue === 'start' && Number.isFinite(numericValue)) transaction.start = numericValue
+    if (target.canonicalValue === 'type' && Number.isFinite(numericValue)) transaction.type = numericValue
+    if (observation.details?.payloadIdentity && typeof observation.details.payloadIdentity === 'object') {
+      transaction.payloadIdentity = { ...(observation.details.payloadIdentity as Record<string, unknown>) }
+    }
+    this.serviceTransactions.delete(target.canonicalKey)
+    this.serviceTransactions.set(target.canonicalKey, transaction)
+    while (this.serviceTransactions.size > MAX_SERVICE_TRANSACTIONS) {
+      const oldest = this.serviceTransactions.keys().next().value
+      if (typeof oldest !== 'string') break
+      this.serviceTransactions.delete(oldest)
+    }
+    return {
+      ...observation,
+      details: {
+        ...(observation.details || {}),
+        serviceSnapshot: {
+          imagePath: transaction.imagePath || '',
+          start: transaction.start,
+          type: transaction.type,
+          account: transaction.account || '',
+        },
+        ...(transaction.payloadIdentity ? { payloadIdentity: transaction.payloadIdentity } : {}),
+      },
+    }
   }
 
   private updateCapability(id: string, state: EdrCapability['state'], details: string, observedAtMs: number): void {
@@ -497,6 +563,12 @@ export class EdrEngine {
       throw new Error('EDR_POLICY_INVALID')
     }
     if (policy.rules.length !== EDR_RULE_CATALOG.length) throw new Error('EDR_POLICY_INVALID')
+    const driverHashes = policy.vulnerableDriverSha256 === undefined ? [] : policy.vulnerableDriverSha256
+    if (!Array.isArray(driverHashes) || driverHashes.length > 4096 ||
+        driverHashes.some((item) => typeof item !== 'string' || !/^[a-f0-9]{64}$/i.test(item)) ||
+        new Set(driverHashes.map((item) => item.toLowerCase())).size !== driverHashes.length) {
+      throw new Error('EDR_POLICY_DRIVER_INVENTORY_INVALID')
+    }
     const seen = new Set<string>()
     const rules = policy.rules.map((input) => {
       if (!input || typeof input !== 'object' || typeof input.id !== 'string' || seen.has(input.id)) throw new Error('EDR_POLICY_INVALID')
@@ -562,6 +634,7 @@ export class EdrEngine {
       lateralMovementWindowMs: Math.max(10_000, Math.min(30 * 60_000, Math.trunc(policy.lateralMovementWindowMs))),
       c2ObservationWindowMs: Math.max(60_000, Math.min(24 * 60 * 60_000, Math.trunc(policy.c2ObservationWindowMs))),
       incidentCooldownMs: Math.max(1_000, Math.min(10 * 60_000, Math.trunc(policy.incidentCooldownMs))),
+      vulnerableDriverSha256: driverHashes.map((item) => item.toLowerCase()),
       managementEndpoints,
       responseAuthorizations,
       rules,

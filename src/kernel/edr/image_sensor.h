@@ -12,3 +12,8 @@ ImageSensorInitialize(VOID);
 VOID
 ImageSensorCleanup(VOID);
 
+VOID
+ImageSensorEmitBlockedLoad(
+    _In_ PUNICODE_STRING FullImageName,
+    _In_ HANDLE ProcessId
+    );

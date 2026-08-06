@@ -860,13 +860,18 @@ NTSTATUS
 HandleGetProtectChallengeIrp(_In_ PIRP Irp)
 {
     PIO_STACK_LOCATION stack = IoGetCurrentIrpStackLocation(Irp);
+    PS_PROTECT_CHALLENGE_REQUEST request;
     NTSTATUS status;
 
     Irp->IoStatus.Information = 0;
+    if (stack->Parameters.DeviceIoControl.InputBufferLength != sizeof(request)) {
+        return STATUS_INFO_LENGTH_MISMATCH;
+    }
     if (stack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(PS_PROTECT_TICKET)) {
         return STATUS_BUFFER_TOO_SMALL;
     }
-    status = ProtectGetChallenge((PPS_PROTECT_TICKET)Irp->AssociatedIrp.SystemBuffer);
+    RtlCopyMemory(&request, Irp->AssociatedIrp.SystemBuffer, sizeof(request));
+    status = ProtectGetChallenge(&request, (PPS_PROTECT_TICKET)Irp->AssociatedIrp.SystemBuffer);
     if (NT_SUCCESS(status)) Irp->IoStatus.Information = sizeof(PS_PROTECT_TICKET);
     return status;
 }

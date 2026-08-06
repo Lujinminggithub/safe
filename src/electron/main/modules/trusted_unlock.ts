@@ -11,7 +11,14 @@ function maintenanceKeyPath(): string {
   )
 }
 
-export function trustedUnlock(kernel: any, ttlSeconds = 120): void {
+export interface TrustedUnlockScope {
+  ttlSeconds: number
+  operation: 'driver_unload' | 'product_uninstall' | 'product_repair'
+  target: 'PersonalSafer'
+  policyGeneration: number
+}
+
+export function trustedUnlock(kernel: any, scope: TrustedUnlockScope): void {
   const keyPath = maintenanceKeyPath()
   if (!existsSync(keyPath)) {
     if (process.env.USERNAME?.toUpperCase() !== 'SYSTEM' ||
@@ -20,7 +27,11 @@ export function trustedUnlock(kernel: any, ttlSeconds = 120): void {
     }
     return
   }
-  const challenge = kernel?.getProtectionChallenge?.(ttlSeconds)
+  if (!Number.isInteger(scope.policyGeneration) || scope.policyGeneration < 1 ||
+      !Number.isInteger(scope.ttlSeconds) || scope.ttlSeconds < 1 || scope.ttlSeconds > 300) {
+    throw new Error('TRUSTED_UNLOCK_SCOPE_INVALID')
+  }
+  const challenge = kernel?.getProtectionChallenge?.(scope)
   if (!challenge?.ticket || !Buffer.isBuffer(challenge.ticket)) {
     throw new Error('PROTECTION_CHALLENGE_UNAVAILABLE')
   }

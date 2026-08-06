@@ -78,7 +78,12 @@ export async function runProtectionMaintenance(args: ProtectionMaintenanceArgs):
     const kernel = addon.dlp.kernel_comm
     try {
       if (args.action === 'unlock') {
-        if (!kernel.setProtectionMaintenanceMode(true)) trustedUnlock(kernel, 120)
+        if (!kernel.setProtectionMaintenanceMode(true)) trustedUnlock(kernel, {
+          ttlSeconds: 120,
+          operation: 'product_uninstall',
+          target: 'PersonalSafer',
+          policyGeneration: Number(addon.dlp.policy_manager.getPolicy?.()?.policyGeneration) || 1,
+        })
       } else if (args.action === 'relock' && !kernel.relockProtection()) {
         throw new Error('relock protection control failed')
       }

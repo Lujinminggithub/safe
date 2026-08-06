@@ -1272,6 +1272,17 @@ PolicyEngineIsAuditEnabled(VOID)
 }
 
 ULONG
+PolicyEngineGetPolicyGeneration(VOID)
+{
+    KIRQL oldIrql;
+    ULONG generation;
+    KeAcquireSpinLock(&gPolicyState.Lock, &oldIrql);
+    generation = gPolicyState.Initialized ? gPolicyState.Policy.PolicyGeneration : 0;
+    KeReleaseSpinLock(&gPolicyState.Lock, oldIrql);
+    return generation;
+}
+
+ULONG
 PolicyEngineQueryEdrCredentialProcessAction(VOID)
 {
     KIRQL oldIrql;
@@ -1289,6 +1300,37 @@ PolicyEngineQueryEdrCredentialStoreAction(VOID)
     ULONG action;
     KeAcquireSpinLock(&gPolicyState.Lock, &oldIrql);
     action = gPolicyState.Initialized ? gPolicyState.Policy.EdrCredentialStoreAction : 0;
+    KeReleaseSpinLock(&gPolicyState.Lock, oldIrql);
+    return action;
+}
+
+ULONG
+PolicyEngineQueryEdrRuleAction(_In_ ULONG RuleId)
+{
+    KIRQL oldIrql;
+    ULONG action = 0;
+    KeAcquireSpinLock(&gPolicyState.Lock, &oldIrql);
+    if (gPolicyState.Initialized) {
+        switch (RuleId) {
+            case PS_EDR_KERNEL_RULE_PERSIST_SERVICE:
+                action = gPolicyState.Policy.EdrPersistenceServiceAction;
+                break;
+            case PS_EDR_KERNEL_RULE_PERSIST_LOGON:
+                action = gPolicyState.Policy.EdrPersistenceLogonAction;
+                break;
+            case PS_EDR_KERNEL_RULE_PERSIST_HIJACK:
+                action = gPolicyState.Policy.EdrPersistenceHijackAction;
+                break;
+            case PS_EDR_KERNEL_RULE_TAMPER:
+                action = gPolicyState.Policy.EdrTamperAction;
+                break;
+            case PS_EDR_KERNEL_RULE_DRIVER_LOAD:
+                action = gPolicyState.Policy.EdrDriverLoadAction;
+                break;
+            default:
+                break;
+        }
+    }
     KeReleaseSpinLock(&gPolicyState.Lock, oldIrql);
     return action;
 }
@@ -1323,7 +1365,12 @@ PolicyEngineSetPolicy(
         snapshot->ContentFailureRemovableAction > FileActionBlock ||
         snapshot->EdrMemoryInjectionAction > FileActionBlock ||
         snapshot->EdrCredentialProcessAction > FileActionBlock ||
-        snapshot->EdrCredentialStoreAction > FileActionBlock) {
+        snapshot->EdrCredentialStoreAction > FileActionBlock ||
+        snapshot->EdrPersistenceServiceAction > FileActionBlock ||
+        snapshot->EdrPersistenceLogonAction > FileActionBlock ||
+        snapshot->EdrPersistenceHijackAction > FileActionBlock ||
+        snapshot->EdrTamperAction > FileActionBlock ||
+        snapshot->EdrDriverLoadAction > FileActionBlock) {
         return STATUS_INVALID_PARAMETER;
     }
     KeAcquireSpinLock(&gPolicyState.Lock, &oldIrql);

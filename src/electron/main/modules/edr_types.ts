@@ -251,6 +251,7 @@ export interface EdrPolicy {
   lateralMovementWindowMs: number
   c2ObservationWindowMs: number
   incidentCooldownMs: number
+  vulnerableDriverSha256: string[]
   managementEndpoints: EdrManagementEndpoint[]
   responseAuthorizations: EdrResponseAuthorization[]
   rules: EdrRuleConfig[]

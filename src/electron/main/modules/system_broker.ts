@@ -12,7 +12,7 @@ import { getTrustedUnlockInfo, trustedUnlock } from './trusted_unlock'
 import { adjudicateFile, invalidateFileVerdicts } from './file_content_adjudicator'
 import { processOutboundReady, pruneDeliveredTransactions, recoverOutboundTransactions } from './outbound_delivery'
 import { isPackagedRuntime, quitRuntime, runtimeResourcesPath } from './runtime'
-import { resolveProcessIdentity, resolveProcessIdentityForProcessKey } from './process_identity'
+import { resolveFileIdentity, resolveProcessIdentity, resolveProcessIdentityForProcessKey } from './process_identity'
 import { EdrRuntime } from './edr_runtime'
 import { EdrIngestion } from './edr_ingestion'
 import { EdrLocalSensors, type EdrLocalSensorSnapshot } from './edr_local_sensors'
@@ -526,7 +526,12 @@ async function dispatch(request: BrokerRequest): Promise<any> {
       return loadAndRestore()
     case 'driver.unload': {
       const { addon, kernel } = requireKernel()
-      trustedUnlock(kernel, Number(request.params?.ttlSeconds) || 120)
+      trustedUnlock(kernel, {
+        ttlSeconds: Number(request.params?.ttlSeconds) || 120,
+        operation: 'driver_unload',
+        target: 'PersonalSafer',
+        policyGeneration: getPersistedPolicy().policyGeneration,
+      })
       try {
         kernel.disconnect?.()
         const result = addon.dlp.driver_loader.unload()
@@ -590,7 +595,14 @@ async function dispatch(request: BrokerRequest): Promise<any> {
       return requireKernel().kernel.getProtectionState?.()
     case 'protection.unlock': {
       const { kernel } = requireKernel()
-      trustedUnlock(kernel, Number(request.params?.ttlSeconds) || 120)
+      const requestedOperation = request.params?.operation
+      const operation = requestedOperation === 'product_repair' ? 'product_repair' : 'product_uninstall'
+      trustedUnlock(kernel, {
+        ttlSeconds: Number(request.params?.ttlSeconds) || 120,
+        operation,
+        target: 'PersonalSafer',
+        policyGeneration: getPersistedPolicy().policyGeneration,
+      })
       return kernel.getProtectionState?.()
     }
     case 'protection.relock': {
@@ -638,6 +650,7 @@ function startEdrRuntime(storageRoot?: string): void {
     },
     storageRoot,
     identityResolver: (pid, processName, createTimeMs) => resolveProcessIdentity(pid, processName, createTimeMs),
+    fileIdentityResolver: (path) => resolveFileIdentity(path),
   })
   edrRuntime.setCapability('event_transport', 'unsupported', 'Waiting for the EDR V2 driver transport')
   edrRuntime.start()
@@ -720,7 +733,6 @@ export async function startSystemBroker(): Promise<void> {
   const edrStorageRoot = process.env.PS_EDR_STORAGE_ROOT || (packaged
     ? join(process.env.ProgramData || 'C:\\ProgramData', 'PersonalSafer', 'edr')
     : join(process.cwd(), '.personalsafer-dev', 'edr'))
-  if (packaged) initializeManagedStorage(brokerQuarantineRoot())
   startEdrRuntime(edrStorageRoot)
   startedAt = Date.now()
   const server = createServer(handleConnection)
@@ -745,6 +757,7 @@ export async function startSystemBroker(): Promise<void> {
   console.log(`[broker] listening on ${BROKER_PIPE_PATH}`)
   try {
     if (packaged) {
+      initializeManagedStorage(brokerQuarantineRoot())
       const cacheRestore = restoreCachedPolicyFromSource()
       if (cacheRestore.error) console.warn('[broker] policy source cache restore failed:', cacheRestore.error)
       if (cacheRestore.edrPolicy) requireEdrRuntime().setPolicy(cacheRestore.edrPolicy)

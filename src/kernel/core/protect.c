@@ -80,6 +80,18 @@ static const UCHAR gProtectControlToken[PS_PROTECT_CONTROL_TOKEN_LEN] = {
     0x71,0x37,0x4B,0x39,0x6D,0x32,0x52,0x34,0x78,0x38,0x54,0x33,0x63,0x35,0x4E,0x21
 };
 
+static ULONGLONG
+ProtectMaintenanceTargetDigest(VOID)
+{
+    static const UCHAR target[] = "personalsafer";
+    ULONGLONG hash = 1469598103934665603ULL;
+    ULONG index;
+    for (index = 0; index < RTL_NUMBER_OF(target) - 1; ++index) {
+        hash = (hash ^ target[index]) * 1099511628211ULL;
+    }
+    return hash;
+}
+
 static __forceinline WCHAR
 ProtectFoldPathChar(_In_ WCHAR Character)
 {
@@ -270,6 +282,70 @@ ProtectUnicodeContains(
     return FALSE;
 }
 
+static BOOLEAN
+ProtectUnicodeEqualsLiteral(_In_opt_ PCUNICODE_STRING Value, _In_z_ const WCHAR* Literal)
+{
+    USHORT literalChars = 0;
+    USHORT index;
+    if (Value == NULL || Value->Buffer == NULL) return FALSE;
+    while (Literal[literalChars] != L'\0') ++literalChars;
+    if (Value->Length / sizeof(WCHAR) != literalChars) return FALSE;
+    for (index = 0; index < literalChars; ++index) {
+        if (ProtectFoldPathChar(Value->Buffer[index]) != ProtectFoldPathChar(Literal[index])) return FALSE;
+    }
+    return TRUE;
+}
+
+static BOOLEAN
+ProtectRegistryStringIsUserWritable(_In_opt_ PCUNICODE_STRING Value)
+{
+    return ProtectUnicodeContains(Value, L"\\Users\\") ||
+        ProtectUnicodeContains(Value, L"\\AppData\\") ||
+        ProtectUnicodeContains(Value, L"\\Downloads\\") ||
+        ProtectUnicodeContains(Value, L"%TEMP%") ||
+        ProtectUnicodeContains(Value, L"\\Windows\\Temp\\");
+}
+
+static ULONG
+ProtectClassifyHighRiskPersistenceRule(
+    _In_opt_ PCUNICODE_STRING KeyName,
+    _In_opt_ PCUNICODE_STRING ValueName,
+    _In_opt_ PCUNICODE_STRING StringData
+    )
+{
+    if (KeyName == NULL || ValueName == NULL) return 0;
+    if (ProtectUnicodeContains(KeyName, L"\\Services\\") &&
+        ProtectUnicodeEqualsLiteral(ValueName, L"ImagePath") &&
+        ProtectRegistryStringIsUserWritable(StringData)) {
+        return PS_EDR_KERNEL_RULE_PERSIST_SERVICE;
+    }
+    if ((ProtectUnicodeContains(KeyName, L"\\Image File Execution Options\\") &&
+         ProtectUnicodeEqualsLiteral(ValueName, L"Debugger")) ||
+        (ProtectUnicodeContains(KeyName, L"\\SilentProcessExit\\") &&
+         ProtectUnicodeEqualsLiteral(ValueName, L"MonitorProcess")) ||
+        (ProtectUnicodeEndsWith(KeyName, L"\\Windows NT\\CurrentVersion\\Winlogon") &&
+         (ProtectUnicodeEqualsLiteral(ValueName, L"Shell") ||
+          ProtectUnicodeEqualsLiteral(ValueName, L"Userinit"))) ||
+        (ProtectUnicodeEndsWith(KeyName, L"\\Windows NT\\CurrentVersion\\Windows") &&
+         ProtectUnicodeEqualsLiteral(ValueName, L"AppInit_DLLs")) ||
+        ProtectUnicodeEndsWith(KeyName, L"\\Session Manager\\AppCertDlls") ||
+        (ProtectUnicodeEndsWith(KeyName, L"\\Control\\Lsa") &&
+         (ProtectUnicodeEqualsLiteral(ValueName, L"Authentication Packages") ||
+          ProtectUnicodeEqualsLiteral(ValueName, L"Security Packages") ||
+          ProtectUnicodeEqualsLiteral(ValueName, L"Notification Packages")))) {
+        return PS_EDR_KERNEL_RULE_PERSIST_LOGON;
+    }
+    if ((ProtectUnicodeContains(KeyName, L"\\CLSID\\") &&
+         (ProtectUnicodeEndsWith(KeyName, L"\\InprocServer32") ||
+          ProtectUnicodeEndsWith(KeyName, L"\\LocalServer32"))) ||
+        ProtectUnicodeEndsWith(KeyName, L"\\shell\\open\\command")) {
+        return ProtectRegistryStringIsUserWritable(StringData)
+            ? PS_EDR_KERNEL_RULE_PERSIST_HIJACK
+            : 0;
+    }
+    return 0;
+}
+
 static
 USHORT
 ProtectClassifyRegistryTarget(
@@ -338,8 +414,11 @@ ProtectEmitRegistryEvent(
     _In_ ULONG ValueType,
     _In_ ULONG ValueSize,
     _In_ ULONGLONG ValueDigest,
+    _In_ ULONGLONG NumericValue,
+    _In_ BOOLEAN NumericValuePresent,
     _In_opt_ PCUNICODE_STRING KeyName,
     _In_opt_ PCUNICODE_STRING ValueName,
+    _In_opt_ PCUNICODE_STRING StringData,
     _In_ ULONG ProcessId,
     _In_ BOOLEAN Blocked
     )
@@ -377,6 +456,8 @@ ProtectEmitRegistryEvent(
     registry.ValueType = ValueType;
     registry.ValueSize = ValueSize;
     registry.ValueDigest = ValueDigest;
+    registry.NumericValue = NumericValue;
+    registry.NumericValuePresent = NumericValuePresent ? 1 : 0;
     status = EdrRecordBuilderAppend(
         &builder, PsEdrRecordRegistry, 0, &registry, sizeof(registry));
     if (!NT_SUCCESS(status)) goto Exit;
@@ -406,6 +487,15 @@ ProtectEmitRegistryEvent(
             PS_EDR_MAX_REGISTRY_VALUE_NAME_BYTES);
         if (!NT_SUCCESS(status)) context.Flags |= PS_EDR_EVENT_FLAG_OPTIONAL_DATA_MISSING;
     }
+    if (StringData != NULL && StringData->Length != 0) {
+        status = EdrRecordBuilderAppendUtf16(
+            &builder,
+            PsEdrRecordRegistryStringData,
+            0,
+            StringData,
+            PS_EDR_MAX_REGISTRY_STRING_DATA_BYTES);
+        if (!NT_SUCCESS(status)) context.Flags |= PS_EDR_EVENT_FLAG_OPTIONAL_DATA_MISSING;
+    }
 
     (VOID)EdrEventQueueEnqueue(
         TargetFamily == PS_EDR_REGISTRY_FAMILY_OTHER
@@ -428,12 +518,18 @@ ProtectRegistryCallback(_In_ PVOID Context, _In_opt_ PVOID Argument1, _In_opt_ P
     PCUNICODE_STRING valueName = NULL;
     PCUNICODE_STRING keyName = NULL;
     UNICODE_STRING emptyValueName;
+    UNICODE_STRING stringData;
+    PCUNICODE_STRING registryStringData = NULL;
     USHORT operation = PsEdrRegistryUnknown;
     USHORT targetFamily;
     ULONG valueType = 0;
     ULONG valueSize = 0;
     ULONGLONG valueDigest = 0;
+    ULONGLONG numericValue = 0;
+    BOOLEAN numericValuePresent = FALSE;
     ULONG policyAction = 0;
+    ULONG edrRuleId = 0;
+    ULONG edrPolicyAction = 0;
     ULONG processId = HandleToULong(PsGetCurrentProcessId());
     BOOLEAN keyNameAcquired = FALSE;
     BOOLEAN productBlocked = FALSE;
@@ -488,7 +584,9 @@ ProtectRegistryCallback(_In_ PVOID Context, _In_opt_ PVOID Argument1, _In_opt_ P
     }
 
     if (keyObject != NULL) {
-        productBlocked = ProtectShouldEnforce() && ProtectRegistryObjectMatches(keyObject);
+        (VOID)ProtectShouldEnforce();
+        productBlocked = ProtectRegistryObjectMatches(keyObject) &&
+            !ProtectIsMaintenanceProcess(processId);
         if (NT_SUCCESS(CmCallbackGetKeyObjectIDEx(
                 &gProtect.RegistryCookie, keyObject, NULL, &keyName, 0))) {
             keyNameAcquired = TRUE;
@@ -506,8 +604,40 @@ ProtectRegistryCallback(_In_ PVOID Context, _In_opt_ PVOID Argument1, _In_opt_ P
             policyAction == 2 ? "block" : "audit", processId, keyName, valueName);
     }
     targetFamily = ProtectClassifyRegistryTarget(keyName);
+    if ((targetFamily == PS_EDR_REGISTRY_FAMILY_PERSISTENCE ||
+         targetFamily == PS_EDR_REGISTRY_FAMILY_PRODUCT) &&
+        notifyClass == RegNtPreSetValueKey &&
+        (valueType == REG_SZ || valueType == REG_EXPAND_SZ) &&
+        ((PREG_SET_VALUE_KEY_INFORMATION)Argument2)->Data != NULL && valueSize >= sizeof(WCHAR)) {
+        ULONG bounded = min(valueSize, PS_EDR_MAX_REGISTRY_STRING_DATA_BYTES);
+        bounded &= ~(ULONG)(sizeof(WCHAR) - 1);
+        stringData.Buffer = (PWCHAR)((PREG_SET_VALUE_KEY_INFORMATION)Argument2)->Data;
+        stringData.Length = (USHORT)bounded;
+        stringData.MaximumLength = (USHORT)bounded;
+        while (stringData.Length >= sizeof(WCHAR) &&
+            stringData.Buffer[stringData.Length / sizeof(WCHAR) - 1] == L'\0') {
+            stringData.Length -= sizeof(WCHAR);
+        }
+        registryStringData = &stringData;
+    }
+    if ((targetFamily == PS_EDR_REGISTRY_FAMILY_PERSISTENCE ||
+         targetFamily == PS_EDR_REGISTRY_FAMILY_PRODUCT) &&
+        notifyClass == RegNtPreSetValueKey &&
+        ((valueType == REG_DWORD && valueSize == sizeof(ULONG)) ||
+         (valueType == REG_QWORD && valueSize == sizeof(ULONGLONG))) &&
+        ((PREG_SET_VALUE_KEY_INFORMATION)Argument2)->Data != NULL) {
+        RtlCopyMemory(&numericValue,
+            ((PREG_SET_VALUE_KEY_INFORMATION)Argument2)->Data,
+            valueType == REG_DWORD ? sizeof(ULONG) : sizeof(ULONGLONG));
+        numericValuePresent = TRUE;
+    }
+    if (notifyClass == RegNtPreSetValueKey) {
+        edrRuleId = ProtectClassifyHighRiskPersistenceRule(keyName, valueName, registryStringData);
+        if (edrRuleId != 0) edrPolicyAction = PolicyEngineQueryEdrRuleAction(edrRuleId);
+    }
     blocked = productBlocked ||
         (policyAction == 2 && !ProtectShouldBypassDlp(processId)) ||
+        (edrPolicyAction == FileActionBlock && !ProtectShouldBypassDlp(processId)) ||
         (targetFamily == PS_EDR_REGISTRY_FAMILY_CREDENTIAL &&
          PolicyEngineQueryEdrCredentialStoreAction() == FileActionBlock &&
          !ProtectShouldBypassDlp(processId));
@@ -517,8 +647,11 @@ ProtectRegistryCallback(_In_ PVOID Context, _In_opt_ PVOID Argument1, _In_opt_ P
         valueType,
         valueSize,
         valueDigest,
+        numericValue,
+        numericValuePresent,
         keyName,
         valueName,
+        registryStringData,
         processId,
         blocked);
     if (keyNameAcquired) CmCallbackReleaseKeyObjectIDEx(keyName);
@@ -754,7 +887,8 @@ ProtectHandlePreOperation(_In_ PVOID RegistrationContext, _Inout_ POB_PRE_OPERAT
     credentialAction = credentialTarget
         ? PolicyEngineQueryEdrCredentialProcessAction()
         : FileActionNone;
-    if (objectType == PS_EDR_HANDLE_OBJECT_PROCESS && protectedTarget && ProtectShouldEnforce()) {
+    if (objectType == PS_EDR_HANDLE_OBJECT_PROCESS && protectedTarget &&
+        !ProtectIsMaintenanceProcess(sourcePid)) {
         *desiredAccess &= ~PS_PROTECT_DENIED_PROCESS_ACCESS;
     }
     if (credentialAction == FileActionBlock && !ProtectShouldBypassDlp(sourcePid)) {
@@ -888,16 +1022,22 @@ ProtectShouldEnforce(VOID)
     return FALSE;
 }
 
-BOOLEAN ProtectCanUnload(VOID) { return !ProtectShouldEnforce(); }
+BOOLEAN ProtectCanUnload(VOID)
+{
+    (VOID)ProtectShouldEnforce();
+    return ProtectIsMaintenanceProcess(HandleToULong(PsGetCurrentProcessId()));
+}
 
 BOOLEAN
-ProtectIsPathProtected(_In_z_ const WCHAR* Path)
+ProtectIsPathProtected(_In_z_ const WCHAR* Path, _In_ ULONG ProcessId)
 {
     KIRQL oldIrql;
     ULONG i;
     BOOLEAN matched = FALSE;
 
-    if (Path == NULL || !ProtectShouldEnforce()) return FALSE;
+    if (Path == NULL) return FALSE;
+    (VOID)ProtectShouldEnforce();
+    if (ProtectIsMaintenanceProcess(ProcessId)) return FALSE;
     KeAcquireSpinLock(&gProtect.ListLock, &oldIrql);
     for (i = 0; i < gProtect.PathCount; ++i) {
         if (ProtectPathPrefixMatches(Path, gProtect.Paths[i])) {
@@ -1190,17 +1330,33 @@ ProtectSetList(_In_ const PS_PROTECT_LIST* List)
 }
 
 NTSTATUS
-ProtectGetChallenge(_Out_ PS_PROTECT_TICKET* Ticket)
+ProtectGetChallenge(
+    _In_ const PS_PROTECT_CHALLENGE_REQUEST* Request,
+    _Out_ PS_PROTECT_TICKET* Ticket
+    )
 {
     LARGE_INTEGER now;
     NTSTATUS status;
 
     PAGED_CODE();
-    if (Ticket == NULL) return STATUS_INVALID_PARAMETER;
+    if (Request == NULL || Ticket == NULL || Request->Version != PS_PROTECT_VERSION ||
+        Request->TtlSeconds == 0 || Request->TtlSeconds > PS_PROTECT_MAX_TTL_SECONDS ||
+        (Request->Operation != PS_PROTECT_OPERATION_DRIVER_UNLOAD &&
+         Request->Operation != PS_PROTECT_OPERATION_PRODUCT_UNINSTALL &&
+         Request->Operation != PS_PROTECT_OPERATION_PRODUCT_REPAIR) ||
+        Request->PolicyGeneration == 0 ||
+        Request->PolicyGeneration != PolicyEngineGetPolicyGeneration() ||
+        Request->TargetDigest != ProtectMaintenanceTargetDigest()) {
+        return STATUS_INVALID_PARAMETER;
+    }
     ExAcquireFastMutex(&gProtect.ControlMutex);
     RtlZeroMemory(&gProtect.Challenge, sizeof(gProtect.Challenge));
     gProtect.Challenge.Version = PS_PROTECT_VERSION;
+    gProtect.Challenge.TtlSeconds = Request->TtlSeconds;
     gProtect.Challenge.RequestorPid = HandleToULong(PsGetCurrentProcessId());
+    gProtect.Challenge.Operation = Request->Operation;
+    gProtect.Challenge.PolicyGeneration = Request->PolicyGeneration;
+    gProtect.Challenge.TargetDigest = Request->TargetDigest;
     KeQuerySystemTime(&now);
     gProtect.Challenge.ChallengeIssued = (ULONGLONG)now.QuadPart;
     RtlCopyMemory(gProtect.Challenge.BootId, gProtect.BootId, sizeof(gProtect.BootId));
@@ -1239,6 +1395,11 @@ ProtectUnlock(_In_ const PS_PROTECT_UNLOCK_REQUEST* Request)
     if (!gProtect.ChallengeActive ||
         Request->Ticket.RequestorPid != HandleToULong(PsGetCurrentProcessId()) ||
         Request->Ticket.RequestorPid != gProtect.Challenge.RequestorPid ||
+        Request->Ticket.Operation != gProtect.Challenge.Operation ||
+        Request->Ticket.PolicyGeneration != gProtect.Challenge.PolicyGeneration ||
+        Request->Ticket.TargetDigest != gProtect.Challenge.TargetDigest ||
+        Request->Ticket.PolicyGeneration != PolicyEngineGetPolicyGeneration() ||
+        Request->Ticket.TargetDigest != ProtectMaintenanceTargetDigest() ||
         Request->Ticket.ChallengeIssued != gProtect.Challenge.ChallengeIssued ||
         age > PS_PROTECT_CHALLENGE_SECONDS * 10000000ULL ||
         RtlCompareMemory(Request->Ticket.BootId, gProtect.Challenge.BootId, PS_PROTECT_BOOT_ID_LEN) != PS_PROTECT_BOOT_ID_LEN ||

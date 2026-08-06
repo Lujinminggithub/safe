@@ -198,7 +198,7 @@ typedef struct _PS_REDIRECT_QUERY {
     UCHAR OriginalRemoteAddress[PS_REDIRECT_ADDR_MAX];
 } PS_REDIRECT_QUERY, *PPS_REDIRECT_QUERY;
 
-#define PS_PROTECT_VERSION 1UL
+#define PS_PROTECT_VERSION 2UL
 #define PS_PROTECT_NONCE_LEN 32
 #define PS_PROTECT_BOOT_ID_LEN 16
 #define PS_PROTECT_SIGNATURE_LEN 256
@@ -207,13 +207,27 @@ typedef struct _PS_REDIRECT_QUERY {
 #define PS_PROTECT_PATH_LEN 260
 #define PS_PROTECT_MAX_PIDS 16
 #define PS_PROTECT_MAX_PROCESS_IMAGES 8
+#define PS_PROTECT_OPERATION_DRIVER_UNLOAD 1UL
+#define PS_PROTECT_OPERATION_PRODUCT_UNINSTALL 2UL
+#define PS_PROTECT_OPERATION_PRODUCT_REPAIR 3UL
 
 #pragma pack(push, 1)
+typedef struct _PS_PROTECT_CHALLENGE_REQUEST {
+    ULONG Version;
+    ULONG TtlSeconds;
+    ULONG Operation;
+    ULONG PolicyGeneration;
+    ULONGLONG TargetDigest;
+} PS_PROTECT_CHALLENGE_REQUEST, *PPS_PROTECT_CHALLENGE_REQUEST;
+
 typedef struct _PS_PROTECT_TICKET {
     ULONG Version;
     ULONG TtlSeconds;
     ULONG RequestorPid;
+    ULONG Operation;
+    ULONG PolicyGeneration;
     ULONG Reserved;
+    ULONGLONG TargetDigest;
     ULONGLONG ChallengeIssued;
     UCHAR BootId[PS_PROTECT_BOOT_ID_LEN];
     UCHAR Nonce[PS_PROTECT_NONCE_LEN];
@@ -248,8 +262,9 @@ typedef struct _PS_PROTECT_STATUS {
     ULONG ProcessImageCount;
 } PS_PROTECT_STATUS, *PPS_PROTECT_STATUS;
 
-static_assert(sizeof(PS_PROTECT_TICKET) == 72, "PS_PROTECT_TICKET ABI mismatch");
-static_assert(sizeof(PS_PROTECT_UNLOCK_REQUEST) == 332, "PS_PROTECT_UNLOCK_REQUEST ABI mismatch");
+static_assert(sizeof(PS_PROTECT_CHALLENGE_REQUEST) == 24, "PS_PROTECT_CHALLENGE_REQUEST ABI mismatch");
+static_assert(sizeof(PS_PROTECT_TICKET) == 88, "PS_PROTECT_TICKET ABI mismatch");
+static_assert(sizeof(PS_PROTECT_UNLOCK_REQUEST) == 348, "PS_PROTECT_UNLOCK_REQUEST ABI mismatch");
 static_assert(sizeof(PS_PROTECT_LIST) == 8400, "PS_PROTECT_LIST ABI mismatch");
 
 #define PS_PROTECT_CONTROL_TOKEN_LEN 32
@@ -373,6 +388,11 @@ typedef struct _PS_POLICY_DATA {
     ULONG  EdrMemoryInjectionAction;
     ULONG  EdrCredentialProcessAction;
     ULONG  EdrCredentialStoreAction;
+    ULONG  EdrPersistenceServiceAction;
+    ULONG  EdrPersistenceLogonAction;
+    ULONG  EdrPersistenceHijackAction;
+    ULONG  EdrTamperAction;
+    ULONG  EdrDriverLoadAction;
 } PS_POLICY_DATA, *PPS_POLICY_DATA;
 
 static_assert(sizeof(PS_POLICY_DATA) <= PS_POLICY_DATA_CAPACITY, "PS_POLICY_DATA exceeds IOCTL payload capacity");

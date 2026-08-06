@@ -124,12 +124,12 @@
 - 新建：`scripts/test-edr-p0-persistence-rules.js`
 - 新建：`scripts/test-edr-registry-normalizer.js`
 
-- [ ] 先写 `EDR-PERSIST-001/002/003`、`EDR-DEF-001`、`EDR-DRV-001` 的注册表别名、WOW64、用户 SID、服务事务和维护挑战测试。
-- [ ] 归一化 Services、Run/RunOnce、Winlogon、IFEO、SilentProcessExit、AppInit/AppCert、Active Setup、认证包、COM/CLSID、协议和文件关联族。
-- [ ] 服务/驱动规则联合 image path、start/account、可写性、catalog/signature、脆弱驱动哈希和签名安装事务；不能仅按服务名判断。
-- [ ] 高风险持久化与产品篡改在内核执行精确目标同步拒绝；一般 Run 项保持 audit，完整高风险谓词才允许 block。
-- [ ] 维护旁路必须是短 TTL、绑定操作/目标/策略代次的签名挑战，不能以管理员身份或进程名替代。
-- [ ] 运行规则、注册表、Broker 协议、内核构建和栈门禁，提交：`feat(edr): enforce persistence and tamper guards`
+- [x] 先写 `EDR-PERSIST-001/002/003`、`EDR-DEF-001`、`EDR-DRV-001` 的注册表别名、WOW64、用户 SID、服务事务和维护挑战测试。
+- [x] 归一化 Services、Run/RunOnce、Winlogon、IFEO、SilentProcessExit、AppInit/AppCert、Active Setup、认证包、COM/CLSID、协议和文件关联族。
+- [x] 服务/驱动规则联合 image path、start/account、可写性、catalog/signature、脆弱驱动哈希和签名安装事务；不能仅按服务名判断。
+- [x] 高风险持久化与产品篡改在内核执行精确目标同步拒绝；一般 Run 项保持 audit，完整高风险谓词才允许 block。
+- [x] 维护旁路必须是短 TTL、绑定操作/目标/策略代次的签名挑战，不能以管理员身份或进程名替代。
+- [x] 运行规则、注册表、Broker 协议、内核构建和栈门禁，提交：`feat(edr): enforce persistence and tamper guards`
 
 ### 任务 7：实现勒索与恢复抑制 P0 规则
 

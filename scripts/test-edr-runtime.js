@@ -193,7 +193,13 @@ async function main() {
       eventStore: kernelEventStore,
       processProvider: () => [],
       identityResolver: () => ({ signatureTrusted: false }),
+      fileIdentityResolver: (path) => ({ available: true, path, signatureTrusted: false,
+        catalogTrusted: false, sha256: 'd'.repeat(64) }),
     })
+    const driverInventoryPolicy = kernelRuntime.getPolicy()
+    driverInventoryPolicy.policyGeneration++
+    driverInventoryPolicy.vulnerableDriverSha256 = ['d'.repeat(64)]
+    kernelRuntime.setPolicy(driverInventoryPolicy)
     const firstKernelStart = kernelRuntime.ingestTransportEvent(transportEvent(1, 777, 40_000, 1n, [
       actorRecord(777, 40_000),
       { type: 2, flags: 0, kind: 'image_path', value: 'C:\\Users\\Alice\\Downloads\\first.exe' },
@@ -222,9 +228,31 @@ async function main() {
     assert(scriptEffect.some((item) => item.ruleId === 'EDR-PROC-003'), 'kernel command-line record did not feed the script-chain rule')
     assert(kernelRuntime.getStatus().capabilities.some((item) => item.id === 'command_line_sensor' && item.state === 'active'),
       'validated command-line sensor was not marked active')
+    const blockedDriver = transportEvent(3, 778, 60_000, 6n, [
+      actorRecord(778, 60_000),
+      { type: 2, flags: 0, kind: 'image_path', value: 'C:\\Users\\Alice\\Downloads\\vulnerable.sys' },
+      { type: 8, flags: 0, kind: 'image_load', imageBase: '0', imageSize: '0',
+        systemModeImage: true, signatureLevel: 0, signatureType: 0 },
+    ])
+    blockedDriver.outcome = 2
+    const driverFindings = kernelRuntime.ingestTransportEvent(blockedDriver)
+    assert(driverFindings.some((item) => item.ruleId === 'EDR-DRV-001' &&
+      item.evidence.vulnerableHash === true && item.evidence.sha256 === 'd'.repeat(64)),
+    'driver transport event was not enriched with local file identity')
+    const registryEvent = transportEvent(5, 778, 60_000, 6n, [
+      actorRecord(778, 60_000),
+      { type: 4, flags: 0, kind: 'target_path', value: 'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\notepad.exe' },
+      { type: 5, flags: 0, kind: 'registry', operation: 2, targetFamily: 2, valueType: 1, valueSize: 64, valueDigest: '1' },
+      { type: 11, flags: 0, kind: 'registry_value_name', value: 'Debugger' },
+      { type: 13, flags: 0, kind: 'registry_string_data', value: 'C:\\Users\\Alice\\AppData\\Local\\Temp\\debugger.exe -x' },
+    ])
+    registryEvent.outcome = 2
+    const registryFindings = kernelRuntime.ingestTransportEvent(registryEvent)
+    assert(registryFindings.some((item) => item.ruleId === 'EDR-PERSIST-002' && item.mode === 'block'),
+      'bounded registry payload did not feed the persistence rule')
     const mismatchedActor = actorRecord(777, 50_000)
     mismatchedActor.parentProcessId = 99
-    assert.equal(kernelRuntime.ingestTransportEvent(transportEvent(3, 777, 50_000, 6n, [mismatchedActor])).length, 0,
+    assert.equal(kernelRuntime.ingestTransportEvent(transportEvent(3, 777, 50_000, 7n, [mismatchedActor])).length, 0,
       'event with a mismatched actor parent was accepted')
     assert(kernelRuntime.getStatus().capabilities.some((item) =>
       item.id === 'event_transport' && item.state === 'degraded'), 'actor mismatch did not degrade transport health')
@@ -234,6 +262,8 @@ async function main() {
     assert(!persistedText.includes('SECRETBASE64') && !persistedText.includes('secret.example.test'),
       'raw command line was persisted in the EDR event store')
     assert(persistedText.includes('commandLineSha256'), 'redacted command-line evidence digest was not persisted')
+    assert(!persistedText.includes('debugger.exe -x') && persistedText.includes('registryDataSha256'),
+      'raw registry string data was persisted instead of bounded metadata')
     process.stdout.write('EDR runtime tests passed.\n')
   } finally {
     rmSync(storageRoot, { recursive: true, force: true })

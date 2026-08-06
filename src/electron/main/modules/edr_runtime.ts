@@ -14,6 +14,7 @@ export interface EdrRuntimeOptions {
   storageRoot?: string
   processProvider: () => EdrProcessSnapshot[]
   identityResolver?: (pid: number, processName: string, createTimeMs: number) => EdrProcessIdentity
+  fileIdentityResolver?: (path: string) => object
   evaluateInitialSnapshot?: boolean
 }
 
@@ -218,6 +219,11 @@ export class EdrRuntime {
     const endpoint = this.transportRecord(event, 'network_endpoint')
     const fileOperation = this.transportRecord(event, 'file_operation')
     const handleAccess = this.transportRecord(event, 'handle_access')
+    const registryValueName = this.transportRecord(event, 'registry_value_name')
+    const registryStringData = this.transportRecord(event, 'registry_string_data')
+    const registryRecord = this.transportRecord(event, 'registry')
+    const registryData = typeof registryStringData?.value === 'string' ? registryStringData.value : ''
+    const registryPayloadPath = registryData ? this.registryPayloadPath(registryData) : ''
     const eventType = event.type === 6
       ? ({ 1: 'file_create', 2: 'file_write', 3: 'file_read', 4: 'file_delete', 5: 'file_rename' } as Record<number, EdrObservationType>)[Number(fileOperation?.operation)] || type
       : type
@@ -244,6 +250,15 @@ export class EdrRuntime {
     const targetProcessKey = handleAccess && Number(handleAccess.targetProcessId) > 0 && targetCreateTimeMs > 0
       ? `${Number(handleAccess.targetProcessId)}:${targetCreateTimeMs}` : ''
     const targetProcess = targetProcessKey ? this.engine.getProcess(targetProcessKey) : undefined
+    const resolvedImageIdentity = eventType === 'image_load' && targetPath
+      ? this.options.fileIdentityResolver?.(targetPath) as Record<string, unknown> | undefined : undefined
+    const imageSha256 = typeof resolvedImageIdentity?.sha256 === 'string'
+      ? resolvedImageIdentity.sha256.toLowerCase() : ''
+    const imageIdentity = resolvedImageIdentity ? {
+      ...resolvedImageIdentity,
+      vulnerable: /^[a-f0-9]{64}$/.test(imageSha256) &&
+        this.engine.getPolicy().vulnerableDriverSha256.includes(imageSha256),
+    } : undefined
     return this.ingest({
       schemaVersion: EDR_SCHEMA_VERSION,
       type: eventType,
@@ -268,6 +283,18 @@ export class EdrRuntime {
           grantedAccess: Number(handleAccess.grantedAccess || 0),
           removedAccess: Number(handleAccess.removedAccess || 0),
         } : {}),
+        ...(registryValueName && typeof registryValueName.value === 'string'
+          ? { registryValueName: registryValueName.value } : {}),
+        ...(registryData ? {
+          registryData,
+          ...(registryPayloadPath ? {
+            payloadPath: registryPayloadPath,
+            payloadIdentity: this.options.fileIdentityResolver?.(registryPayloadPath) || { available: false },
+          } : {}),
+        } : {}),
+        ...(registryRecord?.numericValuePresent === true
+          ? { registryNumericData: Number(registryRecord.numericValue || 0) } : {}),
+        ...(imageIdentity ? { imageIdentity } : {}),
       },
     })
   }
@@ -428,27 +455,44 @@ export class EdrRuntime {
       policyGeneration: event.policyGeneration,
       bootIdHash: event.bootIdHash,
       unknownRecordCount: event.unknownRecordCount,
-      records: event.records.map((record) => record.kind === 'command_line'
+      records: event.records.map((record) => record.kind === 'command_line' || record.kind === 'registry_string_data'
         ? { type: record.type, flags: record.flags, kind: record.kind, redacted: true }
         : record),
     }
   }
 
   private sanitizeObservationForStorage(observation: EdrObservation): EdrObservation {
-    if (typeof observation.details?.commandLine !== 'string') return observation
-    const commandLine = observation.details.commandLine
-    const inspection = inspectScriptCommandLine(commandLine)
+    const commandLine = typeof observation.details?.commandLine === 'string' ? observation.details.commandLine : ''
+    const registryData = typeof observation.details?.registryData === 'string' ? observation.details.registryData : ''
+    if (!commandLine && !registryData) return observation
     const details = { ...observation.details }
-    delete details.commandLine
-    details.commandLineSha256 = createHash('sha256').update(commandLine, 'utf8').digest('hex')
-    details.commandTokenCount = inspection.tokens.length
-    details.commandExecutionSignals = inspection.executionSignals
-    details.commandEffectSignals = inspection.effectSignals
+    if (commandLine) {
+      const inspection = inspectScriptCommandLine(commandLine)
+      delete details.commandLine
+      details.commandLineSha256 = createHash('sha256').update(commandLine, 'utf8').digest('hex')
+      details.commandTokenCount = inspection.tokens.length
+      details.commandExecutionSignals = inspection.executionSignals
+      details.commandEffectSignals = inspection.effectSignals
+    }
+    if (registryData) {
+      delete details.registryData
+      details.registryDataSha256 = createHash('sha256').update(registryData, 'utf8').digest('hex')
+      details.registryPayloadPath = this.registryPayloadPath(registryData)
+    }
     return { ...observation, details }
   }
 
   private transportOutcome(outcome: number): string {
     return ['observed', 'allowed', 'blocked', 'failed'][outcome] || 'unknown'
+  }
+
+  private registryPayloadPath(value: string): string {
+    const trimmed = value.trim()
+    const quoted = /^"([^"]+)"/.exec(trimmed)?.[1]
+    const candidate = quoted || /^(.*?\.(?:exe|dll|sys|scr|com))(?=\s|$)/i.exec(trimmed)?.[1] || ''
+    if (!candidate) return ''
+    const systemRoot = process.env.SystemRoot || 'C:\\Windows'
+    return candidate.replace(/^%systemroot%/i, systemRoot).replace(/^\\systemroot/i, systemRoot)
   }
 
   private fileTimeToUnixMs(value: string, fallback = Date.now()): number {

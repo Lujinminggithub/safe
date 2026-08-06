@@ -96,7 +96,8 @@ static Napi::Value DecodeRecords(Napi::Env env, const UCHAR* payload, ULONG payl
         case PsEdrRecordImagePath:
         case PsEdrRecordCommandLine:
         case PsEdrRecordTargetPath:
-        case PsEdrRecordRegistryValueName: {
+        case PsEdrRecordRegistryValueName:
+        case PsEdrRecordRegistryStringData: {
             if (bodySize < sizeof(PS_EDR_UTF16_RECORD_PREFIX)) return ThrowInvalidRecord(env, "UTF-16 prefix");
             PS_EDR_UTF16_RECORD_PREFIX prefix = {};
             std::memcpy(&prefix, body, sizeof(prefix));
@@ -110,9 +111,14 @@ static Napi::Value DecodeRecords(Napi::Env env, const UCHAR* payload, ULONG payl
             if (prefix.ByteLength != 0) {
                 std::memcpy(value.data(), body + sizeof(prefix), prefix.ByteLength);
             }
+            if (header.Type == PsEdrRecordRegistryStringData &&
+                prefix.ByteLength > PS_EDR_MAX_REGISTRY_STRING_DATA_BYTES) {
+                return ThrowInvalidRecord(env, "registry string data bounds");
+            }
             const char* kind = header.Type == PsEdrRecordImagePath ? "image_path" :
                 header.Type == PsEdrRecordCommandLine ? "command_line" :
-                header.Type == PsEdrRecordTargetPath ? "target_path" : "registry_value_name";
+                header.Type == PsEdrRecordTargetPath ? "target_path" :
+                header.Type == PsEdrRecordRegistryValueName ? "registry_value_name" : "registry_string_data";
             record.Set("kind", kind);
             record.Set("value", Napi::String::New(env, value));
             break;
@@ -126,6 +132,8 @@ static Napi::Value DecodeRecords(Napi::Env env, const UCHAR* payload, ULONG payl
             record.Set("valueType", value.ValueType);
             record.Set("valueSize", value.ValueSize);
             SetCounter(record, "valueDigest", value.ValueDigest);
+            SetCounter(record, "numericValue", value.NumericValue);
+            record.Set("numericValuePresent", Napi::Boolean::New(env, value.NumericValuePresent != 0));
             break;
         }
         case PsEdrRecordNetworkEndpoint: {

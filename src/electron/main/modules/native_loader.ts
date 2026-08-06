@@ -35,7 +35,12 @@ export interface NativeAddon {
       }
       sendIoctl: (code: number, data: string) => any
       getDriverStatus: () => any
-      getProtectionChallenge: (ttlSeconds?: number) => any
+      getProtectionChallenge: (scope: {
+        ttlSeconds: number
+        operation: 'driver_unload' | 'product_uninstall' | 'product_repair'
+        target: 'PersonalSafer'
+        policyGeneration: number
+      }) => any
       unlockProtection: (ticket: Buffer, signature: Buffer) => boolean
       relockProtection: () => boolean
       getProtectionState: () => any
@@ -89,6 +94,7 @@ export interface NativeAddon {
     }
     identity_resolver?: {
       resolveProcess: (processId: number, expectedCreateTimeMs?: number) => any
+      resolveFile: (path: string) => any
       resolveSidName: (sid: string) => any
     }
     endpoint_control?: {

@@ -13,10 +13,15 @@ static BOOLEAN gImageNotifyRegistered;
 
 static
 VOID
-ImageSensorNotify(
+ImageSensorEmit(
     _In_opt_ PUNICODE_STRING FullImageName,
     _In_ HANDLE ProcessId,
-    _In_ PIMAGE_INFO ImageInfo
+    _In_ ULONGLONG ImageBase,
+    _In_ ULONGLONG ImageSize,
+    _In_ BOOLEAN SystemModeImage,
+    _In_ UCHAR SignatureLevel,
+    _In_ UCHAR SignatureType,
+    _In_ UCHAR Outcome
     )
 {
     PUCHAR payload;
@@ -30,7 +35,7 @@ ImageSensorNotify(
     UCHAR priority;
     NTSTATUS status;
 
-    if (!gImagePayloadLookasideInitialized || ImageInfo == NULL) return;
+    if (!gImagePayloadLookasideInitialized) return;
     payload = (PUCHAR)ExAllocateFromNPagedLookasideList(&gImagePayloadLookaside);
     if (payload == NULL) return;
     status = EdrRecordBuilderInitialize(&builder, payload, PS_EDR_MAX_PAYLOAD_SIZE);
@@ -45,11 +50,11 @@ ImageSensorNotify(
     if (!NT_SUCCESS(status)) goto Exit;
 
     RtlZeroMemory(&image, sizeof(image));
-    image.ImageBase = (ULONGLONG)(ULONG_PTR)ImageInfo->ImageBase;
-    image.ImageSize = (ULONGLONG)ImageInfo->ImageSize;
-    image.SystemModeImage = (UCHAR)(ImageInfo->SystemModeImage != 0);
-    image.SignatureLevel = (UCHAR)ImageInfo->ImageSignatureLevel;
-    image.SignatureType = (UCHAR)ImageInfo->ImageSignatureType;
+    image.ImageBase = ImageBase;
+    image.ImageSize = ImageSize;
+    image.SystemModeImage = (UCHAR)(SystemModeImage != FALSE);
+    image.SignatureLevel = SignatureLevel;
+    image.SignatureType = SignatureType;
     status = EdrRecordBuilderAppend(
         &builder,
         PsEdrRecordImageLoad,
@@ -65,7 +70,7 @@ ImageSensorNotify(
     context.ProcessCreateTime100ns = (ULONGLONG)createTime;
     context.ProcessId = (ULONG)(ULONG_PTR)ProcessId;
     context.ParentProcessId = parentProcessId;
-    context.Outcome = PsEdrOutcomeObserved;
+    context.Outcome = Outcome;
 
     if (FullImageName != NULL) {
         status = EdrRecordBuilderAppendUtf16(
@@ -79,7 +84,7 @@ ImageSensorNotify(
         context.Flags |= PS_EDR_EVENT_FLAG_OPTIONAL_DATA_MISSING;
     }
 
-    priority = ImageInfo->SystemModeImage
+    priority = SystemModeImage
         ? PsEdrPriorityCritical
         : PsEdrPriorityNormal;
     (VOID)EdrEventQueueEnqueue(
@@ -91,6 +96,43 @@ ImageSensorNotify(
 
 Exit:
     ExFreeToNPagedLookasideList(&gImagePayloadLookaside, payload);
+}
+
+static
+VOID
+ImageSensorNotify(
+    _In_opt_ PUNICODE_STRING FullImageName,
+    _In_ HANDLE ProcessId,
+    _In_ PIMAGE_INFO ImageInfo
+    )
+{
+    if (ImageInfo == NULL) return;
+    ImageSensorEmit(
+        FullImageName,
+        ProcessId,
+        (ULONGLONG)(ULONG_PTR)ImageInfo->ImageBase,
+        (ULONGLONG)ImageInfo->ImageSize,
+        ImageInfo->SystemModeImage != 0,
+        (UCHAR)ImageInfo->ImageSignatureLevel,
+        (UCHAR)ImageInfo->ImageSignatureType,
+        PsEdrOutcomeObserved);
+}
+
+VOID
+ImageSensorEmitBlockedLoad(
+    _In_ PUNICODE_STRING FullImageName,
+    _In_ HANDLE ProcessId
+    )
+{
+    ImageSensorEmit(
+        FullImageName,
+        ProcessId,
+        0,
+        0,
+        TRUE,
+        0,
+        0,
+        PsEdrOutcomeBlocked);
 }
 
 NTSTATUS
@@ -131,4 +173,3 @@ ImageSensorCleanup(VOID)
         ExDeleteNPagedLookasideList(&gImagePayloadLookaside);
     }
 }
-

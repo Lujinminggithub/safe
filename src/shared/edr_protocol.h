@@ -18,6 +18,7 @@
 #define PS_EDR_MAX_STRING_BYTES 1024
 #define PS_EDR_MAX_COMMAND_LINE_BYTES 384
 #define PS_EDR_MAX_REGISTRY_VALUE_NAME_BYTES 256
+#define PS_EDR_MAX_REGISTRY_STRING_DATA_BYTES 512
 #define PS_EDR_STRING_ENCODING_UTF16LE 1
 #define PS_EDR_EVENT_FLAG_OPTIONAL_DATA_MISSING 0x0001UL
 #define PS_EDR_EVENT_FLAG_COMMAND_LINE_OMITTED 0x0002UL
@@ -46,7 +47,8 @@ typedef enum _PS_EDR_RECORD_TYPE {
     PsEdrRecordFileIdentity = 9,
     PsEdrRecordHealth = 10,
     PsEdrRecordRegistryValueName = 11,
-    PsEdrRecordFileOperation = 12
+    PsEdrRecordFileOperation = 12,
+    PsEdrRecordRegistryStringData = 13
 } PS_EDR_RECORD_TYPE;
 
 #define PS_EDR_REGISTRY_FAMILY_OTHER 0
@@ -152,6 +154,9 @@ typedef struct _PS_EDR_REGISTRY_RECORD {
     ULONG ValueType;
     ULONG ValueSize;
     ULONGLONG ValueDigest;
+    ULONGLONG NumericValue;
+    UCHAR NumericValuePresent;
+    UCHAR Reserved[7];
 } PS_EDR_REGISTRY_RECORD, *PPS_EDR_REGISTRY_RECORD;
 
 typedef struct _PS_EDR_NETWORK_ENDPOINT_RECORD {

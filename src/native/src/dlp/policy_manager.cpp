@@ -240,6 +240,11 @@ GetPolicy(const Napi::CallbackInfo& info)
     edrRuleActions.Set("memoryInjection", FileActionName(pol->EdrMemoryInjectionAction));
     edrRuleActions.Set("credentialProcess", FileActionName(pol->EdrCredentialProcessAction));
     edrRuleActions.Set("credentialStore", FileActionName(pol->EdrCredentialStoreAction));
+    edrRuleActions.Set("persistenceService", FileActionName(pol->EdrPersistenceServiceAction));
+    edrRuleActions.Set("persistenceLogon", FileActionName(pol->EdrPersistenceLogonAction));
+    edrRuleActions.Set("persistenceHijack", FileActionName(pol->EdrPersistenceHijackAction));
+    edrRuleActions.Set("tamper", FileActionName(pol->EdrTamperAction));
+    edrRuleActions.Set("driverLoad", FileActionName(pol->EdrDriverLoadAction));
     policy.Set("edrRuleActions", edrRuleActions);
     Napi::Object contentInspection = Napi::Object::New(env);
     Napi::Object failureModes = Napi::Object::New(env);
@@ -463,6 +468,11 @@ SetPolicy(const Napi::CallbackInfo& info)
         pol.EdrMemoryInjectionAction = PolicyActionValue(actions, "memoryInjection", 0);
         pol.EdrCredentialProcessAction = PolicyActionValue(actions, "credentialProcess", 0);
         pol.EdrCredentialStoreAction = PolicyActionValue(actions, "credentialStore", 0);
+        pol.EdrPersistenceServiceAction = PolicyActionValue(actions, "persistenceService", 0);
+        pol.EdrPersistenceLogonAction = PolicyActionValue(actions, "persistenceLogon", 0);
+        pol.EdrPersistenceHijackAction = PolicyActionValue(actions, "persistenceHijack", 0);
+        pol.EdrTamperAction = PolicyActionValue(actions, "tamper", 0);
+        pol.EdrDriverLoadAction = PolicyActionValue(actions, "driverLoad", 0);
     }
     if (p.Has("fileContentInspection") && p.Get("fileContentInspection").IsObject()) {
         Napi::Object content = p.Get("fileContentInspection").As<Napi::Object>();

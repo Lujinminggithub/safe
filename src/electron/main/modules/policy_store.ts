@@ -400,6 +400,11 @@ export function toKernelPolicy(policy: any, edrPolicy?: { rules?: Array<{ id: st
       memoryInjection: edrAction('EDR-MEM-001'),
       credentialProcess: edrAction('EDR-CRED-001'),
       credentialStore: edrAction('EDR-CRED-002'),
+      persistenceService: edrAction('EDR-PERSIST-001'),
+      persistenceLogon: edrAction('EDR-PERSIST-002'),
+      persistenceHijack: edrAction('EDR-PERSIST-003'),
+      tamper: edrAction('EDR-DEF-001'),
+      driverLoad: edrAction('EDR-DRV-001'),
     },
   }
 }

@@ -10,6 +10,7 @@
 #include "../policy/policy_engine.h"
 #include "../core/protect.h"
 #include "../common/shared_events.h"
+#include "../edr/image_sensor.h"
 
 #undef DLP_LOG
 #define DLP_LOG(level, fmt, ...) DLP_LOG_MODULE(level, "fltmgr", fmt, ##__VA_ARGS__)
@@ -408,6 +409,77 @@ IsOperatingSystemReadPath(
         }
     }
     return FALSE;
+}
+
+static
+BOOLEAN
+IsUserWritableDriverPath(
+    _In_ PCUNICODE_STRING FileName
+    )
+{
+    USHORT characters;
+    PCWSTR suffix;
+    PCWSTR cursor;
+
+    if (FileName == NULL || FileName->Buffer == NULL || FileName->Length < 4 * sizeof(WCHAR)) return FALSE;
+    characters = FileName->Length / sizeof(WCHAR);
+    suffix = FileName->Buffer + characters - 4;
+    if (_wcsnicmp(suffix, L".sys", 4) != 0) return FALSE;
+    for (cursor = FileName->Buffer; cursor < FileName->Buffer + characters; cursor++) {
+        SIZE_T remaining;
+        if (*cursor != L'\\') continue;
+        remaining = (SIZE_T)((FileName->Buffer + characters) - cursor);
+        if ((remaining >= 7 && _wcsnicmp(cursor, L"\\Users\\", 7) == 0) ||
+            (remaining >= 13 && _wcsnicmp(cursor, L"\\ProgramData\\", 13) == 0) ||
+            (remaining >= 14 && _wcsnicmp(cursor, L"\\Windows\\Temp\\", 14) == 0)) return TRUE;
+    }
+    return FALSE;
+}
+
+FLT_PREOP_CALLBACK_STATUS
+PreAcquireForSectionSynchronization(
+    _Inout_ PFLT_CALLBACK_DATA Data,
+    _In_ PCFLT_RELATED_OBJECTS FltObjects,
+    _Flt_CompletionContext_Outptr_ PVOID* CompletionContext
+    )
+{
+    PFLT_FILE_NAME_INFORMATION nameInfo = NULL;
+    ULONG protection;
+    HANDLE processId;
+    NTSTATUS status;
+
+    UNREFERENCED_PARAMETER(FltObjects);
+    UNREFERENCED_PARAMETER(CompletionContext);
+    PAGED_CODE();
+
+    if (Data->Iopb->Parameters.AcquireForSectionSynchronization.SyncType != SyncTypeCreateSection ||
+        PolicyEngineQueryEdrRuleAction(PS_EDR_KERNEL_RULE_DRIVER_LOAD) != FileActionBlock) {
+        return FLT_PREOP_SUCCESS_NO_CALLBACK;
+    }
+    protection = Data->Iopb->Parameters.AcquireForSectionSynchronization.PageProtection & 0xff;
+    if (protection < PAGE_EXECUTE || protection > PAGE_EXECUTE_WRITECOPY) {
+        return FLT_PREOP_SUCCESS_NO_CALLBACK;
+    }
+    processId = PsGetCurrentProcessId();
+    if (ProtectIsMaintenanceProcess(HandleToULong(processId))) return FLT_PREOP_SUCCESS_NO_CALLBACK;
+
+    status = FltGetFileNameInformation(
+        Data,
+        FLT_FILE_NAME_NORMALIZED | FLT_FILE_NAME_QUERY_DEFAULT,
+        &nameInfo);
+    if (!NT_SUCCESS(status) || nameInfo == NULL) return FLT_PREOP_SUCCESS_NO_CALLBACK;
+    if (!IsUserWritableDriverPath(&nameInfo->Name)) {
+        FltReleaseFileNameInformation(nameInfo);
+        return FLT_PREOP_SUCCESS_NO_CALLBACK;
+    }
+
+    ImageSensorEmitBlockedLoad(&nameInfo->Name, processId);
+    DLP_LOG(DLP_DEBUG_WARN, "EDR driver mapping blocked: pid=%lu path=%wZ",
+        HandleToULong(processId), &nameInfo->Name);
+    FltReleaseFileNameInformation(nameInfo);
+    Data->IoStatus.Status = STATUS_ACCESS_DENIED;
+    Data->IoStatus.Information = 0;
+    return FLT_PREOP_COMPLETE;
 }
 
 static
@@ -2086,7 +2158,7 @@ HandleClassifiedFileOperation(
         return FLT_PREOP_SUCCESS_NO_CALLBACK;
     }
 
-    if (ProtectIsPathProtected(event->FileName) &&
+    if (ProtectIsPathProtected(event->FileName, event->ProcessId) &&
         (EventType != EventFileCreate ||
          (Data->Iopb->Parameters.Create.SecurityContext != NULL &&
           FlagOn(Data->Iopb->Parameters.Create.SecurityContext->DesiredAccess,

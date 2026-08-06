@@ -45,10 +45,22 @@ BOOLEAN
 PolicyEngineIsAuditEnabled(VOID);
 
 ULONG
+PolicyEngineGetPolicyGeneration(VOID);
+
+ULONG
 PolicyEngineQueryEdrCredentialProcessAction(VOID);
 
 ULONG
 PolicyEngineQueryEdrCredentialStoreAction(VOID);
+
+#define PS_EDR_KERNEL_RULE_PERSIST_SERVICE 1
+#define PS_EDR_KERNEL_RULE_PERSIST_LOGON 2
+#define PS_EDR_KERNEL_RULE_PERSIST_HIJACK 3
+#define PS_EDR_KERNEL_RULE_TAMPER 4
+#define PS_EDR_KERNEL_RULE_DRIVER_LOAD 5
+
+ULONG
+PolicyEngineQueryEdrRuleAction(_In_ ULONG RuleId);
 
 ULONG
 PolicyEngineQueryRegistryAction(

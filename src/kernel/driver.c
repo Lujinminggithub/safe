@@ -60,6 +60,7 @@ CONST FLT_CONTEXT_REGISTRATION gContextRegistration[] = {
 
 CONST FLT_OPERATION_REGISTRATION gCallbacks[] = {
     { IRP_MJ_CREATE,             0, PreCreate,            PostCreate },
+    { IRP_MJ_ACQUIRE_FOR_SECTION_SYNCHRONIZATION, 0, PreAcquireForSectionSynchronization, NULL },
     { IRP_MJ_READ,               0, PreRead,              NULL },
     { IRP_MJ_WRITE,              0, PreWrite,             NULL },
     { IRP_MJ_QUERY_INFORMATION,  0, PreQueryInformation,  NULL },

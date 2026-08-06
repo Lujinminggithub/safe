@@ -238,6 +238,30 @@ Napi::Value ResolveProcessIdentity(const Napi::CallbackInfo& info) {
     return output;
 }
 
+Napi::Value ResolveFileIdentity(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    Napi::Object output = Napi::Object::New(env);
+    if (info.Length() < 1 || !info[0].IsString()) {
+        Napi::TypeError::New(env, "file path is required").ThrowAsJavaScriptException();
+        return env.Undefined();
+    }
+    const std::u16string input = info[0].As<Napi::String>().Utf16Value();
+    const std::wstring path(reinterpret_cast<const wchar_t*>(input.data()), input.size());
+    const DWORD attributes = GetFileAttributesW(path.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        output.Set("available", false);
+        output.Set("errorCode", GetLastError());
+        return output;
+    }
+    const bool trusted = VerifySignature(path);
+    output.Set("available", true);
+    output.Set("path", WideString(env, path));
+    output.Set("signatureTrusted", trusted);
+    output.Set("publisher", WideString(env, SignaturePublisher(path)));
+    output.Set("sha256", Napi::String::New(env, Sha256File(path)));
+    return output;
+}
+
 Napi::Value ResolveSidName(const Napi::CallbackInfo& info) {
     Napi::Env env = info.Env();
     Napi::Object output = Napi::Object::New(env);
@@ -290,6 +314,7 @@ Napi::Value ResolveSidName(const Napi::CallbackInfo& info) {
 
 Napi::Object InitIdentityResolverAddon(Napi::Env env, Napi::Object exports) {
     exports.Set("resolveProcess", Napi::Function::New(env, ResolveProcessIdentity));
+    exports.Set("resolveFile", Napi::Function::New(env, ResolveFileIdentity));
     exports.Set("resolveSidName", Napi::Function::New(env, ResolveSidName));
     return exports;
 }

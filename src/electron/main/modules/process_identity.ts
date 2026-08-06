@@ -23,6 +23,15 @@ export interface ProcessIdentity {
   errorCode?: number
 }
 
+export interface FileIdentity {
+  available: boolean
+  path: string
+  signatureTrusted?: boolean
+  publisher?: string
+  sha256?: string
+  errorCode?: number
+}
+
 const CACHE_TTL_MS = 5 * 60_000
 const unavailableCacheTtlMs = 5_000
 const cache = new Map<number, { expiresAt: number; createTimeMs?: number; identity: ProcessIdentity }>()
@@ -162,4 +171,21 @@ export function resolveProcessIdentityForProcessKey(processId: number, expectedP
 export function invalidateProcessIdentity(processId?: number): void {
   if (processId === undefined) cache.clear()
   else cache.delete(Number(processId) >>> 0)
+}
+
+export function resolveFileIdentity(path: string): FileIdentity {
+  const value = String(path || '')
+  try {
+    const raw = getAddon()?.dlp?.identity_resolver?.resolveFile?.(value)
+    return {
+      available: raw?.available === true,
+      path: typeof raw?.path === 'string' ? raw.path : value,
+      signatureTrusted: typeof raw?.signatureTrusted === 'boolean' ? raw.signatureTrusted : undefined,
+      publisher: typeof raw?.publisher === 'string' && raw.publisher ? raw.publisher : undefined,
+      sha256: typeof raw?.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(raw.sha256) ? raw.sha256.toLowerCase() : undefined,
+      errorCode: Number.isInteger(raw?.errorCode) ? Number(raw.errorCode) : undefined,
+    }
+  } catch (error: any) {
+    return { available: false, path: value, errorCode: Number(error?.code) || undefined }
+  }
 }

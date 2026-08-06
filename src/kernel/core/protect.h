@@ -10,14 +10,16 @@ NTSTATUS ProtectInitialize(_In_ PDRIVER_OBJECT DriverObject);
 VOID ProtectCleanup(VOID);
 
 NTSTATUS ProtectSetList(_In_ const PS_PROTECT_LIST* List);
-NTSTATUS ProtectGetChallenge(_Out_ PS_PROTECT_TICKET* Ticket);
+NTSTATUS ProtectGetChallenge(
+    _In_ const PS_PROTECT_CHALLENGE_REQUEST* Request,
+    _Out_ PS_PROTECT_TICKET* Ticket);
 NTSTATUS ProtectUnlock(_In_ const PS_PROTECT_UNLOCK_REQUEST* Request);
 VOID ProtectRelock(VOID);
 VOID ProtectQueryState(_Out_ PS_PROTECT_STATUS* Status);
 
 BOOLEAN ProtectShouldEnforce(VOID);
 BOOLEAN ProtectCanUnload(VOID);
-BOOLEAN ProtectIsPathProtected(_In_z_ const WCHAR* Path);
+BOOLEAN ProtectIsPathProtected(_In_z_ const WCHAR* Path, _In_ ULONG ProcessId);
 BOOLEAN ProtectIsProcessProtected(_In_ ULONG ProcessId);
 BOOLEAN ProtectIsMaintenanceProcess(_In_ ULONG ProcessId);
 BOOLEAN ProtectShouldBypassDlp(_In_ ULONG ProcessId);

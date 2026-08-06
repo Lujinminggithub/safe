@@ -55,6 +55,7 @@ async function main() {
     assert(Number.isFinite(policy.issuedAtMs) && policy.issuedAtMs > 0)
     assert(Number.isFinite(policy.expiresAtMs) && policy.expiresAtMs > policy.issuedAtMs)
     assert(Array.isArray(policy.managementEndpoints))
+    assert(Array.isArray(policy.vulnerableDriverSha256))
     assert(Array.isArray(policy.responseAuthorizations) && policy.responseAuthorizations.length > 0)
     assert(policy.rules.every((rule) => Number.isInteger(rule.version) && rule.version > 0))
     assert(policy.rules.every((rule) => Array.isArray(rule.requiredCapabilities)))
@@ -90,6 +91,9 @@ async function main() {
     const unauthorizedRuleAction = clone(policy)
     unauthorizedRuleAction.rules.find((rule) => rule.id === 'EDR-DEF-001').authorizedActions = ['terminate_process_tree']
     assert.throws(() => new EdrEngine({ policy: unauthorizedRuleAction }), /EDR_POLICY_RULE_INVARIANT_INVALID/)
+    const invalidDriverInventory = clone(policy)
+    invalidDriverInventory.vulnerableDriverSha256 = ['not-a-sha256']
+    assert.throws(() => new EdrEngine({ policy: invalidDriverInventory }), /EDR_POLICY_DRIVER_INVENTORY_INVALID/)
 
     const legacyRoot = join(storageRoot, 'legacy')
     const legacyPolicy = legacySix(policy)
@@ -98,6 +102,7 @@ async function main() {
     delete legacyPolicy.expiresAtMs
     delete legacyPolicy.managementEndpoints
     delete legacyPolicy.responseAuthorizations
+    delete legacyPolicy.vulnerableDriverSha256
     for (const rule of legacyPolicy.rules) {
       delete rule.version
       delete rule.requiredCapabilities

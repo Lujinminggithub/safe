@@ -27,12 +27,14 @@ for (const token of [
   'PsEdrRecordImageLoad = 8',
   'PsEdrRecordFileIdentity = 9',
   'PsEdrRecordHealth = 10',
+  'PsEdrRecordRegistryStringData = 13',
   '#define PS_EDR_MAX_STRING_BYTES 1024',
   '#define PS_EDR_MAX_COMMAND_LINE_BYTES 384',
   'PS_EDR_STRING_ENCODING_UTF16LE',
   'typedef struct _PS_EDR_UTF16_RECORD_PREFIX',
 ]) assert(protocol.includes(token), `sensor record ABI is missing ${token}`)
 assert(nativeReader.includes('targetCredential'), 'native decoder drops credential target classification')
+assert(nativeReader.includes('registry_string_data'), 'native decoder drops bounded registry string data')
 
 for (const token of [
   'EdrRecordBuilderInitialize',
@@ -90,6 +92,21 @@ assert(driverSource.includes('ImageSensorInitialize'), 'DriverEntry does not ini
 assert(driverSource.includes('ImageSensorCleanup'), 'driver unload does not clean up the image sensor')
 assert(readFileSync(resolve(root, 'src/kernel/PersonalSafer.vcxproj'), 'utf8')
   .includes('edr\\image_sensor.c'), 'kernel project does not compile the image sensor')
+const filterHeader = readFileSync(resolve(root, 'src/kernel/filter/fltmgr.h'), 'utf8')
+const filterSource = readFileSync(resolve(root, 'src/kernel/filter/fltmgr.c'), 'utf8')
+for (const token of [
+  'IRP_MJ_ACQUIRE_FOR_SECTION_SYNCHRONIZATION',
+  'PreAcquireForSectionSynchronization',
+]) assert(driverSource.includes(token) || filterHeader.includes(token), `driver pre-map guard is missing ${token}`)
+for (const token of [
+  'SyncTypeCreateSection',
+  'PAGE_EXECUTE',
+  'PolicyEngineQueryEdrRuleAction(PS_EDR_KERNEL_RULE_DRIVER_LOAD)',
+  'IsUserWritableDriverPath',
+  'ImageSensorEmitBlockedLoad',
+  'STATUS_ACCESS_DENIED',
+]) assert(filterSource.includes(token), `driver pre-map guard is missing ${token}`)
+assert(imageSource.includes('PsEdrOutcomeBlocked'), 'blocked driver mapping does not emit a blocked image event')
 
 const protectSource = readFileSync(resolve(root, 'src/kernel/core/protect.c'), 'utf8')
 for (const token of [
