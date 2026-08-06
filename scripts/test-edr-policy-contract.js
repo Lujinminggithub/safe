@@ -60,6 +60,8 @@ async function main() {
     assert(policy.rules.every((rule) => Number.isInteger(rule.version) && rule.version > 0))
     assert(policy.rules.every((rule) => Array.isArray(rule.requiredCapabilities)))
     assert(policy.rules.every((rule) => Array.isArray(rule.authorizedActions)))
+    assert.equal(policy.rules.find((rule) => rule.id === 'EDR-RANSOM-001').blockSupported, true,
+      'RANSOM-001 cannot be promoted to signed block mode after compatibility validation')
     const policyStoreSource = require('fs').readFileSync(join(electronRoot, 'main', 'modules', 'policy_store.ts'), 'utf8')
     assert(policyStoreSource.includes("recoveryInhibition: edrAction('EDR-RANSOM-002')"),
       'signed policy does not map recovery inhibition to the kernel')

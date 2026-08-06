@@ -144,8 +144,8 @@
 - [x] 先写 `EDR-RANSOM-001/002` 的窗口边界、不同目录、重复文件、rename/delete/write、扩展变化、替换模式、备份/同步基线和恢复命令测试。
 - [x] `RANSOM-001` 状态在 Broker 有界维护，达到默认 10 秒/20 文件/3 目录并带扩展或替换证据时产生 critical finding；默认 audit。
 - [x] `RANSOM-002` 对卷影副本、catalog、恢复环境、备份/恢复服务禁用做确定性匹配并默认拒绝触发操作。
-- [ ] 策略授权后，`RANSOM-001` 依次请求暂停树、拒绝进一步写入、隔离最新 payload 和可选网络隔离；任一步失败均记录并保持可恢复状态。
-- [ ] 提交：`feat(edr): implement ransomware and recovery guards`
+- [x] 策略授权后，`RANSOM-001` 依次请求暂停树、拒绝进一步写入、隔离最新 payload 和可选网络隔离；任一步失败均记录并保持可恢复状态。
+- [x] 提交：`feat(edr): implement ransomware and recovery guards`
 
 ### 任务 8：实现 P1 持久化、模块、脚本与凭据规则族
 
@@ -192,12 +192,12 @@
 - 扩展：`scripts/test-edr-response-coordinator.js`
 - 新建：`scripts/test-edr-response-integration.js`
 
-- [ ] 先写端到端失败测试：finding -> incident -> 授权 -> 执行 -> 审计/提示，以及策略代次变化、能力 degraded、PID 复用、自保护、管理旁路缺失和 Broker 重启。
-- [ ] 仅 Broker 内部事件链可创建 `rule_engine` 请求；Broker 公共协议和 Renderer preload 不增加任意响应方法。
-- [ ] 从进程图冻结最多 256 个、带创建时间的后代目标；执行前原生层再次验证，先 suspend 后 terminate。
+- [x] 先写端到端失败测试：finding -> incident -> 授权 -> 执行 -> 审计/提示，以及策略代次变化、能力 degraded、PID 复用、自保护、管理旁路缺失和 Broker 重启。
+- [x] 仅 Broker 内部事件链可创建 `rule_engine` 请求；Broker 公共协议和 Renderer preload 不增加任意响应方法。
+- [x] 从进程图冻结最多 256 个、带创建时间的后代目标；执行前原生层再次验证，先 suspend 后 terminate。
 - [ ] 实现 quarantine、持久化 rollback、network isolate/release 和内核 deny 结果适配；失败重试最多 3 次，总 deadline 30 秒。
-- [ ] 同一 finding/action 使用确定性 `responseId`，重复事件和重启不能重复破坏性动作。
-- [ ] 所有成功、失败、恢复产生统一右下角提示和审计，包含应用、用户、DOS 路径、规则、目标域名、incident/response ID；限频聚合避免弹窗风暴。
+- [x] 同一 finding/action 使用确定性 `responseId`，重复事件和重启不能重复破坏性动作。
+- [x] 所有成功、失败、恢复产生统一右下角提示和审计，包含应用、用户、DOS 路径、规则、目标域名、incident/response ID；限频聚合避免弹窗风暴。
 - [ ] 提交：`feat(edr): connect rule findings to local response coordinator`
 
 ### 任务 11：实现管理端点解析、隔离恢复和响应闭环

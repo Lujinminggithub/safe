@@ -53,7 +53,11 @@ async function main() {
     const store = new EdrResponseStore(join(storageRoot, 'ok'))
     const coordinator = new EdrResponseCoordinator({
       store, getPolicy: () => policy, getIncident: (id) => incidents.get(id), getFinding: (id) => findings.get(id),
-      getCapabilities: () => [{ id: 'network_isolation', state: 'active' }],
+      getCapabilities: () => [
+        { id: 'network_isolation', state: 'active' },
+        { id: 'process_response', state: 'active' },
+        { id: 'file_quarantine', state: 'active' },
+      ],
       execute: async () => { calls++; return { isolated: true } }, audit: (value) => audits.push(value), sleep: async () => {},
     })
     const succeeded = await coordinator.run(request())
@@ -70,6 +74,27 @@ async function main() {
     assert.equal(noBypass.errorCode, 'EDR_MANAGEMENT_BYPASS_REQUIRED')
     const self = await coordinator.run(request('self', { action: 'terminate_process_tree', target: { pid: process.pid, createTimeMs: 1, selfProtected: true } }))
     assert.equal(self.errorCode, 'EDR_RESPONSE_SELF_PROTECTED')
+
+    const ransomwareFinding = finding('block_operation')
+    ransomwareFinding.ruleId = 'EDR-RANSOM-001'
+    findings.set('finding-ransomware', { ...ransomwareFinding, id: 'finding-ransomware' })
+    incidents.set('incident-ransomware', {
+      ...incident(), id: 'incident-ransomware', ruleIds: ['EDR-RANSOM-001'], findingIds: ['finding-ransomware'],
+    })
+    const ransomwareRule = policy.rules.find((item) => item.id === 'EDR-RANSOM-001')
+    ransomwareRule.mode = 'block'
+    ransomwareRule.authorizedActions = ['suspend_process_tree', 'quarantine_file']
+    const ransomwareAuthorization = policy.responseAuthorizations.find((item) => item.ruleId === 'EDR-RANSOM-001')
+    ransomwareAuthorization.actions = ['suspend_process_tree', 'quarantine_file']
+    const ransomwareBase = {
+      incidentId: 'incident-ransomware', findingId: 'finding-ransomware', target: { processTargetCount: 1 },
+    }
+    assert.equal((await coordinator.run(request('ransomware-suspend', {
+      ...ransomwareBase, action: 'suspend_process_tree',
+    }))).state, 'succeeded', 'signed multi-action response rejected suspend')
+    assert.equal((await coordinator.run(request('ransomware-quarantine', {
+      ...ransomwareBase, action: 'quarantine_file',
+    }))).state, 'succeeded', 'signed multi-action response rejected quarantine')
 
     let attempts = 0
     const retryStore = new EdrResponseStore(join(storageRoot, 'retry'))

@@ -107,6 +107,14 @@ export class EdrIncidentStore {
     return structuredClone(incident)
   }
 
+  attachResponse(id: string, responseId: string): EdrIncident {
+    const incident = this.incidents.find((item) => item.id === id)
+    if (!incident) throw new Error('EDR_INCIDENT_NOT_FOUND')
+    incident.responseIds = this.boundStrings([...incident.responseIds, responseId], 4096, 128)
+    this.persistIncidents()
+    return structuredClone(incident)
+  }
+
   loadIncidents(): EdrIncident[] {
     this.incidents = this.readRedundant<EdrIncident[]>(this.incidentPath, this.incidentBackupPath, 'EDR_INCIDENT_STORE_CORRUPT') || []
     return structuredClone(this.incidents)

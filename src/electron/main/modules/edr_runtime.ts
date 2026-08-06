@@ -4,7 +4,7 @@ import { EdrEngine, createDefaultEdrPolicy } from './edr_engine'
 import { EdrEventStore } from './edr_event_store'
 import { EdrIncidentStore } from './edr_incident_store'
 import { EdrStore } from './edr_store'
-import { EDR_SCHEMA_VERSION, type EdrCheckpoint, type EdrFinding, type EdrIncident, type EdrObservation, type EdrObservationType, type EdrPolicy, type EdrProcessIdentity, type EdrProcessSnapshot, type EdrStatus, type EdrTransportEvent, type EdrTransportRecord } from './edr_types'
+import { EDR_SCHEMA_VERSION, type EdrCheckpoint, type EdrFinding, type EdrIncident, type EdrObservation, type EdrObservationType, type EdrPolicy, type EdrProcessIdentity, type EdrProcessNode, type EdrProcessSnapshot, type EdrStatus, type EdrTransportEvent, type EdrTransportRecord } from './edr_types'
 import { inspectScriptCommandLine } from './edr_command_line'
 
 export interface EdrRuntimeOptions {
@@ -314,6 +314,48 @@ export class EdrRuntime {
 
   getIncidents(limit = 200): EdrIncident[] {
     return this.incidentStore.loadIncidents().slice(-Math.max(0, limit)).reverse()
+  }
+
+  getFinding(id: string): EdrFinding | undefined {
+    return this.engine.getFindings().find((item) => item.id === id)
+  }
+
+  getIncident(id: string): EdrIncident | undefined {
+    return this.incidentStore.loadIncidents().find((item) => item.id === id)
+  }
+
+  attachResponse(incidentId: string, responseId: string): EdrIncident {
+    return this.incidentStore.attachResponse(incidentId, responseId)
+  }
+
+  getProcessTreeTargets(processKey: string, maxTargets = 256): EdrProcessNode[] {
+    const limit = Math.max(1, Math.min(256, Math.trunc(maxTargets)))
+    const processes = this.engine.getProcesses()
+    const byParent = new Map<string, EdrProcessNode[]>()
+    for (const process of processes) {
+      if (!process.parentProcessKey) continue
+      const children = byParent.get(process.parentProcessKey) || []
+      children.push(process)
+      byParent.set(process.parentProcessKey, children)
+    }
+    const root = processes.find((item) => item.processKey === processKey && item.state === 'running')
+    if (!root) return []
+    const result: EdrProcessNode[] = []
+    const queue = [root]
+    const seen = new Set<string>()
+    while (queue.length && result.length < limit) {
+      const current = queue.shift()!
+      if (seen.has(current.processKey) || current.state !== 'running') continue
+      seen.add(current.processKey)
+      result.push(structuredClone(current))
+      queue.push(...(byParent.get(current.processKey) || []))
+    }
+    return result
+  }
+
+  recordResponseObservation(observation: EdrObservation): void {
+    if (observation.type !== 'response_action') throw new Error('EDR_RESPONSE_OBSERVATION_INVALID')
+    this.persistObservation({ ...observation, schemaVersion: EDR_SCHEMA_VERSION })
   }
 
   checkpoint(createdAtMs = Date.now()): EdrCheckpoint {

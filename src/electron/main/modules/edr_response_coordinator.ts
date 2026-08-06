@@ -86,7 +86,7 @@ export class EdrResponseCoordinator {
     if (typeof request.target.pid === 'number' && typeof request.target.createTimeMs === 'number' &&
         finding.processKey !== `${Math.trunc(request.target.pid)}:${Math.trunc(request.target.createTimeMs)}`) return 'EDR_PROCESS_INSTANCE_MISMATCH'
     if (!this.policyAuthorizes(policy, finding, request)) return 'EDR_RESPONSE_ACTION_NOT_AUTHORIZED'
-    if (!this.actionAllowed(request.action, finding.response, request.requestedBy)) return 'EDR_RESPONSE_ACTION_NOT_ALLOWED'
+    if (!this.actionAllowed(request.action, request.requestedBy)) return 'EDR_RESPONSE_ACTION_NOT_ALLOWED'
     const capabilityId = CAPABILITIES[request.action]
     if (capabilityId && !this.dependencies.getCapabilities().some((item) => item.id === capabilityId && item.state === 'active')) return 'EDR_RESPONSE_CAPABILITY_UNAVAILABLE'
     if (request.action === 'isolate_network') {
@@ -110,12 +110,9 @@ export class EdrResponseCoordinator {
     return Number.isInteger(processTargetCount) && processTargetCount >= 1 && processTargetCount <= authorization.maxProcessTreeTargets
   }
 
-  private actionAllowed(action: EdrResponseAction, configured: EdrFinding['response'], source: EdrResponseRequest['requestedBy']): boolean {
+  private actionAllowed(action: EdrResponseAction, source: EdrResponseRequest['requestedBy']): boolean {
     if (action === 'release_network') return source === 'recovery'
-    if (action === 'isolate_network') return configured === 'isolate_network'
-    if (action === 'quarantine_file') return configured === 'quarantine'
-    if (action === 'suspend_process_tree' || action === 'terminate_process_tree' || action === 'rollback_persistence') return configured === 'block_operation'
-    return false
+    return source === 'signed_policy' || source === 'rule_engine'
   }
 
   private async withDeadline(record: EdrResponseRecord): Promise<Record<string, unknown>> {
@@ -180,7 +177,7 @@ export class EdrResponseCoordinator {
   private boundRecord(value: Record<string, unknown>): Record<string, EdrBoundedValue> {
     const result: Record<string, EdrBoundedValue> = {}
     for (const [key, item] of Object.entries(value).slice(0, 64)) {
-      if (typeof item === 'string') result[key.slice(0, 128)] = item.slice(0, 2048)
+      if (typeof item === 'string') result[key.slice(0, 128)] = item.slice(0, key === 'processTargetsJson' ? 16_384 : 2048)
       else if (typeof item === 'number' && Number.isFinite(item)) result[key.slice(0, 128)] = item
       else if (typeof item === 'boolean') result[key.slice(0, 128)] = item
     }

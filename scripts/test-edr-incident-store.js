@@ -48,6 +48,10 @@ function main() {
     assert.equal(merged.id, first.id, 'same rule/process/correlation key did not aggregate')
     assert.deepEqual(merged.findingIds, ['f1', 'f2'])
     assert.equal(merged.severity, 'critical', 'incident severity did not increase')
+    store.attachResponse(first.id, 'response-1')
+    store.attachResponse(first.id, 'response-1')
+    assert.deepEqual(store.loadIncidents().find((item) => item.id === first.id).responseIds, ['response-1'],
+      'incident response attachment was not durable and idempotent')
 
     const otherProcess = store.recordFindings([finding('f3', 21_000, '43:1001')])[0]
     assert.notEqual(otherProcess.id, first.id, 'different process instance was merged')

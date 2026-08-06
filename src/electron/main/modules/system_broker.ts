@@ -1,4 +1,5 @@
 import { createServer, type Server, type Socket } from 'node:net'
+import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { mkdirSync } from 'node:fs'
 import { unlink } from 'node:fs/promises'
@@ -16,7 +17,11 @@ import { resolveFileIdentity, resolveProcessIdentity, resolveProcessIdentityForP
 import { EdrRuntime } from './edr_runtime'
 import { EdrIngestion } from './edr_ingestion'
 import { EdrLocalSensors, type EdrLocalSensorSnapshot } from './edr_local_sensors'
-import type { EdrQueueStats, EdrTransportEvent } from './edr_types'
+import { EdrResponseStore } from './edr_response_store'
+import { EdrResponseCoordinator } from './edr_response_coordinator'
+import { EdrResponseAdapter } from './edr_response_adapter'
+import { EdrRecoveryExecutor } from './edr_recovery'
+import type { EdrFinding, EdrObservation, EdrQueueStats, EdrResponseRecord, EdrTransportEvent } from './edr_types'
 import {
   getPolicySourceStatus,
   refreshPolicySource,
@@ -39,8 +44,14 @@ let recoveryStarted = false
 let edrRuntime: EdrRuntime | null = null
 let edrIngestion: EdrIngestion | null = null
 let edrLocalSensors: EdrLocalSensors | null = null
+let edrResponseAdapter: EdrResponseAdapter | null = null
+let edrResponseStore: EdrResponseStore | null = null
+let edrRecoveryExecutor: EdrRecoveryExecutor | null = null
+let edrResponseQueue: Promise<void> = Promise.resolve()
+let edrResponseGeneration = Date.now()
 const brokerFileEvents: any[] = []
 const brokerNetEvents: any[] = []
+const brokerEdrResponseEvents: any[] = []
 const MAX_BROKER_EVENTS = 512
 const FILE_EVENT_SIZE = 3648
 const NET_EVENT_SIZE = 5624
@@ -242,6 +253,13 @@ function logEdrFindings(findings: any[]): void {
   for (const finding of findings) {
     console.warn(`[edr] finding rule=${finding.ruleId} severity=${finding.severity} process=${finding.processName} target=${finding.target}`)
     addonDebugLog('edr', `finding rule=${finding.ruleId} severity=${finding.severity} process=${finding.processName} target=${finding.target}`)
+  }
+  if (findings.length && edrResponseAdapter) {
+    edrResponseQueue = edrResponseQueue.then(async () => {
+      await edrResponseAdapter?.handleFindings(findings as EdrFinding[])
+    }).catch((error: any) => {
+      addonDebugLog('edr', `response scheduling failed error=${error?.message || String(error)}`)
+    })
   }
 }
 
@@ -613,7 +631,8 @@ async function dispatch(request: BrokerRequest): Promise<any> {
     case 'events.read': {
       const fileEvents = brokerFileEvents.splice(0, brokerFileEvents.length)
       const netEvents = brokerNetEvents.splice(0, brokerNetEvents.length)
-      return { fileEvents, netEvents }
+      const edrResponseEvents = brokerEdrResponseEvents.splice(0, brokerEdrResponseEvents.length)
+      return { fileEvents, netEvents, edrResponseEvents }
     }
     case 'file.submitVerdict': {
       const ok = requireKernel().kernel.submitFileVerdict?.(request.params?.verdict)
@@ -639,6 +658,123 @@ function requireEdrRuntime(): EdrRuntime {
   return edrRuntime
 }
 
+function parseFrozenProcessTargets(record: EdrResponseRecord): Array<{ pid: number; createTimeMs: number }> {
+  const raw = String(record.target.processTargetsJson || '')
+  if (!raw || createHash('sha256').update(raw, 'utf8').digest('hex') !== record.target.processTargetsSha256) {
+    throw new Error('EDR_RESPONSE_TARGET_DIGEST_MISMATCH')
+  }
+  const values = JSON.parse(raw)
+  if (!Array.isArray(values) || values.length < 1 || values.length > 256 ||
+      values.length !== Number(record.target.processTargetCount)) throw new Error('EDR_RESPONSE_TARGET_COUNT_INVALID')
+  return values.map((value) => {
+    const pid = Number(value?.pid)
+    const createTimeMs = Number(value?.createTimeMs)
+    if (!Number.isInteger(pid) || pid <= 0 || !Number.isSafeInteger(createTimeMs) || createTimeMs <= 0) {
+      throw new Error('EDR_RESPONSE_TARGET_INVALID')
+    }
+    return { pid, createTimeMs }
+  })
+}
+
+async function executeEdrResponse(record: EdrResponseRecord, signal: AbortSignal): Promise<Record<string, unknown>> {
+  if (signal.aborted) throw new Error('EDR_RESPONSE_ABORTED')
+  const addon = getAddon()
+  if (!addon?.edr) throw new Error('EDR_NATIVE_RESPONSE_UNAVAILABLE')
+  if (record.action === 'suspend_process_tree' || record.action === 'terminate_process_tree') {
+    const targets = parseFrozenProcessTargets(record)
+    const executor = addon.edr.response_executor?.executeProcessAction
+    if (!executor) throw new Error('EDR_PROCESS_RESPONSE_UNAVAILABLE')
+    const action = record.action === 'suspend_process_tree' ? 'suspend' : 'terminate'
+    const result = await executor({ action, targets, deadlineMs: 30_000 })
+    if (!result?.success) throw new Error('EDR_PROCESS_RESPONSE_FAILED')
+    if (action === 'suspend') {
+      const channel = addon.edr.response_channel
+      const generation = ++edrResponseGeneration
+      if (!channel?.setProcessContainment?.({
+        generation,
+        policyGeneration: record.policyGeneration,
+        expiresAtMs: Date.now() + 30 * 60_000,
+        targets,
+      })) throw new Error('EDR_PROCESS_CONTAINMENT_FAILED')
+      return { success: true, action, targetCount: targets.length, containmentGeneration: generation }
+    }
+    return { success: true, action, targetCount: targets.length }
+  }
+  if (record.action === 'quarantine_file') {
+    if (!edrRecoveryExecutor) throw new Error('EDR_QUARANTINE_UNAVAILABLE')
+    const sourcePath = String(record.target.sourcePath || '')
+    const expectedIdentity = edrRecoveryExecutor.inspectFile(sourcePath)
+    return edrRecoveryExecutor.quarantineFile({
+      responseId: record.responseId,
+      incidentId: record.incidentId,
+      findingId: record.findingId,
+      sourcePath,
+      actorProcessKey: String(record.target.processKey || ''),
+      policyGeneration: record.policyGeneration,
+      expectedIdentity,
+    })
+  }
+  if (record.action === 'isolate_network' || record.action === 'release_network') {
+    const policy = requireEdrRuntime().getPolicy()
+    const endpoints = policy.managementEndpoints.flatMap((endpoint) => {
+      const protocols = endpoint.protocol === 'any' ? [6, 17] as const : [endpoint.protocol === 'tcp' ? 6 : 17] as const
+      return protocols.map((protocol) => ({
+        addressFamily: endpoint.family === 'ipv4' ? 4 as const : 6 as const,
+        protocol,
+        port: endpoint.port,
+        address: endpoint.address,
+      }))
+    })
+    const generation = ++edrResponseGeneration
+    const enabled = record.action === 'isolate_network'
+    if (!addon.edr.response_channel?.setNetworkIsolation?.({
+      generation,
+      enabled,
+      policyGeneration: record.policyGeneration,
+      endpoints,
+    })) throw new Error('EDR_NETWORK_ISOLATION_FAILED')
+    return { success: true, enabled, generation, managementEndpointCount: policy.managementEndpoints.length }
+  }
+  if (record.action === 'rollback_persistence') throw new Error('EDR_PERSISTENCE_ROLLBACK_UNSUPPORTED')
+  throw new Error('EDR_RESPONSE_ACTION_UNSUPPORTED')
+}
+
+function startEdrResponses(storageRoot: string): void {
+  const runtime = requireEdrRuntime()
+  edrResponseStore = new EdrResponseStore(join(storageRoot, 'responses'))
+  const quarantineRoot = isPackagedRuntime() ? join(brokerQuarantineRoot(), 'Edr') : join(storageRoot, 'quarantine')
+  edrRecoveryExecutor = new EdrRecoveryExecutor({ store: edrResponseStore, quarantineRoot })
+  const coordinator = new EdrResponseCoordinator({
+    store: edrResponseStore,
+    getPolicy: () => runtime.getPolicy(),
+    getIncident: (id) => runtime.getIncident(id),
+    getFinding: (id) => runtime.getFinding(id),
+    getCapabilities: () => runtime.getStatus().capabilities,
+    execute: executeEdrResponse,
+    audit: (observation: EdrObservation) => runtime.recordResponseObservation(observation),
+  })
+  edrResponseAdapter = new EdrResponseAdapter({
+    coordinator,
+    getPolicy: () => runtime.getPolicy(),
+    getIncidents: () => runtime.getIncidents(10_000),
+    getProcessTreeTargets: (processKey, maxTargets) => runtime.getProcessTreeTargets(processKey, maxTargets),
+    onResponse: (record, finding) => {
+      runtime.attachResponse(record.incidentId, record.responseId)
+      appendBounded(brokerEdrResponseEvents, [{ record, finding, timestampMs: Date.now() }])
+      addonDebugLog('edr', `response action=${record.action} state=${record.state} rule=${finding.ruleId} response=${record.responseId}`)
+    },
+  })
+  const addon = getAddon()
+  runtime.setCapability('process_response', addon?.edr?.response_executor?.executeProcessAction ? 'active' : 'unsupported',
+    addon?.edr?.response_executor?.executeProcessAction ? 'Native PID and create-time response executor ready' : 'Native process response unavailable')
+  runtime.setCapability('file_quarantine', 'active', 'Identity-revalidated durable quarantine executor ready')
+  runtime.setCapability('network_isolation', addon?.edr?.response_channel?.setNetworkIsolation ? 'active' : 'unsupported',
+    addon?.edr?.response_channel?.setNetworkIsolation ? 'Kernel network isolation response channel ready' : 'Kernel network isolation unavailable')
+  runtime.setCapability('persistence_recovery', 'unsupported', 'P1 persistence rollback adapter is not installed')
+  const health = edrResponseStore.health()
+  runtime.setCapability('response_store', health.state, health.details)
+}
+
 function startEdrRuntime(storageRoot?: string): void {
   if (edrRuntime) return
   edrIngestion = new EdrIngestion()
@@ -652,6 +788,8 @@ function startEdrRuntime(storageRoot?: string): void {
     identityResolver: (pid, processName, createTimeMs) => resolveProcessIdentity(pid, processName, createTimeMs),
     fileIdentityResolver: (path) => resolveFileIdentity(path),
   })
+  const responseRoot = storageRoot || join(process.env.ProgramData || 'C:\\ProgramData', 'PersonalSafer', 'edr')
+  startEdrResponses(responseRoot)
   edrRuntime.setCapability('event_transport', 'unsupported', 'Waiting for the EDR V2 driver transport')
   edrRuntime.start()
   const unsupportedSnapshot = (details: string): EdrLocalSensorSnapshot => ({
@@ -783,6 +921,11 @@ export async function stopSystemBroker(): Promise<void> {
   edrRuntime?.stop()
   edrRuntime = null
   edrIngestion = null
+  edrResponseAdapter = null
+  edrResponseStore = null
+  edrRecoveryExecutor = null
+  try { await edrResponseQueue } catch {}
+  edrResponseQueue = Promise.resolve()
   const server = brokerServer
   brokerServer = null
   if (!server) return

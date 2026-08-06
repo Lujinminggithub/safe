@@ -343,6 +343,51 @@ function recordNetEvent(addon: any, ev: any): void {
   }))
 }
 
+let lastEdrTipMs = 0
+let suppressedEdrTips = 0
+
+function recordEdrResponseEvent(ev: any): void {
+  const record = ev?.record || {}
+  const finding = ev?.finding || {}
+  const processName = String(finding.processName || 'unknown')
+  const path = normalizeFilePath(getAddon(), String(record.target?.sourcePath || finding.target || ''))
+  const targetDomain = String(record.target?.targetDomain || '')
+  const details = [
+    `APPLICATION ${processName}`,
+    finding.evidence?.userName || finding.evidence?.userSid
+      ? `USER ${finding.evidence.userName || finding.evidence.userSid}` : '',
+    path ? `PATH ${path}` : '',
+    `RULE ${finding.ruleId || 'unknown'}`,
+    targetDomain ? `TARGET ${targetDomain}` : '',
+    `INCIDENT ${record.incidentId || ''}`,
+    `RESPONSE ${record.responseId || ''}`,
+    record.errorCode ? `ERROR ${record.errorCode}` : '',
+  ].filter(Boolean).join(' | ')
+  push(createPersistedEvent({
+    id: nextId++,
+    type: 'edr_response',
+    action: String(record.state || 'failed'),
+    processName,
+    pid: Number(finding.pid) || 0,
+    timestamp: new Date(Number(ev?.timestampMs) || Date.now()).toISOString(),
+    details,
+  }))
+
+  const now = Date.now()
+  if (now - lastEdrTipMs < 5_000) {
+    suppressedEdrTips++
+    return
+  }
+  const aggregate = suppressedEdrTips > 0 ? `\n已聚合 ${suppressedEdrTips} 条近期响应通知。` : ''
+  suppressedEdrTips = 0
+  lastEdrTipMs = now
+  showDlpTip({
+    title: record.state === 'succeeded' ? 'PersonalSafer EDR 已执行防护' : 'PersonalSafer EDR 响应失败',
+    message: `${details}${aggregate}`,
+    durationSeconds: 30,
+  })
+}
+
 function drainFileBatch(addon: any, kc: any): boolean {
   if (typeof kc.readFileEventsBatch !== 'function') {
     return false
@@ -414,9 +459,11 @@ async function drainBrokerOnce(): Promise<boolean> {
   const batch = await requestBroker('events.read', undefined, 3_000)
   const fileEvents = Array.isArray(batch?.fileEvents) ? batch.fileEvents : []
   const netEvents = Array.isArray(batch?.netEvents) ? batch.netEvents : []
+  const edrResponseEvents = Array.isArray(batch?.edrResponseEvents) ? batch.edrResponseEvents : []
   for (const event of fileEvents) recordFileEvent(addon, event)
   for (const event of netEvents) recordNetEvent(addon, event)
-  return fileEvents.length > 0 || netEvents.length > 0
+  for (const event of edrResponseEvents) recordEdrResponseEvent(event)
+  return fileEvents.length > 0 || netEvents.length > 0 || edrResponseEvents.length > 0
 }
 
 export function recordExternalNetEvent(ev: any): void {
