@@ -1,5 +1,11 @@
 # PersonalSafer EDR 实现概览
 
+## 阶段三更新（2026-08-06）
+
+阶段三已完成崩溃一致的事件、finding、incident、检查点、响应和恢复持久化；实现带 PID 复用保护的原生进程处置、WFP 网络隔离、文件隔离/持久化恢复边界和本地响应授权协调器。详细命令、故障矩阵和 SHA-256 见 `docs/validation/edr-storage-response-2026-08-06.md`。
+
+自动 block 暂未启用。阶段四需先把管理端点明细、进程树目标和动作授权写入签名策略 schema，再由 Broker 内部规则链调用协调器；Renderer 仍只读。
+
 ## 阶段二更新（2026-08-06）
 
 阶段二已完成内核与 Broker 传感器：进程生命周期、镜像/驱动加载、进程与线程句柄访问、注册表行为、MiniFilter 文件事件和 WFP 网络端点均进入 EDR V2 双优先级队列。N-API 已改为严格结构化 record 解码，不再把原始 payload 交给 TypeScript。
@@ -27,7 +33,7 @@
 - 用户可写目录执行、高风险父子进程、产品篡改、破坏性文件突发、敏感文件/网络序列和不可信联网等关联规则基础。
 - 多属性规则例外、策略代际回滚/冲突拒绝和 incident 冷却。
 - SYSTEM Broker 进程轮询、MiniFilter/WFP 现有事件适配器。
-- 有界 finding JSONL 日志和双副本原子策略存储；主副本损坏可从备份恢复，双副本损坏拒绝启动。
+- observation 校验分段仓库，以及 finding、incident、进程图、响应和恢复的冗余持久化；主副本损坏可恢复，双副本或中间 journal 损坏拒绝重放。
 - Broker/Renderer 的 EDR 状态、只读 findings 和策略更新接口。
 - EDR 产品界面：能力健康、严重级别统计、规则模式和近期 findings。
 - 产品入口不再挂载 DLP 与审计页面；Renderer preload 不暴露 DLP、代理和审计命名空间，Broker 内部执行链仍可为 EDR 提供事件。
@@ -54,12 +60,12 @@
 | EDR V2 传输 | Active/Degraded/Unsupported 动态状态 | 协议、队列、严格解码、去重和健康计数已接入 Broker |
 | MiniFilter 文件适配 | 驱动事件泵连接时 Active | 现有原始文件事件适配器 |
 | WFP 网络适配 | 驱动事件泵连接时 Active | 现有原始网络事件适配器 |
-| Finding 日志 | Active，失败时 Degraded | 有界 JSONL；Renderer 无删除接口 |
+| 事件与 Finding 仓库 | Active，失败时 Degraded | checksum 分段、冗余原子 finding；Renderer 无删除接口 |
 | 策略存储 | Active，单副本恢复时 Degraded | 双副本原子文件和结构验证 |
 | 进程句柄/注入传感器 | Unsupported | 阶段二实现 Ob 回调和具体 record |
 | 镜像/驱动加载传感器 | Unsupported | 阶段二实现镜像通知和易受攻击驱动清单 |
 | 计划任务/WMI/账户传感器 | Unsupported | 阶段二实现 Broker 本地传感器 |
-| 本地响应协调器 | Unsupported | 阶段三实现授权、幂等、恢复和管理旁路 |
+| 本地响应协调器 | Active（自动调用待阶段四接入） | 授权、幂等、恢复、PID 复用保护和管理旁路已实现并通过合同测试 |
 
 不支持的能力会明确出现在 `edr.status`，不会展示为有效防护。确定性高置信规则只有在阶段四验证矩阵通过后才允许默认 block；其他 P0/P1 规则保持 audit。
 
