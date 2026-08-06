@@ -1,5 +1,19 @@
 # PersonalSafer EDR 实现概览
 
+## 阶段二更新（2026-08-06）
+
+阶段二已完成内核与 Broker 传感器：进程生命周期、镜像/驱动加载、进程与线程句柄访问、注册表行为、MiniFilter 文件事件和 WFP 网络端点均进入 EDR V2 双优先级队列。N-API 已改为严格结构化 record 解码，不再把原始 payload 交给 TypeScript。
+
+进程创建/退出事件现为权威生命周期来源，一秒进程快照降级为启动基线和丢失校正；事件关联使用 `PID + 创建时间`，actor 与事件头不一致时拒绝事件并降级传输能力。
+
+本地持久化传感器已通过异步原生 worker 接入：
+
+- Task Scheduler COM：路径、首个动作摘要、作者、principal、trigger 类型、hidden 和完整 XML SHA-256；不返回 XML 正文或脚本参数；
+- WMI COM：`__EventFilter`、`__EventConsumer`、`__FilterToConsumerBinding` 的稳定标识，不返回消费者脚本正文；
+- NetAPI：本地账户 SID、启用状态、Administrators/Remote Desktop Users 直接成员关系，以及 LSA 认证包配置哈希。
+
+各本地传感器独立上报 active、degraded 或 unsupported，首次成功快照只建立基线，后续才输出新增、修改和删除 observation；失败快照不会被解释为批量删除。详细验证证据见 `docs/validation/edr-sensors-2026-08-06.md`。
+
 日期：2026-08-06
 分支：`codex/edr`
 架构：本地传感器、关联规则引擎和响应协调器
