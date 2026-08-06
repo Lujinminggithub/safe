@@ -15,6 +15,40 @@
 #define PS_EDR_RECORD_HEADER_SIZE 8
 #define PS_EDR_MAX_PAYLOAD_SIZE 1536
 #define PS_EDR_BATCH_MAX 16
+#define PS_EDR_MAX_STRING_BYTES 1024
+#define PS_EDR_MAX_COMMAND_LINE_BYTES 384
+#define PS_EDR_STRING_ENCODING_UTF16LE 1
+
+typedef enum _PS_EDR_RECORD_TYPE {
+    PsEdrRecordActor = 1,
+    PsEdrRecordImagePath = 2,
+    PsEdrRecordCommandLine = 3,
+    PsEdrRecordTargetPath = 4,
+    PsEdrRecordRegistry = 5,
+    PsEdrRecordNetworkEndpoint = 6,
+    PsEdrRecordHandleAccess = 7,
+    PsEdrRecordImageLoad = 8,
+    PsEdrRecordFileIdentity = 9,
+    PsEdrRecordHealth = 10
+} PS_EDR_RECORD_TYPE;
+
+typedef enum _PS_EDR_REGISTRY_OPERATION {
+    PsEdrRegistryUnknown = 0,
+    PsEdrRegistryCreateKey = 1,
+    PsEdrRegistrySetValue = 2,
+    PsEdrRegistryDeleteKey = 3,
+    PsEdrRegistryDeleteValue = 4,
+    PsEdrRegistryRenameKey = 5,
+    PsEdrRegistrySaveHive = 6
+} PS_EDR_REGISTRY_OPERATION;
+
+typedef enum _PS_EDR_NETWORK_OPERATION {
+    PsEdrNetworkUnknown = 0,
+    PsEdrNetworkConnect = 1,
+    PsEdrNetworkListen = 2,
+    PsEdrNetworkRedirect = 3,
+    PsEdrNetworkBlock = 4
+} PS_EDR_NETWORK_OPERATION;
 
 typedef enum _PS_EDR_EVENT_PRIORITY {
     PsEdrPriorityNormal = 0,
@@ -72,6 +106,77 @@ typedef struct _PS_EDR_RECORD_HEADER {
     USHORT Flags;
     ULONG Size;
 } PS_EDR_RECORD_HEADER, *PPS_EDR_RECORD_HEADER;
+
+typedef struct _PS_EDR_UTF16_RECORD_PREFIX {
+    USHORT Encoding;
+    USHORT ByteLength;
+} PS_EDR_UTF16_RECORD_PREFIX, *PPS_EDR_UTF16_RECORD_PREFIX;
+
+typedef struct _PS_EDR_ACTOR_RECORD {
+    ULONG ProcessId;
+    ULONG ParentProcessId;
+    ULONGLONG ProcessCreateTime100ns;
+    ULONGLONG ParentCreateTime100ns;
+} PS_EDR_ACTOR_RECORD, *PPS_EDR_ACTOR_RECORD;
+
+typedef struct _PS_EDR_REGISTRY_RECORD {
+    USHORT Operation;
+    USHORT TargetFamily;
+    ULONG ValueType;
+    ULONG ValueSize;
+    ULONGLONG ValueDigest;
+} PS_EDR_REGISTRY_RECORD, *PPS_EDR_REGISTRY_RECORD;
+
+typedef struct _PS_EDR_NETWORK_ENDPOINT_RECORD {
+    UCHAR Operation;
+    UCHAR Direction;
+    UCHAR Protocol;
+    UCHAR AddressFamily;
+    USHORT LocalPort;
+    USHORT RemotePort;
+    UCHAR LocalAddress[16];
+    UCHAR RemoteAddress[16];
+} PS_EDR_NETWORK_ENDPOINT_RECORD, *PPS_EDR_NETWORK_ENDPOINT_RECORD;
+
+typedef struct _PS_EDR_HANDLE_ACCESS_RECORD {
+    ULONG SourceProcessId;
+    ULONG TargetProcessId;
+    ULONG RequestedAccess;
+    ULONG GrantedAccess;
+    ULONG RemovedAccess;
+    ULONGLONG SourceCreateTime100ns;
+    ULONGLONG TargetCreateTime100ns;
+    UCHAR ObjectType;
+    UCHAR Operation;
+    UCHAR Decision;
+    UCHAR Reserved;
+} PS_EDR_HANDLE_ACCESS_RECORD, *PPS_EDR_HANDLE_ACCESS_RECORD;
+
+typedef struct _PS_EDR_IMAGE_LOAD_RECORD {
+    ULONGLONG ImageBase;
+    ULONG ImageSize;
+    UCHAR SystemModeImage;
+    UCHAR SignatureLevel;
+    UCHAR SectionSignatureLevel;
+    UCHAR Reserved;
+} PS_EDR_IMAGE_LOAD_RECORD, *PPS_EDR_IMAGE_LOAD_RECORD;
+
+typedef struct _PS_EDR_FILE_IDENTITY_RECORD {
+    ULONGLONG VolumeId;
+    ULONGLONG FileIdLow;
+    ULONGLONG FileIdHigh;
+    ULONGLONG FileSize;
+    ULONGLONG LastWriteTime100ns;
+} PS_EDR_FILE_IDENTITY_RECORD, *PPS_EDR_FILE_IDENTITY_RECORD;
+
+typedef struct _PS_EDR_HEALTH_RECORD {
+    ULONG SensorId;
+    ULONG State;
+    ULONG ErrorCode;
+    ULONG Reserved;
+    ULONGLONG Produced;
+    ULONGLONG Dropped;
+} PS_EDR_HEALTH_RECORD, *PPS_EDR_HEALTH_RECORD;
 
 typedef struct _PS_EDR_EVENT_CONTEXT {
     ULONGLONG MonotonicTime100ns;

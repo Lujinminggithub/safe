@@ -76,6 +76,7 @@
     <ClCompile Include="device.c" />
     <ClCompile Include="driver.c" />
     <ClCompile Include="edr\edr_event_queue.c" />
+    <ClCompile Include="edr\edr_record_builder.c" />
     <ClCompile Include="core\protect.c" />
     <ClCompile Include="filter\fltmgr.c" />
     <ClCompile Include="filter\process_tracker.c" />
@@ -94,6 +95,7 @@
     <ClInclude Include="driver.h" />
     <ClInclude Include="ioctls.h" />
     <ClInclude Include="edr\edr_event_queue.h" />
+    <ClInclude Include="edr\edr_record_builder.h" />
     <ClInclude Include="core\protect.h" />
     <ClInclude Include="filter\fltmgr.h" />
     <ClInclude Include="filter\process_tracker.h" />

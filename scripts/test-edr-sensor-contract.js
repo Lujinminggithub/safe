@@ -1,0 +1,47 @@
+const { strict: assert } = require('assert')
+const { existsSync, readFileSync } = require('fs')
+const { resolve } = require('path')
+
+const root = resolve(__dirname, '..')
+const protocolPath = resolve(root, 'src/shared/edr_protocol.h')
+const builderHeaderPath = resolve(root, 'src/kernel/edr/edr_record_builder.h')
+const builderSourcePath = resolve(root, 'src/kernel/edr/edr_record_builder.c')
+
+assert(existsSync(protocolPath), 'EDR V2 protocol is missing')
+assert(existsSync(builderHeaderPath), 'EDR record builder header is missing')
+assert(existsSync(builderSourcePath), 'EDR record builder source is missing')
+
+const protocol = readFileSync(protocolPath, 'utf8')
+const header = readFileSync(builderHeaderPath, 'utf8')
+const source = readFileSync(builderSourcePath, 'utf8')
+for (const token of [
+  'PsEdrRecordActor = 1',
+  'PsEdrRecordImagePath = 2',
+  'PsEdrRecordCommandLine = 3',
+  'PsEdrRecordTargetPath = 4',
+  'PsEdrRecordRegistry = 5',
+  'PsEdrRecordNetworkEndpoint = 6',
+  'PsEdrRecordHandleAccess = 7',
+  'PsEdrRecordImageLoad = 8',
+  'PsEdrRecordFileIdentity = 9',
+  'PsEdrRecordHealth = 10',
+  '#define PS_EDR_MAX_STRING_BYTES 1024',
+  '#define PS_EDR_MAX_COMMAND_LINE_BYTES 384',
+  'PS_EDR_STRING_ENCODING_UTF16LE',
+  'typedef struct _PS_EDR_UTF16_RECORD_PREFIX',
+]) assert(protocol.includes(token), `sensor record ABI is missing ${token}`)
+
+for (const token of [
+  'EdrRecordBuilderInitialize',
+  'EdrRecordBuilderAppend',
+  'EdrRecordBuilderAppendUtf16',
+  'EdrRecordBuilderLength',
+]) assert(header.includes(token), `record builder API is missing ${token}`)
+
+assert(source.includes('STATUS_BUFFER_TOO_SMALL'), 'builder does not reject capacity overflow')
+assert(source.includes('STATUS_NAME_TOO_LONG'), 'builder does not reject overlong strings')
+assert(!source.includes('min('), 'builder must not silently truncate records')
+assert(readFileSync(resolve(root, 'src/kernel/PersonalSafer.vcxproj'), 'utf8')
+  .includes('edr\\edr_record_builder.c'), 'kernel project does not compile the record builder')
+
+process.stdout.write('EDR sensor record contract passed.\n')
