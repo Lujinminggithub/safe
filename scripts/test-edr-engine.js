@@ -193,7 +193,15 @@ function main() {
     assert.throws(() => new EdrEngine({ policy: unsupportedBlock }), /BLOCK_UNSUPPORTED/)
     const supportedDefBlock = createDefaultEdrPolicy()
     supportedDefBlock.rules.find((item) => item.id === 'EDR-DEF-001').mode = 'block'
-    assert.equal(new EdrEngine({ policy: supportedDefBlock }).getPolicy().rules.find((item) => item.id === 'EDR-DEF-001').blockSupported, true)
+    const supportedDefEngine = new EdrEngine({ policy: supportedDefBlock })
+    assert.equal(supportedDefEngine.getPolicy().rules.find((item) => item.id === 'EDR-DEF-001').blockSupported, true)
+    supportedDefEngine.reconcileProcesses([
+      { pid: 900, parentPid: 1, createTimeMs: 9000, imagePath: 'C:\\Temp\\attacker.exe', processName: 'attacker.exe', available: true },
+    ], 9_000)
+    findings = supportedDefEngine.ingest({ schemaVersion: 1, type: 'file_write', timestampMs: 9_001,
+      processKey: '900:9000', pid: 900, processName: 'attacker.exe', path: 'C:\\Program Files\\PersonalSafer\\config.json', action: 'allowed' })
+    assert(findings.some((item) => item.ruleId === 'EDR-DEF-001' && item.mode === 'block' && item.evidence.operationBlocked === false),
+      'signed block policy was downgraded to audit before the broker could coordinate a response')
     const duplicateRule = createDefaultEdrPolicy()
     duplicateRule.rules[1].id = duplicateRule.rules[0].id
     assert.throws(() => new EdrEngine({ policy: duplicateRule }), /INVALID/)

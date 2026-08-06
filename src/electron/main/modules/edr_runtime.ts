@@ -28,6 +28,7 @@ export class EdrRuntime {
   private kernelProcessLifecycleActive = false
   private changesSinceCheckpoint = 0
   private lastCheckpointMs = 0
+  private readonly pendingObservations: Array<{ observation: EdrObservation; eventSequence: string }> = []
 
   constructor(private readonly options: EdrRuntimeOptions) {
     const storageRoot = options.storageRoot || join(process.env.ProgramData || 'C:\\ProgramData', 'PersonalSafer', 'edr')
@@ -49,6 +50,7 @@ export class EdrRuntime {
     this.syncEventStoreCapability()
     const incidentHealth = this.incidentStore.health()
     this.engine.setCapability('incident_store', incidentHealth.state, incidentHealth.details)
+    this.engine.setCapability('event_reorder_buffer', 'active', 'Bounded cross-sensor event reorder buffer ready')
   }
 
   start(intervalMs = 1000): void {
@@ -188,7 +190,7 @@ export class EdrRuntime {
         this.engine.enrichProcess(node.processKey, identity)
       }
       if (commandLineRecord) this.engine.setCapability('command_line_sensor', 'active', 'Validated bounded command-line record received from EDR V2 transport', timestampMs)
-      return this.ingest({
+      const findings = this.ingest({
         schemaVersion: EDR_SCHEMA_VERSION,
         type,
         timestampMs,
@@ -198,6 +200,8 @@ export class EdrRuntime {
         path: node.imagePath,
         details: { ...this.transportDetails(event), ...(commandLine ? { commandLine } : {}) },
       })
+      findings.push(...this.replayPendingObservations(node))
+      return findings
     }
     if (type === 'process_exit') {
       this.kernelProcessLifecycleActive = true
@@ -428,12 +432,53 @@ export class EdrRuntime {
         this.engine.setCapability('process_snapshot', 'degraded', `Event-time snapshot failed: ${error?.message || String(error)}`)
       }
     }
+    const processBoundType = !['process_start', 'process_exit', 'response_action'].includes(observation.type)
+    if (observation.pid && processBoundType && !this.engine.resolveProcessKey(observation)) {
+      const sequence = this.persistObservation(observation)
+      this.pendingObservations.push({ observation: structuredClone(observation), eventSequence: sequence })
+      this.prunePendingObservations(observation.timestampMs)
+      this.engine.setCapability('event_reorder_buffer', 'degraded',
+        `Waiting for authoritative process identity for ${this.pendingObservations.length} event(s)`, observation.timestampMs)
+      this.persist(findings)
+      return findings
+    }
     const sequence = this.persistObservation(observation)
     const produced = this.engine.ingest(observation)
     this.attachEventSequence(produced, sequence)
     findings.push(...produced)
     this.persist(findings)
     return findings
+  }
+
+  private replayPendingObservations(node: EdrProcessNode): EdrFinding[] {
+    const matched: Array<{ observation: EdrObservation; eventSequence: string }> = []
+    const retained: Array<{ observation: EdrObservation; eventSequence: string }> = []
+    for (const item of this.pendingObservations) {
+      const explicitMatch = item.observation.processKey === node.processKey
+      const pidMatch = !item.observation.processKey && item.observation.pid === node.pid &&
+        item.observation.timestampMs >= node.createTimeMs
+      if (explicitMatch || pidMatch) matched.push(item)
+      else retained.push(item)
+    }
+    this.pendingObservations.splice(0, this.pendingObservations.length, ...retained)
+    const findings: EdrFinding[] = []
+    for (const item of matched.sort((left, right) => left.observation.timestampMs - right.observation.timestampMs)) {
+      const produced = this.engine.ingest({ ...item.observation, processKey: node.processKey })
+      this.attachEventSequence(produced, item.eventSequence)
+      findings.push(...produced)
+    }
+    this.persist(findings)
+    this.engine.setCapability('event_reorder_buffer', 'active',
+      `Replayed ${matched.length} event(s); pending=${this.pendingObservations.length}`)
+    return findings
+  }
+
+  private prunePendingObservations(timestampMs: number): void {
+    const cutoff = timestampMs - 30_000
+    const retained = this.pendingObservations
+      .filter((item) => item.observation.timestampMs >= cutoff)
+      .slice(-2048)
+    this.pendingObservations.splice(0, this.pendingObservations.length, ...retained)
   }
 
   private persist(findings: EdrFinding[]): void {

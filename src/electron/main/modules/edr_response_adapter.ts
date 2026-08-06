@@ -75,6 +75,8 @@ export class EdrResponseAdapter {
     const processTargets = targets.map(({ pid, createTimeMs }) => ({ pid, createTimeMs }))
     const processTargetsJson = JSON.stringify(processTargets)
     const root = targets.find((item) => item.processKey === finding.processKey) || targets[0]
+    const evidencePayloadPath = typeof finding.evidence.payloadPath === 'string' ? finding.evidence.payloadPath : ''
+    const sourcePath = evidencePayloadPath || finding.target
     const target: Record<string, EdrBoundedValue> = {
       processKey: root.processKey,
       pid: root.pid,
@@ -83,7 +85,7 @@ export class EdrResponseAdapter {
       processTargetsJson,
       processTargetsSha256: createHash('sha256').update(processTargetsJson, 'utf8').digest('hex'),
       managementEndpointCount: policy.managementEndpoints.length,
-      sourcePath: finding.target.slice(0, 2048),
+      sourcePath: sourcePath.slice(0, 2048),
       targetDomain: finding.target.slice(0, 2048),
       selfProtected: false,
     }

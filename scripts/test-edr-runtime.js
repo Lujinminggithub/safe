@@ -256,6 +256,21 @@ async function main() {
       'event with a mismatched actor parent was accepted')
     assert(kernelRuntime.getStatus().capabilities.some((item) =>
       item.id === 'event_transport' && item.state === 'degraded'), 'actor mismatch did not degrade transport health')
+    assert.equal(kernelRuntime.ingestFileEvent({
+      type: 'content_scan', processId: 779, processName: 'short.exe', fileName: 'C:\\Users\\Alice\\secret.docx',
+      action: 'blocked', direction: 'outbound', timestampMs: 70_010,
+      details: { classification: 'Restricted' },
+    }).length, 0, 'orphan file event should wait for its authoritative process instance')
+    kernelRuntime.ingestTransportEvent(transportEvent(1, 779, 70_000, 8n, [
+      actorRecord(779, 70_000),
+      { type: 2, flags: 0, kind: 'image_path', value: 'C:\\Users\\Alice\\AppData\\Local\\Temp\\short.exe' },
+    ]))
+    const deferredNetwork = kernelRuntime.ingestTransportEvent(transportEvent(7, 779, 70_000, 9n, [
+      actorRecord(779, 70_000),
+      { type: 8, flags: 0, kind: 'network_endpoint', remoteAddress: '203.0.113.40', remotePort: 443, direction: 2 },
+    ]))
+    assert(deferredNetwork.some((item) => item.ruleId === 'EDR-EXFIL-001' && item.processKey === '779:70000'),
+      'out-of-order file event was lost before the authoritative short-lived process start arrived')
     await kernelEventStore.flush()
     const persistedKernelEvents = new EdrEventStore(join(storageRoot, 'kernel-processes', 'events')).replay()
     const persistedText = JSON.stringify(persistedKernelEvents)

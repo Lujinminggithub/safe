@@ -466,7 +466,7 @@ export class EdrEngine {
     this.incidentCooldowns.set(cooldownKey, observation.timestampMs)
 
     const operationBlocked = ['block', 'blocked', 'quarantine', 'quarantined'].includes(String(observation.action || '').toLowerCase())
-    const effectiveBlock = rule.mode === 'block' && rule.blockSupported && operationBlocked
+    const effectiveBlock = rule.mode === 'block' && rule.blockSupported
     const finding: EdrFinding = {
       id: `edr-${observation.timestampMs}-${++this.findingSequence}`,
       schemaVersion: EDR_SCHEMA_VERSION,
