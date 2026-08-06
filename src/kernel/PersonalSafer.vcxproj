@@ -46,7 +46,7 @@
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
   <ItemDefinitionGroup>
     <ClCompile>
-      <AdditionalIncludeDirectories>$(IntDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(IntDir);..\shared;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <!-- WFP/NDIS headers (fwpsk.h -> ndis.h) gate NET_BUFFER_LIST etc. behind
            NDIS_SUPPORT_NDIS6, which is only auto-derived for NDIS miniport
            drivers. A plain WFP callout driver must define these explicitly. -->
@@ -106,6 +106,7 @@
     <ClInclude Include="policy\verdict_cache.h" />
     <ClInclude Include="common\shared_types.h" />
     <ClInclude Include="common\shared_events.h" />
+    <ClInclude Include="..\shared\edr_protocol.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>
