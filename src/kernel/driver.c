@@ -8,6 +8,7 @@
 #include "common/shared_types.h"
 #include "common/shared_events.h"
 #include "edr/edr_event_queue.h"
+#include "edr/image_sensor.h"
 #include "filter/fltmgr.h"
 #include "filter/process_tracker.h"
 #include "filter/file_event.h"
@@ -185,6 +186,21 @@ DriverEntry(
         return status;
     }
 
+    status = ImageSensorInitialize();
+    if (!NT_SUCCESS(status)) {
+        DLP_LOG(DLP_DEBUG_ERROR, "ImageSensorInitialize failed: 0x%x", status);
+        WfpCalloutCleanup();
+        ProtectCleanup();
+        ClassificationCleanup();
+        PolicyEngineCleanup();
+        NetEventCleanup();
+        FileEventCleanup();
+        ProcessTrackerCleanup();
+        EdrEventQueueCleanup();
+        DeviceCleanup();
+        return status;
+    }
+
     /* Start file callbacks last. Every callback can now rely on process/system
        bypass state, policy storage, event queues, and self-protection. */
     status = FltRegisterFilter(DriverObject, &gFilterRegistration, &gFilterHandle);
@@ -202,6 +218,7 @@ DriverEntry(
 
     if (!NT_SUCCESS(status)) {
         DLP_LOG(DLP_DEBUG_ERROR, "MiniFilter registration failed: 0x%x", status);
+        ImageSensorCleanup();
         WfpCalloutCleanup();
         ProtectCleanup();
         ClassificationCleanup();
@@ -241,6 +258,7 @@ PsFilterUnload(
 
     gDriverStarted = FALSE;
 
+    ImageSensorCleanup();
     WfpCalloutCleanup();
     ProtectCleanup();
     ClassificationCleanup();

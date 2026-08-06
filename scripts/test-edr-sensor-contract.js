@@ -61,4 +61,31 @@ assert.equal(
   'process tracker must own exactly one notify registration and one unregister call',
 )
 
+const imageHeaderPath = resolve(root, 'src/kernel/edr/image_sensor.h')
+const imageSourcePath = resolve(root, 'src/kernel/edr/image_sensor.c')
+assert(existsSync(imageHeaderPath), 'image sensor header is missing')
+assert(existsSync(imageSourcePath), 'image sensor source is missing')
+const imageSource = readFileSync(imageSourcePath, 'utf8')
+for (const token of [
+  'PsSetLoadImageNotifyRoutine',
+  'PsRemoveLoadImageNotifyRoutine',
+  'PsEdrEventImageLoad',
+  'PsEdrRecordImageLoad',
+  'ImageSignatureLevel',
+  'ImageSignatureType',
+  'SystemModeImage',
+  'PsEdrPriorityCritical',
+  'PsEdrPriorityNormal',
+]) assert(imageSource.includes(token), `image sensor is missing ${token}`)
+assert.equal(
+  (imageSource.match(/PsSetLoadImageNotifyRoutine/g) || []).length,
+  1,
+  'image sensor must register exactly one image callback',
+)
+const driverSource = readFileSync(resolve(root, 'src/kernel/driver.c'), 'utf8')
+assert(driverSource.includes('ImageSensorInitialize'), 'DriverEntry does not initialize the image sensor')
+assert(driverSource.includes('ImageSensorCleanup'), 'driver unload does not clean up the image sensor')
+assert(readFileSync(resolve(root, 'src/kernel/PersonalSafer.vcxproj'), 'utf8')
+  .includes('edr\\image_sensor.c'), 'kernel project does not compile the image sensor')
+
 process.stdout.write('EDR sensor record contract passed.\n')

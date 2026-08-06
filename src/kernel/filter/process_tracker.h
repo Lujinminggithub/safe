@@ -66,3 +66,10 @@ BOOLEAN
 ProcessTrackerIsSystemProcessId(
     _In_ HANDLE ProcessId
 );
+
+BOOLEAN
+ProcessTrackerGetInstanceById(
+    _In_ HANDLE ProcessId,
+    _Out_ PLONGLONG CreateTime100ns,
+    _Out_opt_ PULONG ParentProcessId
+);

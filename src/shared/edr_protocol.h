@@ -156,10 +156,10 @@ typedef struct _PS_EDR_HANDLE_ACCESS_RECORD {
 
 typedef struct _PS_EDR_IMAGE_LOAD_RECORD {
     ULONGLONG ImageBase;
-    ULONG ImageSize;
+    ULONGLONG ImageSize;
     UCHAR SystemModeImage;
     UCHAR SignatureLevel;
-    UCHAR SectionSignatureLevel;
+    UCHAR SignatureType;
     UCHAR Reserved;
 } PS_EDR_IMAGE_LOAD_RECORD, *PPS_EDR_IMAGE_LOAD_RECORD;
 

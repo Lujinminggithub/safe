@@ -736,3 +736,28 @@ ProcessTrackerIsSystemProcessId(
     pid = (ULONG)(ULONG_PTR)ProcessId;
     return (pid == 0 || pid == 4);
 }
+
+BOOLEAN
+ProcessTrackerGetInstanceById(
+    _In_ HANDLE ProcessId,
+    _Out_ PLONGLONG CreateTime100ns,
+    _Out_opt_ PULONG ParentProcessId
+    )
+{
+    PPROCESS_TRACK_ENTRY entry;
+    BOOLEAN found = FALSE;
+
+    if (CreateTime100ns == NULL) return FALSE;
+    *CreateTime100ns = 0;
+    if (ParentProcessId != NULL) *ParentProcessId = 0;
+
+    ExAcquireFastMutex(&gProcessTable.TableLock);
+    entry = ProcessTrackerFindEntryLocked((ULONG)(ULONG_PTR)ProcessId);
+    if (entry != NULL) {
+        *CreateTime100ns = entry->CreateTime.QuadPart;
+        if (ParentProcessId != NULL) *ParentProcessId = entry->ParentProcessId;
+        found = TRUE;
+    }
+    ExReleaseFastMutex(&gProcessTable.TableLock);
+    return found;
+}
