@@ -39,7 +39,8 @@ typedef enum _PS_EDR_RECORD_TYPE {
     PsEdrRecordImageLoad = 8,
     PsEdrRecordFileIdentity = 9,
     PsEdrRecordHealth = 10,
-    PsEdrRecordRegistryValueName = 11
+    PsEdrRecordRegistryValueName = 11,
+    PsEdrRecordFileOperation = 12
 } PS_EDR_RECORD_TYPE;
 
 #define PS_EDR_REGISTRY_FAMILY_OTHER 0
@@ -154,9 +155,19 @@ typedef struct _PS_EDR_NETWORK_ENDPOINT_RECORD {
     UCHAR AddressFamily;
     USHORT LocalPort;
     USHORT RemotePort;
-    UCHAR LocalAddress[16];
-    UCHAR RemoteAddress[16];
+    USHORT LocalAddressLength;
+    USHORT RemoteAddressLength;
+    UCHAR LocalAddress[128];
+    UCHAR RemoteAddress[128];
 } PS_EDR_NETWORK_ENDPOINT_RECORD, *PPS_EDR_NETWORK_ENDPOINT_RECORD;
+
+typedef struct _PS_EDR_FILE_OPERATION_RECORD {
+    USHORT Operation;
+    UCHAR Direction;
+    UCHAR Channel;
+    UCHAR Action;
+    UCHAR Reserved[3];
+} PS_EDR_FILE_OPERATION_RECORD, *PPS_EDR_FILE_OPERATION_RECORD;
 
 typedef struct _PS_EDR_HANDLE_ACCESS_RECORD {
     ULONG SourceProcessId;

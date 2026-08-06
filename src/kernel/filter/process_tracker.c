@@ -14,10 +14,54 @@
 NTKERNELAPI PUCHAR NTAPI PsGetProcessImageFileName(_In_ PEPROCESS Process);
 
 static PROCESS_TRACK_TABLE gProcessTable;
+#define PROCESS_INSTANCE_CACHE_CAPACITY 4096
+typedef struct _PROCESS_INSTANCE_CACHE_ENTRY {
+    ULONG ProcessId;
+    ULONG ParentProcessId;
+    LONGLONG CreateTime100ns;
+} PROCESS_INSTANCE_CACHE_ENTRY;
+static PROCESS_INSTANCE_CACHE_ENTRY gProcessInstanceCache[PROCESS_INSTANCE_CACHE_CAPACITY];
+static KSPIN_LOCK gProcessInstanceCacheLock;
 static BOOLEAN gProcessNotifyRegistered = FALSE;
 static NPAGED_LOOKASIDE_LIST gProcessEventPayloadLookaside;
 static BOOLEAN gProcessEventPayloadLookasideInitialized = FALSE;
 static const LONGLONG kProcessTrackerTombstoneGrace = 5LL * 60LL * 1000LL * 1000LL * 10LL;
+
+static
+VOID
+ProcessTrackerInstanceCacheSet(
+    _In_ ULONG ProcessId,
+    _In_ ULONG ParentProcessId,
+    _In_ LONGLONG CreateTime100ns
+    )
+{
+    KIRQL oldIrql;
+    ULONG index = ProcessId % PROCESS_INSTANCE_CACHE_CAPACITY;
+
+    KeAcquireSpinLock(&gProcessInstanceCacheLock, &oldIrql);
+    gProcessInstanceCache[index].ProcessId = ProcessId;
+    gProcessInstanceCache[index].ParentProcessId = ParentProcessId;
+    gProcessInstanceCache[index].CreateTime100ns = CreateTime100ns;
+    KeReleaseSpinLock(&gProcessInstanceCacheLock, oldIrql);
+}
+
+static
+VOID
+ProcessTrackerInstanceCacheClear(
+    _In_ ULONG ProcessId,
+    _In_ LONGLONG CreateTime100ns
+    )
+{
+    KIRQL oldIrql;
+    ULONG index = ProcessId % PROCESS_INSTANCE_CACHE_CAPACITY;
+
+    KeAcquireSpinLock(&gProcessInstanceCacheLock, &oldIrql);
+    if (gProcessInstanceCache[index].ProcessId == ProcessId &&
+        gProcessInstanceCache[index].CreateTime100ns == CreateTime100ns) {
+        RtlZeroMemory(&gProcessInstanceCache[index], sizeof(gProcessInstanceCache[index]));
+    }
+    KeReleaseSpinLock(&gProcessInstanceCacheLock, oldIrql);
+}
 
 static
 BOOLEAN
@@ -469,6 +513,10 @@ ProcessTrackerProcessNotifyEx(
             createTime = entry->CreateTime.QuadPart;
         }
         ExReleaseFastMutex(&gProcessTable.TableLock);
+        ProcessTrackerInstanceCacheSet(
+            (ULONG)(ULONG_PTR)ProcessId,
+            parentProcessId,
+            createTime);
         ProcessTrackerEmitLifecycleEvent(
             PsEdrEventProcessCreate,
             (ULONG)(ULONG_PTR)ProcessId,
@@ -498,6 +546,9 @@ ProcessTrackerProcessNotifyEx(
             createTime,
             parentCreateTime,
             NULL);
+        ProcessTrackerInstanceCacheClear(
+            (ULONG)(ULONG_PTR)ProcessId,
+            createTime);
         ProtectProcessStopped((ULONG)(ULONG_PTR)ProcessId);
         ProcessTrackerUntrackProcess(ProcessId);
     }
@@ -510,6 +561,8 @@ ProcessTrackerInitialize(VOID)
     gProcessTable.EntryCount = 0;
     gProcessTable.MaxEntries = 4096;
     ExInitializeFastMutex(&gProcessTable.TableLock);
+    KeInitializeSpinLock(&gProcessInstanceCacheLock);
+    RtlZeroMemory(gProcessInstanceCache, sizeof(gProcessInstanceCache));
 
     ExInitializeNPagedLookasideList(
         &gProcessEventPayloadLookaside,
@@ -570,6 +623,7 @@ ProcessTrackerCleanup(VOID)
         }
     }
     ExReleaseFastMutex(&gProcessTable.TableLock);
+    RtlZeroMemory(gProcessInstanceCache, sizeof(gProcessInstanceCache));
 
     DLP_LOG(DLP_DEBUG_INFO, "Process tracker cleaned up");
 }
@@ -744,20 +798,26 @@ ProcessTrackerGetInstanceById(
     _Out_opt_ PULONG ParentProcessId
     )
 {
-    PPROCESS_TRACK_ENTRY entry;
+    KIRQL oldIrql;
+    ULONG pid;
+    ULONG index;
     BOOLEAN found = FALSE;
 
     if (CreateTime100ns == NULL) return FALSE;
     *CreateTime100ns = 0;
     if (ParentProcessId != NULL) *ParentProcessId = 0;
 
-    ExAcquireFastMutex(&gProcessTable.TableLock);
-    entry = ProcessTrackerFindEntryLocked((ULONG)(ULONG_PTR)ProcessId);
-    if (entry != NULL) {
-        *CreateTime100ns = entry->CreateTime.QuadPart;
-        if (ParentProcessId != NULL) *ParentProcessId = entry->ParentProcessId;
+    pid = (ULONG)(ULONG_PTR)ProcessId;
+    index = pid % PROCESS_INSTANCE_CACHE_CAPACITY;
+    KeAcquireSpinLock(&gProcessInstanceCacheLock, &oldIrql);
+    if (gProcessInstanceCache[index].ProcessId == pid &&
+        gProcessInstanceCache[index].CreateTime100ns != 0) {
+        *CreateTime100ns = gProcessInstanceCache[index].CreateTime100ns;
+        if (ParentProcessId != NULL) {
+            *ParentProcessId = gProcessInstanceCache[index].ParentProcessId;
+        }
         found = TRUE;
     }
-    ExReleaseFastMutex(&gProcessTable.TableLock);
+    KeReleaseSpinLock(&gProcessInstanceCacheLock, oldIrql);
     return found;
 }

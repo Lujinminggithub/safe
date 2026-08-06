@@ -126,4 +126,28 @@ assert.equal(
   'registry sensor must reuse the existing Cm registration',
 )
 
+for (const token of [
+  'PROCESS_INSTANCE_CACHE_CAPACITY 4096',
+  'KSPIN_LOCK gProcessInstanceCacheLock',
+  'ProcessTrackerInstanceCacheSet',
+  'ProcessTrackerInstanceCacheClear',
+]) assert(processSource.includes(token), `IRQL-safe process instance cache is missing ${token}`)
+
+const fileSource = readFileSync(resolve(root, 'src/kernel/filter/file_event.c'), 'utf8')
+for (const token of [
+  'FileEventEmitEdr',
+  'PsEdrEventFile',
+  'PsEdrRecordFileOperation',
+  'PsEdrRecordFileIdentity',
+  'ProcessTrackerGetInstanceById',
+]) assert(fileSource.includes(token), `file sensor adapter is missing ${token}`)
+
+const netSource = readFileSync(resolve(root, 'src/kernel/network/net_event.c'), 'utf8')
+for (const token of [
+  'NetEventEmitEdr',
+  'PsEdrEventNetwork',
+  'PsEdrRecordNetworkEndpoint',
+  'ProcessTrackerGetInstanceById',
+]) assert(netSource.includes(token), `network sensor adapter is missing ${token}`)
+
 process.stdout.write('EDR sensor record contract passed.\n')
