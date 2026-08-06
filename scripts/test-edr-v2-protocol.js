@@ -44,4 +44,15 @@ for (const token of [
 assert(queueSource.includes('NonPagedPoolNx'), 'EDR queues must use nonpaged memory')
 assert(queueSource.includes('InterlockedIncrement64'), 'EDR sequence must use an atomic 64-bit increment')
 
+const kernelIoctls = readFileSync(resolve(root, 'src/kernel/ioctls.h'), 'utf8')
+const userIoctls = readFileSync(resolve(root, 'src/native/src/dlp/ps_shared.h'), 'utf8')
+const deviceSource = readFileSync(resolve(root, 'src/kernel/device.c'), 'utf8')
+for (const token of ['IOCTL_PS_EDR_EVENT_BATCH', 'IOCTL_PS_EDR_QUEUE_STATS']) {
+  assert(kernelIoctls.includes(token), `kernel IOCTL contract is missing ${token}`)
+  assert(userIoctls.includes(token), `user-mode IOCTL mirror is missing ${token}`)
+  assert(deviceSource.includes(`case ${token}:`), `device dispatch is missing ${token}`)
+}
+assert(kernelIoctls.includes('PS_IOCTL_READ(0x817)'), 'EDR event IOCTL must remain read-only')
+assert(kernelIoctls.includes('PS_IOCTL_READ(0x818)'), 'EDR stats IOCTL must remain read-only')
+
 process.stdout.write('EDR V2 protocol contract passed.\n')

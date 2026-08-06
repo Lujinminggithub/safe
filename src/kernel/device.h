@@ -127,6 +127,16 @@ HandleWaitEventsIrp(
     _In_ PIRP Irp
 );
 
+NTSTATUS
+HandleEdrEventBatchIrp(
+    _In_ PIRP Irp
+);
+
+NTSTATUS
+HandleEdrQueueStatsIrp(
+    _In_ PIRP Irp
+);
+
 NTSTATUS HandleSetProtectListIrp(_In_ PIRP Irp);
 NTSTATUS HandleGetProtectChallengeIrp(_In_ PIRP Irp);
 NTSTATUS HandleUnlockProtectionIrp(_In_ PIRP Irp);

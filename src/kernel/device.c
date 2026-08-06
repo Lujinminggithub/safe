@@ -7,6 +7,7 @@
 #include "ioctls.h"
 #include "common/shared_types.h"
 #include "common/shared_events.h"
+#include "edr/edr_event_queue.h"
 
 #undef DLP_LOG
 #define DLP_LOG(level, fmt, ...) DLP_LOG_MODULE(level, "device", fmt, ##__VA_ARGS__)
@@ -286,6 +287,14 @@ DeviceDispatchDeviceControl(
 
         case IOCTL_PS_CONTENT_HEARTBEAT:
             status = HandleContentHeartbeatIrp(Irp);
+            break;
+
+        case IOCTL_PS_EDR_EVENT_BATCH:
+            status = HandleEdrEventBatchIrp(Irp);
+            break;
+
+        case IOCTL_PS_EDR_QUEUE_STATS:
+            status = HandleEdrQueueStatsIrp(Irp);
             break;
 
         case IOCTL_PS_HEARTBEAT:
@@ -774,6 +783,55 @@ HandleWaitEventsIrp(
     }
 
     Irp->IoStatus.Information = sizeof(*waitRequest);
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS
+HandleEdrEventBatchIrp(
+    _In_ PIRP Irp
+    )
+{
+    PIO_STACK_LOCATION stack = IoGetCurrentIrpStackLocation(Irp);
+    PPS_EDR_EVENT_BATCH batch;
+    NTSTATUS status;
+
+    Irp->IoStatus.Information = 0;
+    if (stack->Parameters.DeviceIoControl.InputBufferLength != 0) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (stack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(PS_EDR_EVENT_BATCH)) {
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+
+    batch = (PPS_EDR_EVENT_BATCH)Irp->AssociatedIrp.SystemBuffer;
+    status = EdrEventQueueDequeueBatch(
+        batch,
+        stack->Parameters.DeviceIoControl.OutputBufferLength);
+    if (NT_SUCCESS(status)) {
+        Irp->IoStatus.Information = batch->BytesUsed;
+    }
+    return status;
+}
+
+NTSTATUS
+HandleEdrQueueStatsIrp(
+    _In_ PIRP Irp
+    )
+{
+    PIO_STACK_LOCATION stack = IoGetCurrentIrpStackLocation(Irp);
+    PPS_EDR_QUEUE_STATS stats;
+
+    Irp->IoStatus.Information = 0;
+    if (stack->Parameters.DeviceIoControl.InputBufferLength != 0) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (stack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(PS_EDR_QUEUE_STATS)) {
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+
+    stats = (PPS_EDR_QUEUE_STATS)Irp->AssociatedIrp.SystemBuffer;
+    EdrEventQueueGetStats(stats);
+    Irp->IoStatus.Information = sizeof(*stats);
     return STATUS_SUCCESS;
 }
 

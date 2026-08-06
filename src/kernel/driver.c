@@ -7,6 +7,7 @@
 #include "ioctls.h"
 #include "common/shared_types.h"
 #include "common/shared_events.h"
+#include "edr/edr_event_queue.h"
 #include "filter/fltmgr.h"
 #include "filter/process_tracker.h"
 #include "filter/file_event.h"
@@ -100,9 +101,17 @@ DriverEntry(
         return status;
     }
 
+    status = EdrEventQueueInitialize();
+    if (!NT_SUCCESS(status)) {
+        DLP_LOG(DLP_DEBUG_ERROR, "EdrEventQueueInitialize failed: 0x%x", status);
+        DeviceCleanup();
+        return status;
+    }
+
     status = ProtectInitialize(DriverObject);
     if (!NT_SUCCESS(status)) {
         DLP_LOG(DLP_DEBUG_ERROR, "ProtectInitialize failed: 0x%x", status);
+        EdrEventQueueCleanup();
         DeviceCleanup();
         return status;
     }
@@ -111,6 +120,7 @@ DriverEntry(
     if (!NT_SUCCESS(status)) {
         DLP_LOG(DLP_DEBUG_ERROR, "ProcessTrackerInitialize failed: 0x%x", status);
         ProtectCleanup();
+        EdrEventQueueCleanup();
         DeviceCleanup();
         return status;
     }
@@ -120,6 +130,7 @@ DriverEntry(
         DLP_LOG(DLP_DEBUG_ERROR, "FileEventInitialize failed: 0x%x", status);
         ProcessTrackerCleanup();
         ProtectCleanup();
+        EdrEventQueueCleanup();
         DeviceCleanup();
         return status;
     }
@@ -130,6 +141,7 @@ DriverEntry(
         FileEventCleanup();
         ProcessTrackerCleanup();
         ProtectCleanup();
+        EdrEventQueueCleanup();
         DeviceCleanup();
         return status;
     }
@@ -141,6 +153,7 @@ DriverEntry(
         FileEventCleanup();
         ProcessTrackerCleanup();
         ProtectCleanup();
+        EdrEventQueueCleanup();
         DeviceCleanup();
         return status;
     }
@@ -153,6 +166,7 @@ DriverEntry(
         FileEventCleanup();
         ProcessTrackerCleanup();
         ProtectCleanup();
+        EdrEventQueueCleanup();
         DeviceCleanup();
         return status;
     }
@@ -166,6 +180,7 @@ DriverEntry(
         NetEventCleanup();
         FileEventCleanup();
         ProcessTrackerCleanup();
+        EdrEventQueueCleanup();
         DeviceCleanup();
         return status;
     }
@@ -194,6 +209,7 @@ DriverEntry(
         NetEventCleanup();
         FileEventCleanup();
         ProcessTrackerCleanup();
+        EdrEventQueueCleanup();
         DeviceCleanup();
         return status;
     }
@@ -233,6 +249,7 @@ PsFilterUnload(
     NetEventCleanup();
     FileEventCleanup();
     ProcessTrackerCleanup();
+    EdrEventQueueCleanup();
     DeviceCleanup();
 
     DLP_LOG(DLP_DEBUG_INFO, "Driver unloaded");
