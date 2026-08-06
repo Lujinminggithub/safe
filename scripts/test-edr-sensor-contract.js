@@ -60,6 +60,11 @@ for (const token of [
   'PsEdrPriorityCritical',
   'ProcessTrackerEmitLifecycleEvent',
 ]) assert(processSource.includes(token), `process lifecycle sensor is missing ${token}`)
+for (const token of [
+  'ProcessTrackerIsRecoveryInhibitionCommand',
+  'PS_EDR_KERNEL_RULE_RECOVERY_INHIBIT',
+  'CreateInfo->CreationStatus = STATUS_ACCESS_DENIED',
+]) assert(processSource.includes(token), `recovery-inhibition process guard is missing ${token}`)
 assert.equal(
   (processSource.match(/PsSetCreateProcessNotifyRoutineEx/g) || []).length,
   2,
@@ -106,6 +111,8 @@ for (const token of [
   'ImageSensorEmitBlockedLoad',
   'STATUS_ACCESS_DENIED',
 ]) assert(filterSource.includes(token), `driver pre-map guard is missing ${token}`)
+assert(filterSource.includes('EdrContainmentShouldBlockFileMutation'),
+  'MiniFilter does not enforce targeted ransomware write containment')
 assert(imageSource.includes('PsEdrOutcomeBlocked'), 'blocked driver mapping does not emit a blocked image event')
 
 const protectSource = readFileSync(resolve(root, 'src/kernel/core/protect.c'), 'utf8')
@@ -142,6 +149,8 @@ for (const token of [
   'ProtectClassifyRegistryTarget',
   'PS_EDR_REGISTRY_DIGEST_LIMIT 256',
   'ProtectEmitRegistryEvent',
+  'ProtectClassifyRecoveryInhibitRule',
+  'PS_EDR_KERNEL_RULE_RECOVERY_INHIBIT',
 ]) assert(protectSource.includes(token), `registry sensor is missing ${token}`)
 assert.equal(
   (protectSource.match(/CmRegisterCallbackEx/g) || []).length,

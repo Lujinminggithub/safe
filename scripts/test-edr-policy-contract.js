@@ -60,6 +60,9 @@ async function main() {
     assert(policy.rules.every((rule) => Number.isInteger(rule.version) && rule.version > 0))
     assert(policy.rules.every((rule) => Array.isArray(rule.requiredCapabilities)))
     assert(policy.rules.every((rule) => Array.isArray(rule.authorizedActions)))
+    const policyStoreSource = require('fs').readFileSync(join(electronRoot, 'main', 'modules', 'policy_store.ts'), 'utf8')
+    assert(policyStoreSource.includes("recoveryInhibition: edrAction('EDR-RANSOM-002')"),
+      'signed policy does not map recovery inhibition to the kernel')
 
     const oneAttributeException = clone(policy)
     oneAttributeException.rules[0].exceptions.push({ id: 'unsafe-name-only', processNames: ['trusted.exe'] })

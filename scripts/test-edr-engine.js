@@ -125,7 +125,12 @@ function main() {
         processKey: '600:6000',
         pid: 600,
         processName: 'drop.exe',
-        path: `C:\\Users\\Alice\\Documents\\folder${i}\\file${i}.docx`,
+        path: `C:\\Users\\Alice\\Documents\\folder${i}\\file${i}.locked`,
+        details: {
+          originalPath: `C:\\Users\\Alice\\Documents\\folder${i}\\file${i}.docx`,
+          extensionChanged: true,
+          contentReplaced: true,
+        },
       })
     }
     assert(findings.some((item) => item.ruleId === 'EDR-RANSOM-001'), 'ransomware file burst was not detected')

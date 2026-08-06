@@ -306,6 +306,14 @@ DeviceDispatchDeviceControl(
             status = HandleEdrQueryIsolationIrp(Irp);
             break;
 
+        case IOCTL_PS_EDR_SET_PROCESS_CONTAINMENT:
+            status = HandleEdrSetProcessContainmentIrp(Irp);
+            break;
+
+        case IOCTL_PS_EDR_QUERY_PROCESS_CONTAINMENT:
+            status = HandleEdrQueryProcessContainmentIrp(Irp);
+            break;
+
         case IOCTL_PS_HEARTBEAT:
             Irp->IoStatus.Status = STATUS_SUCCESS;
             Irp->IoStatus.Information = 0;

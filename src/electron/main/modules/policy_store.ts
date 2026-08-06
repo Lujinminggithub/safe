@@ -405,6 +405,7 @@ export function toKernelPolicy(policy: any, edrPolicy?: { rules?: Array<{ id: st
       persistenceHijack: edrAction('EDR-PERSIST-003'),
       tamper: edrAction('EDR-DEF-001'),
       driverLoad: edrAction('EDR-DRV-001'),
+      recoveryInhibition: edrAction('EDR-RANSOM-002'),
     },
   }
 }

@@ -245,6 +245,7 @@ GetPolicy(const Napi::CallbackInfo& info)
     edrRuleActions.Set("persistenceHijack", FileActionName(pol->EdrPersistenceHijackAction));
     edrRuleActions.Set("tamper", FileActionName(pol->EdrTamperAction));
     edrRuleActions.Set("driverLoad", FileActionName(pol->EdrDriverLoadAction));
+    edrRuleActions.Set("recoveryInhibition", FileActionName(pol->EdrRecoveryInhibitionAction));
     policy.Set("edrRuleActions", edrRuleActions);
     Napi::Object contentInspection = Napi::Object::New(env);
     Napi::Object failureModes = Napi::Object::New(env);
@@ -473,6 +474,7 @@ SetPolicy(const Napi::CallbackInfo& info)
         pol.EdrPersistenceHijackAction = PolicyActionValue(actions, "persistenceHijack", 0);
         pol.EdrTamperAction = PolicyActionValue(actions, "tamper", 0);
         pol.EdrDriverLoadAction = PolicyActionValue(actions, "driverLoad", 0);
+        pol.EdrRecoveryInhibitionAction = PolicyActionValue(actions, "recoveryInhibition", 0);
     }
     if (p.Has("fileContentInspection") && p.Get("fileContentInspection").IsObject()) {
         Napi::Object content = p.Get("fileContentInspection").As<Napi::Object>();

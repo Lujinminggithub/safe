@@ -7,6 +7,10 @@ NTSTATUS EdrResponseInitialize(VOID);
 VOID EdrResponseCleanup(VOID);
 NTSTATUS HandleEdrSetIsolationIrp(_In_ PIRP Irp);
 NTSTATUS HandleEdrQueryIsolationIrp(_In_ PIRP Irp);
+NTSTATUS HandleEdrSetProcessContainmentIrp(_In_ PIRP Irp);
+NTSTATUS HandleEdrQueryProcessContainmentIrp(_In_ PIRP Irp);
+
+BOOLEAN EdrContainmentShouldBlockFileMutation(_In_ ULONG ProcessId);
 
 BOOLEAN EdrIsolationShouldBlockV4(
     _In_ UCHAR Protocol,

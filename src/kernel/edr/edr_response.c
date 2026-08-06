@@ -2,11 +2,15 @@
 #include "edr_event_queue.h"
 #include "edr_record_builder.h"
 #include "../filter/process_tracker.h"
+#include "../policy/policy_engine.h"
 #include <ntstrsafe.h>
 
 static PS_EDR_ISOLATION_CONFIG gIsolationSnapshots[2];
 static volatile LONG gIsolationIndex;
 static KSPIN_LOCK gIsolationLock;
+static PS_EDR_PROCESS_CONTAINMENT_CONFIG gContainmentSnapshots[2];
+static volatile LONG gContainmentIndex;
+static KSPIN_LOCK gContainmentLock;
 
 #define EDR_IPPROTO_TCP 6
 #define EDR_IPPROTO_UDP 17
@@ -43,7 +47,104 @@ NTSTATUS EdrResponseInitialize(VOID) {
     RtlZeroMemory(gIsolationSnapshots, sizeof(gIsolationSnapshots));
     KeInitializeSpinLock(&gIsolationLock);
     InterlockedExchange(&gIsolationIndex, 0);
+    RtlZeroMemory(gContainmentSnapshots, sizeof(gContainmentSnapshots));
+    KeInitializeSpinLock(&gContainmentLock);
+    InterlockedExchange(&gContainmentIndex, 0);
     return STATUS_SUCCESS;
+}
+
+static ULONGLONG CurrentUnixTimeMs(VOID) {
+    LARGE_INTEGER now;
+    const ULONGLONG epoch = 116444736000000000ULL;
+    KeQuerySystemTimePrecise(&now);
+    return (ULONGLONG)now.QuadPart > epoch ? ((ULONGLONG)now.QuadPart - epoch) / 10000ULL : 0;
+}
+
+NTSTATUS HandleEdrSetProcessContainmentIrp(PIRP Irp) {
+    PIO_STACK_LOCATION stack = IoGetCurrentIrpStackLocation(Irp);
+    PPS_EDR_PROCESS_CONTAINMENT_CONFIG input;
+    ULONGLONG now = CurrentUnixTimeMs();
+    ULONG current;
+    ULONG next;
+    ULONG index;
+    KIRQL oldIrql;
+    if (stack->Parameters.DeviceIoControl.InputBufferLength != sizeof(*input) ||
+        Irp->AssociatedIrp.SystemBuffer == NULL) return STATUS_INFO_LENGTH_MISMATCH;
+    input = (PPS_EDR_PROCESS_CONTAINMENT_CONFIG)Irp->AssociatedIrp.SystemBuffer;
+    if (input->Size != sizeof(*input) || input->Version != PS_EDR_PROCESS_CONTAINMENT_PROTOCOL_VERSION ||
+        input->Generation == 0 || input->TargetCount > PS_EDR_MAX_PROCESS_CONTAINMENT_TARGETS ||
+        input->PolicyGeneration != PolicyEngineGetPolicyGeneration() ||
+        (input->TargetCount == 0 ? input->ExpiresAtMs != 0 :
+         (input->ExpiresAtMs <= now || input->ExpiresAtMs - now > 30ULL * 60ULL * 1000ULL))) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    for (index = 0; index < input->TargetCount; ++index) {
+        if (input->Targets[index].ProcessId == 0 || input->Targets[index].ProcessId == 4 ||
+            input->Targets[index].ProcessCreateTimeMs == 0) return STATUS_INVALID_PARAMETER;
+    }
+    KeAcquireSpinLock(&gContainmentLock, &oldIrql);
+    current = (ULONG)InterlockedCompareExchange(&gContainmentIndex, 0, 0);
+    if (input->Generation <= gContainmentSnapshots[current].Generation) {
+        KeReleaseSpinLock(&gContainmentLock, oldIrql);
+        return STATUS_REVISION_MISMATCH;
+    }
+    next = current ^ 1;
+    RtlCopyMemory(&gContainmentSnapshots[next], input, sizeof(*input));
+    KeMemoryBarrier();
+    InterlockedExchange(&gContainmentIndex, (LONG)next);
+    KeReleaseSpinLock(&gContainmentLock, oldIrql);
+    Irp->IoStatus.Information = 0;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS HandleEdrQueryProcessContainmentIrp(PIRP Irp) {
+    PIO_STACK_LOCATION stack = IoGetCurrentIrpStackLocation(Irp);
+    PPS_EDR_PROCESS_CONTAINMENT_STATUS output;
+    ULONG current;
+    KIRQL oldIrql;
+    if (stack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(*output) ||
+        Irp->AssociatedIrp.SystemBuffer == NULL) return STATUS_BUFFER_TOO_SMALL;
+    output = (PPS_EDR_PROCESS_CONTAINMENT_STATUS)Irp->AssociatedIrp.SystemBuffer;
+    RtlZeroMemory(output, sizeof(*output));
+    KeAcquireSpinLock(&gContainmentLock, &oldIrql);
+    current = (ULONG)InterlockedCompareExchange(&gContainmentIndex, 0, 0);
+    output->Size = sizeof(*output);
+    output->Version = PS_EDR_PROCESS_CONTAINMENT_PROTOCOL_VERSION;
+    output->Generation = gContainmentSnapshots[current].Generation;
+    output->PolicyGeneration = gContainmentSnapshots[current].PolicyGeneration;
+    output->ExpiresAtMs = gContainmentSnapshots[current].ExpiresAtMs;
+    output->TargetCount = output->ExpiresAtMs > CurrentUnixTimeMs()
+        ? gContainmentSnapshots[current].TargetCount : 0;
+    KeReleaseSpinLock(&gContainmentLock, oldIrql);
+    Irp->IoStatus.Information = sizeof(*output);
+    return STATUS_SUCCESS;
+}
+
+BOOLEAN EdrContainmentShouldBlockFileMutation(ULONG ProcessId) {
+    LONGLONG createTime100ns = 0;
+    ULONGLONG createTimeMs;
+    ULONGLONG now = CurrentUnixTimeMs();
+    ULONG current;
+    ULONG index;
+    BOOLEAN blocked = FALSE;
+    KIRQL oldIrql;
+    const ULONGLONG epoch = 116444736000000000ULL;
+    if (!ProcessTrackerGetInstanceById((HANDLE)(ULONG_PTR)ProcessId, &createTime100ns, NULL) ||
+        (ULONGLONG)createTime100ns <= epoch) return FALSE;
+    createTimeMs = ((ULONGLONG)createTime100ns - epoch) / 10000ULL;
+    KeAcquireSpinLock(&gContainmentLock, &oldIrql);
+    current = (ULONG)InterlockedCompareExchange(&gContainmentIndex, 0, 0);
+    if (gContainmentSnapshots[current].ExpiresAtMs > now) {
+        for (index = 0; index < gContainmentSnapshots[current].TargetCount; ++index) {
+            if (gContainmentSnapshots[current].Targets[index].ProcessId == ProcessId &&
+                gContainmentSnapshots[current].Targets[index].ProcessCreateTimeMs == createTimeMs) {
+                blocked = TRUE;
+                break;
+            }
+        }
+    }
+    KeReleaseSpinLock(&gContainmentLock, oldIrql);
+    return blocked;
 }
 
 VOID EdrResponseCleanup(VOID) {

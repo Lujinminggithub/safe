@@ -36,6 +36,8 @@
 #define IOCTL_PS_EDR_QUEUE_STATS PS_READ_CTL(0x818)
 #define IOCTL_PS_EDR_SET_ISOLATION PS_CONTROL_CTL(0x819)
 #define IOCTL_PS_EDR_QUERY_ISOLATION PS_READ_CTL(0x81A)
+#define IOCTL_PS_EDR_SET_PROCESS_CONTAINMENT PS_CONTROL_CTL(0x81B)
+#define IOCTL_PS_EDR_QUERY_PROCESS_CONTAINMENT PS_READ_CTL(0x81C)
 
 #include "edr_protocol.h"
 
@@ -393,6 +395,7 @@ typedef struct _PS_POLICY_DATA {
     ULONG  EdrPersistenceHijackAction;
     ULONG  EdrTamperAction;
     ULONG  EdrDriverLoadAction;
+    ULONG  EdrRecoveryInhibitionAction;
 } PS_POLICY_DATA, *PPS_POLICY_DATA;
 
 static_assert(sizeof(PS_POLICY_DATA) <= PS_POLICY_DATA_CAPACITY, "PS_POLICY_DATA exceeds IOCTL payload capacity");

@@ -24,6 +24,11 @@ assert(readFileSync(binding, 'utf8').includes('src/edr/response_executor.cpp'), 
 assert(readFileSync(entry, 'utf8').includes('InitEdrResponseExecutorAddon'), 'response executor is absent from addon registry')
 const loaderText = readFileSync(loader, 'utf8')
 assert(loaderText.includes('executeProcessAction'), 'Electron native contract does not expose process response')
+const channel = readFileSync(join(root, 'src', 'native', 'src', 'edr', 'response_channel.cpp'), 'utf8')
+for (const token of ['setProcessContainment', 'getProcessContainment',
+  'IOCTL_PS_EDR_SET_PROCESS_CONTAINMENT', 'PS_EDR_PROCESS_CONTAINMENT_CONFIG']) {
+  assert(channel.includes(token), `native process containment is missing ${token}`)
+}
 
 async function main() {
   const addonPath = join(root, 'src', 'native', 'build', 'Release', 'personal_safer.node')

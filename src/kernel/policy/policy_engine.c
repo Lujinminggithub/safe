@@ -1327,6 +1327,9 @@ PolicyEngineQueryEdrRuleAction(_In_ ULONG RuleId)
             case PS_EDR_KERNEL_RULE_DRIVER_LOAD:
                 action = gPolicyState.Policy.EdrDriverLoadAction;
                 break;
+            case PS_EDR_KERNEL_RULE_RECOVERY_INHIBIT:
+                action = gPolicyState.Policy.EdrRecoveryInhibitionAction;
+                break;
             default:
                 break;
         }
@@ -1370,7 +1373,8 @@ PolicyEngineSetPolicy(
         snapshot->EdrPersistenceLogonAction > FileActionBlock ||
         snapshot->EdrPersistenceHijackAction > FileActionBlock ||
         snapshot->EdrTamperAction > FileActionBlock ||
-        snapshot->EdrDriverLoadAction > FileActionBlock) {
+        snapshot->EdrDriverLoadAction > FileActionBlock ||
+        snapshot->EdrRecoveryInhibitionAction > FileActionBlock) {
         return STATUS_INVALID_PARAMETER;
     }
     KeAcquireSpinLock(&gPolicyState.Lock, &oldIrql);

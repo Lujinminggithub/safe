@@ -58,6 +58,7 @@ PolicyEngineQueryEdrCredentialStoreAction(VOID);
 #define PS_EDR_KERNEL_RULE_PERSIST_HIJACK 3
 #define PS_EDR_KERNEL_RULE_TAMPER 4
 #define PS_EDR_KERNEL_RULE_DRIVER_LOAD 5
+#define PS_EDR_KERNEL_RULE_RECOVERY_INHIBIT 6
 
 ULONG
 PolicyEngineQueryEdrRuleAction(_In_ ULONG RuleId);

@@ -91,10 +91,82 @@ Napi::Value GetNetworkIsolation(const Napi::CallbackInfo& info) {
     return result;
 }
 
+Napi::Value SetProcessContainment(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    if (info.Length() != 1 || !info[0].IsObject()) {
+        Napi::TypeError::New(env, "EDR_CONTAINMENT_INPUT_INVALID").ThrowAsJavaScriptException(); return env.Undefined();
+    }
+    Napi::Object input = info[0].As<Napi::Object>();
+    PS_EDR_PROCESS_CONTAINMENT_CONFIG config = {};
+    config.Size = sizeof(config);
+    config.Version = PS_EDR_PROCESS_CONTAINMENT_PROTOCOL_VERSION;
+    config.Generation = static_cast<ULONGLONG>(input.Get("generation").ToNumber().Int64Value());
+    config.PolicyGeneration = input.Get("policyGeneration").ToNumber().Uint32Value();
+    config.ExpiresAtMs = static_cast<ULONGLONG>(input.Get("expiresAtMs").ToNumber().Int64Value());
+    if (config.Generation == 0 || !input.Get("targets").IsArray()) {
+        Napi::TypeError::New(env, "EDR_CONTAINMENT_INPUT_INVALID").ThrowAsJavaScriptException(); return env.Undefined();
+    }
+    Napi::Array targets = input.Get("targets").As<Napi::Array>();
+    if (targets.Length() > PS_EDR_MAX_PROCESS_CONTAINMENT_TARGETS ||
+        (targets.Length() == 0 && config.ExpiresAtMs != 0)) {
+        Napi::RangeError::New(env, "EDR_CONTAINMENT_TARGET_COUNT_INVALID").ThrowAsJavaScriptException(); return env.Undefined();
+    }
+    config.TargetCount = targets.Length();
+    for (uint32_t index = 0; index < targets.Length(); ++index) {
+        if (!targets.Get(index).IsObject()) {
+            Napi::TypeError::New(env, "EDR_CONTAINMENT_TARGET_INVALID").ThrowAsJavaScriptException(); return env.Undefined();
+        }
+        Napi::Object value = targets.Get(index).As<Napi::Object>();
+        config.Targets[index].ProcessId = value.Get("pid").ToNumber().Uint32Value();
+        config.Targets[index].ProcessCreateTimeMs = static_cast<ULONGLONG>(value.Get("createTimeMs").ToNumber().Int64Value());
+        if (config.Targets[index].ProcessId == 0 || config.Targets[index].ProcessCreateTimeMs == 0) {
+            Napi::RangeError::New(env, "EDR_CONTAINMENT_TARGET_INVALID").ThrowAsJavaScriptException(); return env.Undefined();
+        }
+    }
+    HANDLE device = OpenDriver(GENERIC_READ | GENERIC_WRITE);
+    if (device == INVALID_HANDLE_VALUE) {
+        Napi::Error::New(env, "EDR_CONTAINMENT_DEVICE_OPEN_FAILED:" + std::to_string(GetLastError())).ThrowAsJavaScriptException(); return env.Undefined();
+    }
+    DWORD returned = 0;
+    BOOL ok = DeviceIoControl(device, IOCTL_PS_EDR_SET_PROCESS_CONTAINMENT,
+        &config, sizeof(config), nullptr, 0, &returned, nullptr);
+    DWORD error = ok ? ERROR_SUCCESS : GetLastError();
+    CloseHandle(device);
+    if (!ok) {
+        Napi::Error::New(env, "EDR_CONTAINMENT_SET_FAILED:" + std::to_string(error)).ThrowAsJavaScriptException(); return env.Undefined();
+    }
+    return Napi::Boolean::New(env, true);
+}
+
+Napi::Value GetProcessContainment(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    HANDLE device = OpenDriver(GENERIC_READ);
+    if (device == INVALID_HANDLE_VALUE) {
+        Napi::Error::New(env, "EDR_CONTAINMENT_DEVICE_OPEN_FAILED:" + std::to_string(GetLastError())).ThrowAsJavaScriptException(); return env.Undefined();
+    }
+    PS_EDR_PROCESS_CONTAINMENT_STATUS status = {};
+    DWORD returned = 0;
+    BOOL ok = DeviceIoControl(device, IOCTL_PS_EDR_QUERY_PROCESS_CONTAINMENT,
+        nullptr, 0, &status, sizeof(status), &returned, nullptr);
+    DWORD error = ok ? ERROR_SUCCESS : GetLastError();
+    CloseHandle(device);
+    if (!ok || returned != sizeof(status) || status.Version != PS_EDR_PROCESS_CONTAINMENT_PROTOCOL_VERSION) {
+        Napi::Error::New(env, "EDR_CONTAINMENT_QUERY_FAILED:" + std::to_string(error)).ThrowAsJavaScriptException(); return env.Undefined();
+    }
+    Napi::Object result = Napi::Object::New(env);
+    result.Set("generation", Napi::String::New(env, std::to_string(status.Generation)));
+    result.Set("policyGeneration", status.PolicyGeneration);
+    result.Set("targetCount", status.TargetCount);
+    result.Set("expiresAtMs", Napi::String::New(env, std::to_string(status.ExpiresAtMs)));
+    return result;
+}
+
 } // namespace
 
 Napi::Object InitEdrResponseChannelAddon(Napi::Env env, Napi::Object exports) {
     exports.Set("setNetworkIsolation", Napi::Function::New(env, SetNetworkIsolation));
     exports.Set("getNetworkIsolation", Napi::Function::New(env, GetNetworkIsolation));
+    exports.Set("setProcessContainment", Napi::Function::New(env, SetProcessContainment));
+    exports.Set("getProcessContainment", Napi::Function::New(env, GetProcessContainment));
     return exports;
 }

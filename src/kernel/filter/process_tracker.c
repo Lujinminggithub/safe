@@ -6,6 +6,7 @@
 #include "../common/shared_events.h"
 #include "../edr/edr_event_queue.h"
 #include "../edr/edr_record_builder.h"
+#include "../policy/policy_engine.h"
 
 #undef DLP_LOG
 #define DLP_LOG(level, fmt, ...) DLP_LOG_MODULE(level, "fltmgr", fmt, ##__VA_ARGS__)
@@ -26,6 +27,111 @@ static BOOLEAN gProcessNotifyRegistered = FALSE;
 static NPAGED_LOOKASIDE_LIST gProcessEventPayloadLookaside;
 static BOOLEAN gProcessEventPayloadLookasideInitialized = FALSE;
 static const LONGLONG kProcessTrackerTombstoneGrace = 5LL * 60LL * 1000LL * 1000LL * 10LL;
+
+static WCHAR
+ProcessTrackerFoldCommandChar(_In_ WCHAR Value)
+{
+    return Value >= L'A' && Value <= L'Z' ? Value + (L'a' - L'A') : Value;
+}
+
+static BOOLEAN
+ProcessTrackerUnicodeEndsWith(_In_opt_ PCUNICODE_STRING Value, _In_z_ PCWSTR Suffix)
+{
+    USHORT valueChars;
+    USHORT suffixChars = 0;
+    USHORT index;
+    if (Value == NULL || Value->Buffer == NULL) return FALSE;
+    while (Suffix[suffixChars] != L'\0') ++suffixChars;
+    valueChars = Value->Length / sizeof(WCHAR);
+    if (valueChars < suffixChars) return FALSE;
+    for (index = 0; index < suffixChars; ++index) {
+        if (ProcessTrackerFoldCommandChar(Value->Buffer[valueChars - suffixChars + index]) !=
+            ProcessTrackerFoldCommandChar(Suffix[index])) return FALSE;
+    }
+    return TRUE;
+}
+
+static BOOLEAN
+ProcessTrackerCommandHasToken(_In_opt_ PCUNICODE_STRING CommandLine, _In_z_ PCWSTR Token)
+{
+    USHORT chars;
+    USHORT tokenChars = 0;
+    USHORT offset;
+    if (CommandLine == NULL || CommandLine->Buffer == NULL) return FALSE;
+    while (Token[tokenChars] != L'\0') ++tokenChars;
+    chars = CommandLine->Length / sizeof(WCHAR);
+    for (offset = 0; offset + tokenChars <= chars; ++offset) {
+        USHORT index;
+        BOOLEAN leftBoundary = offset == 0 || CommandLine->Buffer[offset - 1] == L' ' ||
+            CommandLine->Buffer[offset - 1] == L'\t' || CommandLine->Buffer[offset - 1] == L'"' ||
+            CommandLine->Buffer[offset - 1] == L'\'';
+        BOOLEAN rightBoundary;
+        if (!leftBoundary) continue;
+        for (index = 0; index < tokenChars; ++index) {
+            if (ProcessTrackerFoldCommandChar(CommandLine->Buffer[offset + index]) !=
+                ProcessTrackerFoldCommandChar(Token[index])) break;
+        }
+        if (index != tokenChars) continue;
+        rightBoundary = offset + tokenChars == chars || CommandLine->Buffer[offset + tokenChars] == L' ' ||
+            CommandLine->Buffer[offset + tokenChars] == L'\t' || CommandLine->Buffer[offset + tokenChars] == L'"' ||
+            CommandLine->Buffer[offset + tokenChars] == L'\'';
+        if (rightBoundary) return TRUE;
+    }
+    return FALSE;
+}
+
+static BOOLEAN
+ProcessTrackerIsRecoveryInhibitionCommand(_In_opt_ PPS_CREATE_NOTIFY_INFO CreateInfo)
+{
+    PCUNICODE_STRING image;
+    PCUNICODE_STRING command;
+    if (CreateInfo == NULL) return FALSE;
+    image = CreateInfo->ImageFileName;
+    command = CreateInfo->CommandLine;
+    if (ProcessTrackerUnicodeEndsWith(image, L"\\vssadmin.exe")) {
+        return ProcessTrackerCommandHasToken(command, L"delete") && ProcessTrackerCommandHasToken(command, L"shadows");
+    }
+    if (ProcessTrackerUnicodeEndsWith(image, L"\\wmic.exe")) {
+        return ProcessTrackerCommandHasToken(command, L"shadowcopy") && ProcessTrackerCommandHasToken(command, L"delete");
+    }
+    if (ProcessTrackerUnicodeEndsWith(image, L"\\wbadmin.exe")) {
+        return ProcessTrackerCommandHasToken(command, L"delete") &&
+            (ProcessTrackerCommandHasToken(command, L"catalog") ||
+             ProcessTrackerCommandHasToken(command, L"systemstatebackup"));
+    }
+    if (ProcessTrackerUnicodeEndsWith(image, L"\\reagentc.exe")) {
+        return ProcessTrackerCommandHasToken(command, L"/disable");
+    }
+    if (ProcessTrackerUnicodeEndsWith(image, L"\\bcdedit.exe")) {
+        return ProcessTrackerCommandHasToken(command, L"/set") &&
+            ((ProcessTrackerCommandHasToken(command, L"recoveryenabled") && ProcessTrackerCommandHasToken(command, L"no")) ||
+             (ProcessTrackerCommandHasToken(command, L"bootstatuspolicy") && ProcessTrackerCommandHasToken(command, L"ignoreallfailures")));
+    }
+    if (ProcessTrackerUnicodeEndsWith(image, L"\\powershell.exe") ||
+        ProcessTrackerUnicodeEndsWith(image, L"\\pwsh.exe")) {
+        return (ProcessTrackerCommandHasToken(command, L"remove-wmiobject") ||
+                ProcessTrackerCommandHasToken(command, L"remove-ciminstance")) &&
+            ProcessTrackerCommandHasToken(command, L"win32_shadowcopy");
+    }
+    if (ProcessTrackerUnicodeEndsWith(image, L"\\sc.exe") &&
+        (ProcessTrackerCommandHasToken(command, L"stop") ||
+         (ProcessTrackerCommandHasToken(command, L"config") &&
+          ProcessTrackerCommandHasToken(command, L"start=") &&
+          ProcessTrackerCommandHasToken(command, L"disabled")))) {
+        return ProcessTrackerCommandHasToken(command, L"vss") ||
+            ProcessTrackerCommandHasToken(command, L"swprv") ||
+            ProcessTrackerCommandHasToken(command, L"sdrsvc") ||
+            ProcessTrackerCommandHasToken(command, L"wbengine");
+    }
+    if (ProcessTrackerUnicodeEndsWith(image, L"\\net.exe") &&
+        ProcessTrackerCommandHasToken(command, L"stop")) {
+        return ProcessTrackerCommandHasToken(command, L"vss") ||
+            ProcessTrackerCommandHasToken(command, L"swprv") ||
+            ProcessTrackerCommandHasToken(command, L"sdrsvc") ||
+            ProcessTrackerCommandHasToken(command, L"wbengine");
+    }
+    return FALSE;
+}
 
 static
 VOID
@@ -445,7 +551,9 @@ ProcessTrackerEmitLifecycleEvent(
     context.ProcessCreateTime100ns = (ULONGLONG)ProcessCreateTime;
     context.ProcessId = ProcessId;
     context.ParentProcessId = ParentProcessId;
-    context.Outcome = PsEdrOutcomeObserved;
+    context.Outcome = CreateInfo != NULL && !NT_SUCCESS(CreateInfo->CreationStatus)
+        ? PsEdrOutcomeBlocked
+        : PsEdrOutcomeObserved;
 
     if (CreateInfo != NULL) {
         if (CreateInfo->ImageFileName != NULL) {
@@ -497,6 +605,23 @@ ProcessTrackerProcessNotifyEx(
         LONGLONG createTime = PsGetProcessCreateTimeQuadPart(Process);
         LONGLONG parentCreateTime = 0;
         ULONG parentProcessId = (ULONG)(ULONG_PTR)CreateInfo->ParentProcessId;
+
+        if (PolicyEngineQueryEdrRuleAction(PS_EDR_KERNEL_RULE_RECOVERY_INHIBIT) == FileActionBlock &&
+            ProcessTrackerIsRecoveryInhibitionCommand(CreateInfo) &&
+            !ProtectIsMaintenanceProcess(parentProcessId)) {
+            (VOID)ProcessTrackerGetInstanceById(
+                CreateInfo->ParentProcessId, &parentCreateTime, NULL);
+            CreateInfo->CreationStatus = STATUS_ACCESS_DENIED;
+            ProcessTrackerEmitLifecycleEvent(
+                PsEdrEventProcessCreate,
+                (ULONG)(ULONG_PTR)ProcessId,
+                parentProcessId,
+                createTime,
+                parentCreateTime,
+                CreateInfo);
+            DLP_LOG(DLP_DEBUG_WARN, "EDR recovery-inhibition process blocked: pid=%lu", (ULONG)(ULONG_PTR)ProcessId);
+            return;
+        }
 
         ProtectProcessStarted((ULONG)(ULONG_PTR)ProcessId, CreateInfo->ImageFileName);
         ExAcquireFastMutex(&gProcessTable.TableLock);

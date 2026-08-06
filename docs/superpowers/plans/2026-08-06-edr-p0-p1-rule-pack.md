@@ -141,9 +141,9 @@
 - 修改：`src/electron/main/modules/edr_engine.ts`
 - 新建：`scripts/test-edr-p0-ransomware-rules.js`
 
-- [ ] 先写 `EDR-RANSOM-001/002` 的窗口边界、不同目录、重复文件、rename/delete/write、扩展变化、替换模式、备份/同步基线和恢复命令测试。
-- [ ] `RANSOM-001` 状态在 Broker 有界维护，达到默认 10 秒/20 文件/3 目录并带扩展或替换证据时产生 critical finding；默认 audit。
-- [ ] `RANSOM-002` 对卷影副本、catalog、恢复环境、备份/恢复服务禁用做确定性匹配并默认拒绝触发操作。
+- [x] 先写 `EDR-RANSOM-001/002` 的窗口边界、不同目录、重复文件、rename/delete/write、扩展变化、替换模式、备份/同步基线和恢复命令测试。
+- [x] `RANSOM-001` 状态在 Broker 有界维护，达到默认 10 秒/20 文件/3 目录并带扩展或替换证据时产生 critical finding；默认 audit。
+- [x] `RANSOM-002` 对卷影副本、catalog、恢复环境、备份/恢复服务禁用做确定性匹配并默认拒绝触发操作。
 - [ ] 策略授权后，`RANSOM-001` 依次请求暂停树、拒绝进一步写入、隔离最新 payload 和可选网络隔离；任一步失败均记录并保持可恢复状态。
 - [ ] 提交：`feat(edr): implement ransomware and recovery guards`
 

@@ -19,16 +19,12 @@ import { inspectProcessStart, isUserWritableExecutionPath, type EdrScriptCandida
 import { inspectCredentialObservation } from './edr_rules/credential_rules'
 import { inspectPersistenceObservation } from './edr_rules/persistence_rules'
 import { normalizeRegistryTarget } from './edr_registry_normalizer'
+import { EdrRansomwareInspector } from './edr_rules/ransomware_rules'
 
 export interface EdrEngineOptions {
   maxProcesses?: number
   maxFindings?: number
   policy?: EdrPolicy
-}
-
-interface FileMutation {
-  timestampMs: number
-  path: string
 }
 
 interface ServiceRegistryTransaction {
@@ -102,10 +98,10 @@ export class EdrEngine {
   private readonly maxFindings: number
   private readonly processes = new Map<string, EdrProcessNode>()
   private readonly findings: EdrFinding[] = []
-  private readonly fileMutations = new Map<string, FileMutation[]>()
   private readonly sensitiveEvidence = new Map<string, { timestampMs: number; path: string }>()
   private readonly scriptCandidates = new Map<string, EdrScriptCandidate>()
   private readonly serviceTransactions = new Map<string, ServiceRegistryTransaction>()
+  private readonly ransomwareInspector = new EdrRansomwareInspector()
   private readonly incidentCooldowns = new Map<string, number>()
   private readonly ruleHealth = new EdrRuleHealthTracker(EDR_RULE_CATALOG)
   private capabilities: EdrCapability[]
@@ -326,21 +322,8 @@ export class EdrEngine {
       this.evaluate('EDR-DEF-001', observation, node, target, { operation: observation.type }, emitted)
     }
 
-    if (node && ['file_write', 'file_delete', 'file_rename'].includes(observation.type) && observation.path) {
-      const windowStart = observation.timestampMs - this.policy.ransomwareWindowMs
-      const mutations = (this.fileMutations.get(node.processKey) || [])
-        .filter((item) => item.timestampMs >= windowStart)
-      mutations.push({ timestampMs: observation.timestampMs, path: this.normalizePath(observation.path) })
-      this.fileMutations.set(node.processKey, mutations)
-      const distinct = new Set(mutations.map((item) => item.path))
-      const directories = new Set(Array.from(distinct).map((path) => path.slice(0, path.lastIndexOf('\\'))))
-      if (distinct.size >= this.policy.ransomwareDistinctFileThreshold && directories.size >= this.policy.ransomwareDistinctDirectoryThreshold) {
-        this.evaluate('EDR-RANSOM-001', observation, node, observation.path, {
-          distinctFiles: distinct.size,
-          distinctDirectories: directories.size,
-          windowMs: this.policy.ransomwareWindowMs,
-        }, emitted)
-      }
+    for (const match of this.ransomwareInspector.inspect(observation, node, this.policy)) {
+      this.evaluate(match.ruleId, observation, node, match.target, match.evidence, emitted)
     }
 
     const hasSensitiveEvidence = Boolean(observation.details?.classification) ||

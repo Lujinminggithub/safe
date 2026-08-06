@@ -346,6 +346,31 @@ ProtectClassifyHighRiskPersistenceRule(
     return 0;
 }
 
+static ULONG
+ProtectClassifyRecoveryInhibitRule(
+    _In_opt_ PCUNICODE_STRING KeyName,
+    _In_opt_ PCUNICODE_STRING ValueName,
+    _In_ ULONGLONG NumericValue,
+    _In_ BOOLEAN NumericValuePresent
+    )
+{
+    if (!NumericValuePresent || KeyName == NULL || ValueName == NULL) return 0;
+    if (ProtectUnicodeEqualsLiteral(ValueName, L"Start") && NumericValue == 4 &&
+        (ProtectUnicodeEndsWith(KeyName, L"\\Services\\VSS") ||
+         ProtectUnicodeEndsWith(KeyName, L"\\Services\\SWPRV") ||
+         ProtectUnicodeEndsWith(KeyName, L"\\Services\\SDRSVC") ||
+         ProtectUnicodeEndsWith(KeyName, L"\\Services\\wbengine"))) {
+        return PS_EDR_KERNEL_RULE_RECOVERY_INHIBIT;
+    }
+    if (ProtectUnicodeEndsWith(KeyName, L"\\Windows NT\\CurrentVersion\\SystemRestore") &&
+        NumericValue == 1 &&
+        (ProtectUnicodeEqualsLiteral(ValueName, L"DisableSR") ||
+         ProtectUnicodeEqualsLiteral(ValueName, L"DisableConfig"))) {
+        return PS_EDR_KERNEL_RULE_RECOVERY_INHIBIT;
+    }
+    return 0;
+}
+
 static
 USHORT
 ProtectClassifyRegistryTarget(
@@ -362,7 +387,11 @@ ProtectClassifyRegistryTarget(
     }
     if (ProtectUnicodeContains(KeyName, L"\\VSS") ||
         ProtectUnicodeContains(KeyName, L"\\VolSnap") ||
-        ProtectUnicodeContains(KeyName, L"\\WindowsBackup")) {
+        ProtectUnicodeContains(KeyName, L"\\WindowsBackup") ||
+        ProtectUnicodeContains(KeyName, L"\\Services\\SWPRV") ||
+        ProtectUnicodeContains(KeyName, L"\\Services\\SDRSVC") ||
+        ProtectUnicodeContains(KeyName, L"\\Services\\wbengine") ||
+        ProtectUnicodeContains(KeyName, L"\\SystemRestore")) {
         return PS_EDR_REGISTRY_FAMILY_RECOVERY;
     }
     if (ProtectUnicodeContains(KeyName, L"\\FirewallPolicy")) {
@@ -605,7 +634,8 @@ ProtectRegistryCallback(_In_ PVOID Context, _In_opt_ PVOID Argument1, _In_opt_ P
     }
     targetFamily = ProtectClassifyRegistryTarget(keyName);
     if ((targetFamily == PS_EDR_REGISTRY_FAMILY_PERSISTENCE ||
-         targetFamily == PS_EDR_REGISTRY_FAMILY_PRODUCT) &&
+         targetFamily == PS_EDR_REGISTRY_FAMILY_PRODUCT ||
+         targetFamily == PS_EDR_REGISTRY_FAMILY_RECOVERY) &&
         notifyClass == RegNtPreSetValueKey &&
         (valueType == REG_SZ || valueType == REG_EXPAND_SZ) &&
         ((PREG_SET_VALUE_KEY_INFORMATION)Argument2)->Data != NULL && valueSize >= sizeof(WCHAR)) {
@@ -632,7 +662,11 @@ ProtectRegistryCallback(_In_ PVOID Context, _In_opt_ PVOID Argument1, _In_opt_ P
         numericValuePresent = TRUE;
     }
     if (notifyClass == RegNtPreSetValueKey) {
-        edrRuleId = ProtectClassifyHighRiskPersistenceRule(keyName, valueName, registryStringData);
+        edrRuleId = ProtectClassifyRecoveryInhibitRule(
+            keyName, valueName, numericValue, numericValuePresent);
+        if (edrRuleId == 0) {
+            edrRuleId = ProtectClassifyHighRiskPersistenceRule(keyName, valueName, registryStringData);
+        }
         if (edrRuleId != 0) edrPolicyAction = PolicyEngineQueryEdrRuleAction(edrRuleId);
     }
     blocked = productBlocked ||

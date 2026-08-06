@@ -358,6 +358,7 @@ typedef struct _PS_POLICY_DATA {
     ULONG  EdrPersistenceHijackAction;
     ULONG  EdrTamperAction;
     ULONG  EdrDriverLoadAction;
+    ULONG  EdrRecoveryInhibitionAction;
 } PS_POLICY_DATA, *PPS_POLICY_DATA;
 
 C_ASSERT(sizeof(PS_POLICY_DATA) <= PS_POLICY_DATA_CAPACITY);

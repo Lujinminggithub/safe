@@ -140,6 +140,13 @@ export interface NativeAddon {
         endpoints: Array<{ addressFamily: 4 | 6; protocol: 6 | 17; port: number; address: string }>
       }) => boolean
       getNetworkIsolation: () => { generation: string; enabled: boolean; endpointCount: number; policyGeneration: number }
+      setProcessContainment: (input: {
+        generation: number
+        policyGeneration: number
+        expiresAtMs: number
+        targets: Array<{ pid: number; createTimeMs: number }>
+      }) => boolean
+      getProcessContainment: () => { generation: string; policyGeneration: number; targetCount: number; expiresAtMs: string }
     }
     event_reader?: {
       decodeEventPayload: (payload: Buffer) => {

@@ -11,6 +11,7 @@
 #include "../core/protect.h"
 #include "../common/shared_events.h"
 #include "../edr/image_sensor.h"
+#include "../edr/edr_response.h"
 
 #undef DLP_LOG
 #define DLP_LOG(level, fmt, ...) DLP_LOG_MODULE(level, "fltmgr", fmt, ##__VA_ARGS__)
@@ -2176,6 +2177,18 @@ HandleClassifiedFileOperation(
     if (PolicyEngineQueryEdrCredentialStoreAction() == FileActionBlock &&
         IsCredentialStoreFilePath(event->FileName) &&
         !ProtectShouldBypassDlp(event->ProcessId)) {
+        event->ActionResult = ActionBlocked;
+        FileEventEnqueue(event);
+        FltReleaseFileNameInformation(nameInfo);
+        FileEventFree(event);
+        Data->IoStatus.Status = STATUS_ACCESS_DENIED;
+        Data->IoStatus.Information = 0;
+        return FLT_PREOP_COMPLETE;
+    }
+
+    if (EventType != EventFileRead &&
+        EdrContainmentShouldBlockFileMutation(event->ProcessId) &&
+        !ProtectIsMaintenanceProcess(event->ProcessId)) {
         event->ActionResult = ActionBlocked;
         FileEventEnqueue(event);
         FltReleaseFileNameInformation(nameInfo);
