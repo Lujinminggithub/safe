@@ -1,6 +1,9 @@
 #include "protect.h"
 #include "../policy/policy_engine.h"
 #include "../common/shared_events.h"
+#include "../edr/edr_event_queue.h"
+#include "../edr/edr_record_builder.h"
+#include "../filter/process_tracker.h"
 
 #include <bcrypt.h>
 
@@ -12,14 +15,23 @@
 #define PS_PROCESS_TERMINATE         0x0001UL
 #define PS_PROCESS_CREATE_THREAD     0x0002UL
 #define PS_PROCESS_VM_OPERATION      0x0008UL
+#define PS_PROCESS_VM_READ           0x0010UL
 #define PS_PROCESS_VM_WRITE          0x0020UL
 #define PS_PROCESS_DUP_HANDLE        0x0040UL
 #define PS_PROCESS_SET_INFORMATION   0x0200UL
 #define PS_PROCESS_SUSPEND_RESUME    0x0800UL
+#define PS_THREAD_DIRECT_IMPERSONATION 0x0200UL
 #define PS_PROTECT_DENIED_PROCESS_ACCESS \
     (PS_PROCESS_TERMINATE | PS_PROCESS_VM_WRITE | PS_PROCESS_VM_OPERATION | \
      PS_PROCESS_CREATE_THREAD | PS_PROCESS_SUSPEND_RESUME | \
      PS_PROCESS_SET_INFORMATION | PS_PROCESS_DUP_HANDLE)
+#define PS_EDR_AUDITED_PROCESS_ACCESS \
+    (PS_PROTECT_DENIED_PROCESS_ACCESS | PS_PROCESS_VM_READ)
+#define PS_EDR_AUDITED_THREAD_ACCESS \
+    (THREAD_TERMINATE | THREAD_SUSPEND_RESUME | THREAD_SET_CONTEXT | \
+     PS_THREAD_DIRECT_IMPERSONATION)
+
+NTKERNELAPI PUCHAR NTAPI PsGetProcessImageFileName(_In_ PEPROCESS Process);
 
 typedef struct _PS_PROTECT_CONTEXT {
     FAST_MUTEX ControlMutex;
@@ -329,26 +341,158 @@ Cleanup:
     return NT_SUCCESS(status);
 }
 
-static OB_PREOP_CALLBACK_STATUS
-ProtectProcessPreOperation(_In_ PVOID RegistrationContext, _Inout_ POB_PRE_OPERATION_INFORMATION Info)
+static
+BOOLEAN
+ProtectIsCredentialTarget(
+    _In_ PEPROCESS Process
+    )
 {
+    const char* name = (const char*)PsGetProcessImageFileName(Process);
+    return name != NULL &&
+        (_stricmp(name, "lsass.exe") == 0 ||
+         _stricmp(name, "winlogon.exe") == 0);
+}
+
+static
+VOID
+ProtectEmitHandleAccessEvent(
+    _In_ ULONG SourceProcessId,
+    _In_ ULONG TargetProcessId,
+    _In_ ACCESS_MASK RequestedAccess,
+    _In_ ACCESS_MASK GrantedAccess,
+    _In_ UCHAR ObjectType,
+    _In_ UCHAR Operation,
+    _In_ BOOLEAN CredentialTarget,
+    _In_ BOOLEAN ProtectedTarget
+    )
+{
+    UCHAR payload[128];
+    EDR_RECORD_BUILDER builder;
+    PS_EDR_ACTOR_RECORD actor;
+    PS_EDR_HANDLE_ACCESS_RECORD handleAccess;
+    PS_EDR_EVENT_CONTEXT context;
+    LARGE_INTEGER wallTime;
+    LONGLONG sourceCreateTime = 0;
+    LONGLONG targetCreateTime = 0;
+    ULONG sourceParentProcessId = 0;
+    ACCESS_MASK removedAccess = RequestedAccess & ~GrantedAccess;
+    UCHAR priority;
+
+    if (!NT_SUCCESS(EdrRecordBuilderInitialize(&builder, payload, sizeof(payload)))) return;
+    (VOID)ProcessTrackerGetInstanceById(
+        (HANDLE)(ULONG_PTR)SourceProcessId,
+        &sourceCreateTime,
+        &sourceParentProcessId);
+    (VOID)ProcessTrackerGetInstanceById(
+        (HANDLE)(ULONG_PTR)TargetProcessId,
+        &targetCreateTime,
+        NULL);
+
+    RtlZeroMemory(&actor, sizeof(actor));
+    actor.ProcessId = SourceProcessId;
+    actor.ParentProcessId = sourceParentProcessId;
+    actor.ProcessCreateTime100ns = (ULONGLONG)sourceCreateTime;
+    if (!NT_SUCCESS(EdrRecordBuilderAppend(
+            &builder, PsEdrRecordActor, 0, &actor, sizeof(actor)))) return;
+
+    RtlZeroMemory(&handleAccess, sizeof(handleAccess));
+    handleAccess.SourceProcessId = SourceProcessId;
+    handleAccess.TargetProcessId = TargetProcessId;
+    handleAccess.RequestedAccess = RequestedAccess;
+    handleAccess.GrantedAccess = GrantedAccess;
+    handleAccess.RemovedAccess = removedAccess;
+    handleAccess.SourceCreateTime100ns = (ULONGLONG)sourceCreateTime;
+    handleAccess.TargetCreateTime100ns = (ULONGLONG)targetCreateTime;
+    handleAccess.ObjectType = ObjectType;
+    handleAccess.Operation = Operation;
+    handleAccess.Decision = removedAccess != 0
+        ? PS_EDR_HANDLE_DECISION_RIGHTS_REMOVED
+        : PS_EDR_HANDLE_DECISION_OBSERVED;
+    if (!NT_SUCCESS(EdrRecordBuilderAppend(
+            &builder,
+            PsEdrRecordHandleAccess,
+            0,
+            &handleAccess,
+            sizeof(handleAccess)))) return;
+
+    RtlZeroMemory(&context, sizeof(context));
+    context.MonotonicTime100ns = KeQueryInterruptTime();
+    KeQuerySystemTimePrecise(&wallTime);
+    context.WallClockTime100ns = (ULONGLONG)wallTime.QuadPart;
+    context.ProcessCreateTime100ns = (ULONGLONG)sourceCreateTime;
+    context.ProcessId = SourceProcessId;
+    context.ParentProcessId = sourceParentProcessId;
+    context.Outcome = removedAccess != 0
+        ? PsEdrOutcomeBlocked
+        : PsEdrOutcomeObserved;
+    priority = CredentialTarget || ProtectedTarget || removedAccess != 0
+        ? PsEdrPriorityCritical
+        : PsEdrPriorityNormal;
+    (VOID)EdrEventQueueEnqueue(
+        priority,
+        PsEdrEventHandleAccess,
+        payload,
+        EdrRecordBuilderLength(&builder),
+        &context);
+}
+
+static OB_PREOP_CALLBACK_STATUS
+ProtectHandlePreOperation(_In_ PVOID RegistrationContext, _Inout_ POB_PRE_OPERATION_INFORMATION Info)
+{
+    PEPROCESS targetProcess;
+    ULONG sourcePid;
     ULONG targetPid;
     ACCESS_MASK* desiredAccess;
+    ACCESS_MASK requestedAccess;
+    ACCESS_MASK auditedAccess;
+    UCHAR objectType;
+    UCHAR operation;
+    BOOLEAN protectedTarget;
+    BOOLEAN credentialTarget;
 
     UNREFERENCED_PARAMETER(RegistrationContext);
-    if (Info->ObjectType != *PsProcessType || Info->KernelHandle || !ProtectShouldEnforce()) {
+    if (Info->KernelHandle ||
+        (Info->ObjectType != *PsProcessType && Info->ObjectType != *PsThreadType)) {
         return OB_PREOP_SUCCESS;
     }
 
-    targetPid = HandleToULong(PsGetProcessId((PEPROCESS)Info->Object));
-    if (targetPid == HandleToULong(PsGetCurrentProcessId()) || !ProtectIsProcessProtected(targetPid)) {
-        return OB_PREOP_SUCCESS;
-    }
+    objectType = Info->ObjectType == *PsProcessType
+        ? PS_EDR_HANDLE_OBJECT_PROCESS
+        : PS_EDR_HANDLE_OBJECT_THREAD;
+    targetProcess = objectType == PS_EDR_HANDLE_OBJECT_PROCESS
+        ? (PEPROCESS)Info->Object
+        : IoThreadToProcess((PETHREAD)Info->Object);
+    sourcePid = HandleToULong(PsGetCurrentProcessId());
+    targetPid = HandleToULong(PsGetProcessId(targetProcess));
+    if (targetPid == sourcePid) return OB_PREOP_SUCCESS;
+
+    operation = Info->Operation == OB_OPERATION_HANDLE_CREATE
+        ? PS_EDR_HANDLE_OPERATION_CREATE
+        : PS_EDR_HANDLE_OPERATION_DUPLICATE;
 
     desiredAccess = Info->Operation == OB_OPERATION_HANDLE_CREATE
         ? &Info->Parameters->CreateHandleInformation.DesiredAccess
         : &Info->Parameters->DuplicateHandleInformation.DesiredAccess;
-    *desiredAccess &= ~PS_PROTECT_DENIED_PROCESS_ACCESS;
+    requestedAccess = *desiredAccess;
+    auditedAccess = objectType == PS_EDR_HANDLE_OBJECT_PROCESS
+        ? PS_EDR_AUDITED_PROCESS_ACCESS
+        : PS_EDR_AUDITED_THREAD_ACCESS;
+    if ((requestedAccess & auditedAccess) == 0) return OB_PREOP_SUCCESS;
+
+    protectedTarget = ProtectIsProcessProtected(targetPid);
+    credentialTarget = ProtectIsCredentialTarget(targetProcess);
+    if (objectType == PS_EDR_HANDLE_OBJECT_PROCESS && protectedTarget && ProtectShouldEnforce()) {
+        *desiredAccess &= ~PS_PROTECT_DENIED_PROCESS_ACCESS;
+    }
+    ProtectEmitHandleAccessEvent(
+        sourcePid,
+        targetPid,
+        requestedAccess,
+        *desiredAccess,
+        objectType,
+        operation,
+        credentialTarget,
+        protectedTarget);
     return OB_PREOP_SUCCESS;
 }
 
@@ -356,7 +500,7 @@ NTSTATUS
 ProtectInitialize(_In_ PDRIVER_OBJECT DriverObject)
 {
     OB_CALLBACK_REGISTRATION registration;
-    OB_OPERATION_REGISTRATION operation;
+    OB_OPERATION_REGISTRATION operations[2];
     UNICODE_STRING altitude;
     NTSTATUS status;
 
@@ -373,17 +517,20 @@ ProtectInitialize(_In_ PDRIVER_OBJECT DriverObject)
         return status;
     }
 
-    RtlZeroMemory(&operation, sizeof(operation));
-    operation.ObjectType = PsProcessType;
-    operation.Operations = OB_OPERATION_HANDLE_CREATE | OB_OPERATION_HANDLE_DUPLICATE;
-    operation.PreOperation = ProtectProcessPreOperation;
+    RtlZeroMemory(operations, sizeof(operations));
+    operations[0].ObjectType = PsProcessType;
+    operations[0].Operations = OB_OPERATION_HANDLE_CREATE | OB_OPERATION_HANDLE_DUPLICATE;
+    operations[0].PreOperation = ProtectHandlePreOperation;
+    operations[1].ObjectType = PsThreadType;
+    operations[1].Operations = OB_OPERATION_HANDLE_CREATE | OB_OPERATION_HANDLE_DUPLICATE;
+    operations[1].PreOperation = ProtectHandlePreOperation;
 
     RtlInitUnicodeString(&altitude, PS_PROTECT_PROCESS_ALTITUDE);
     RtlZeroMemory(&registration, sizeof(registration));
     registration.Version = OB_FLT_REGISTRATION_VERSION;
-    registration.OperationRegistrationCount = 1;
+    registration.OperationRegistrationCount = RTL_NUMBER_OF(operations);
     registration.Altitude = altitude;
-    registration.OperationRegistration = &operation;
+    registration.OperationRegistration = operations;
     status = ObRegisterCallbacks(&registration, &gProtect.ObRegistrationHandle);
     if (!NT_SUCCESS(status)) {
         RtlSecureZeroMemory(&gProtect, sizeof(gProtect));

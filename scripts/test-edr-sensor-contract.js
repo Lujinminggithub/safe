@@ -88,4 +88,22 @@ assert(driverSource.includes('ImageSensorCleanup'), 'driver unload does not clea
 assert(readFileSync(resolve(root, 'src/kernel/PersonalSafer.vcxproj'), 'utf8')
   .includes('edr\\image_sensor.c'), 'kernel project does not compile the image sensor')
 
+const protectSource = readFileSync(resolve(root, 'src/kernel/core/protect.c'), 'utf8')
+for (const token of [
+  'PsThreadType',
+  'PsEdrEventHandleAccess',
+  'PsEdrRecordHandleAccess',
+  'RequestedAccess',
+  'GrantedAccess',
+  'RemovedAccess',
+  'OB_OPERATION_HANDLE_CREATE',
+  'OB_OPERATION_HANDLE_DUPLICATE',
+  'ProtectEmitHandleAccessEvent',
+]) assert(protectSource.includes(token), `handle sensor is missing ${token}`)
+assert.equal(
+  (protectSource.match(/ObRegisterCallbacks/g) || []).length,
+  1,
+  'handle sensor must reuse the existing Ob registration',
+)
+
 process.stdout.write('EDR sensor record contract passed.\n')
