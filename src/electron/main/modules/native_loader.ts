@@ -126,6 +126,15 @@ export interface NativeAddon {
         results: Array<{ pid: number; matched: boolean; win32Error: number }>
       }>
     }
+    response_channel?: {
+      setNetworkIsolation: (input: {
+        generation: number
+        enabled: boolean
+        policyGeneration: number
+        endpoints: Array<{ addressFamily: 4 | 6; protocol: 6 | 17; port: number; address: string }>
+      }) => boolean
+      getNetworkIsolation: () => { generation: string; enabled: boolean; endpointCount: number; policyGeneration: number }
+    }
     event_reader?: {
       decodeEventPayload: (payload: Buffer) => {
         records: Array<Record<string, unknown>>

@@ -8,6 +8,7 @@
 #include "common/shared_types.h"
 #include "common/shared_events.h"
 #include "edr/edr_event_queue.h"
+#include "edr/edr_response.h"
 
 #undef DLP_LOG
 #define DLP_LOG(level, fmt, ...) DLP_LOG_MODULE(level, "device", fmt, ##__VA_ARGS__)
@@ -295,6 +296,14 @@ DeviceDispatchDeviceControl(
 
         case IOCTL_PS_EDR_QUEUE_STATS:
             status = HandleEdrQueueStatsIrp(Irp);
+            break;
+
+        case IOCTL_PS_EDR_SET_ISOLATION:
+            status = HandleEdrSetIsolationIrp(Irp);
+            break;
+
+        case IOCTL_PS_EDR_QUERY_ISOLATION:
+            status = HandleEdrQueryIsolationIrp(Irp);
             break;
 
         case IOCTL_PS_HEARTBEAT:

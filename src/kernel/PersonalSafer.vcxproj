@@ -77,6 +77,7 @@
     <ClCompile Include="driver.c" />
     <ClCompile Include="edr\edr_event_queue.c" />
     <ClCompile Include="edr\edr_record_builder.c" />
+    <ClCompile Include="edr\edr_response.c" />
     <ClCompile Include="edr\image_sensor.c" />
     <ClCompile Include="core\protect.c" />
     <ClCompile Include="filter\fltmgr.c" />
@@ -97,6 +98,7 @@
     <ClInclude Include="ioctls.h" />
     <ClInclude Include="edr\edr_event_queue.h" />
     <ClInclude Include="edr\edr_record_builder.h" />
+    <ClInclude Include="edr\edr_response.h" />
     <ClInclude Include="edr\image_sensor.h" />
     <ClInclude Include="core\protect.h" />
     <ClInclude Include="filter\fltmgr.h" />

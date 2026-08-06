@@ -27,6 +27,10 @@
 #define PS_EDR_HANDLE_OPERATION_DUPLICATE 2
 #define PS_EDR_HANDLE_DECISION_OBSERVED 0
 #define PS_EDR_HANDLE_DECISION_RIGHTS_REMOVED 1
+#define PS_EDR_ISOLATION_PROTOCOL_VERSION 1
+#define PS_EDR_MAX_MANAGEMENT_ENDPOINTS 64
+#define PS_EDR_ADDRESS_FAMILY_V4 4
+#define PS_EDR_ADDRESS_FAMILY_V6 6
 
 typedef enum _PS_EDR_RECORD_TYPE {
     PsEdrRecordActor = 1,
@@ -245,6 +249,35 @@ typedef struct _PS_EDR_QUEUE_STATS {
     ULONGLONG LastSequence;
 } PS_EDR_QUEUE_STATS, *PPS_EDR_QUEUE_STATS;
 
+typedef struct _PS_EDR_MANAGEMENT_ENDPOINT {
+    UCHAR AddressFamily;
+    UCHAR Protocol;
+    USHORT Port;
+    UCHAR Address[16];
+    ULONG Reserved;
+} PS_EDR_MANAGEMENT_ENDPOINT, *PPS_EDR_MANAGEMENT_ENDPOINT;
+
+typedef struct _PS_EDR_ISOLATION_CONFIG {
+    ULONG Size;
+    ULONG Version;
+    ULONGLONG Generation;
+    ULONG Enabled;
+    ULONG EndpointCount;
+    ULONG PolicyGeneration;
+    ULONG Reserved;
+    PS_EDR_MANAGEMENT_ENDPOINT Endpoints[PS_EDR_MAX_MANAGEMENT_ENDPOINTS];
+} PS_EDR_ISOLATION_CONFIG, *PPS_EDR_ISOLATION_CONFIG;
+
+typedef struct _PS_EDR_ISOLATION_STATUS {
+    ULONG Size;
+    ULONG Version;
+    ULONGLONG Generation;
+    ULONG Enabled;
+    ULONG EndpointCount;
+    ULONG PolicyGeneration;
+    ULONG Reserved;
+} PS_EDR_ISOLATION_STATUS, *PPS_EDR_ISOLATION_STATUS;
+
 #pragma pack(pop)
 
 #if defined(__cplusplus)
@@ -252,7 +285,13 @@ static_assert(sizeof(PS_EDR_EVENT_HEADER) == PS_EDR_EVENT_HEADER_SIZE,
     "PS_EDR_EVENT_HEADER ABI mismatch");
 static_assert(sizeof(PS_EDR_RECORD_HEADER) == PS_EDR_RECORD_HEADER_SIZE,
     "PS_EDR_RECORD_HEADER ABI mismatch");
+static_assert(sizeof(PS_EDR_MANAGEMENT_ENDPOINT) == 24, "PS_EDR_MANAGEMENT_ENDPOINT ABI mismatch");
+static_assert(sizeof(PS_EDR_ISOLATION_CONFIG) == 1568, "PS_EDR_ISOLATION_CONFIG ABI mismatch");
+static_assert(sizeof(PS_EDR_ISOLATION_STATUS) == 32, "PS_EDR_ISOLATION_STATUS ABI mismatch");
 #else
 C_ASSERT(sizeof(PS_EDR_EVENT_HEADER) == PS_EDR_EVENT_HEADER_SIZE);
 C_ASSERT(sizeof(PS_EDR_RECORD_HEADER) == PS_EDR_RECORD_HEADER_SIZE);
+C_ASSERT(sizeof(PS_EDR_MANAGEMENT_ENDPOINT) == 24);
+C_ASSERT(sizeof(PS_EDR_ISOLATION_CONFIG) == 1568);
+C_ASSERT(sizeof(PS_EDR_ISOLATION_STATUS) == 32);
 #endif

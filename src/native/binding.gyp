@@ -21,6 +21,7 @@
         "src/edr/event_reader.cpp",
         "src/edr/local_sensor.cpp",
         "src/edr/response_executor.cpp",
+        "src/edr/response_channel.cpp",
         "src/audit/file_audit.cpp",
         "src/audit/net_audit.cpp",
         "src/common/event_buffer.cpp",

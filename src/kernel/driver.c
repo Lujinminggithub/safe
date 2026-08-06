@@ -9,6 +9,7 @@
 #include "common/shared_events.h"
 #include "edr/edr_event_queue.h"
 #include "edr/image_sensor.h"
+#include "edr/edr_response.h"
 #include "filter/fltmgr.h"
 #include "filter/process_tracker.h"
 #include "filter/file_event.h"
@@ -109,9 +110,17 @@ DriverEntry(
         return status;
     }
 
+    status = EdrResponseInitialize();
+    if (!NT_SUCCESS(status)) {
+        EdrEventQueueCleanup();
+        DeviceCleanup();
+        return status;
+    }
+
     status = ProtectInitialize(DriverObject);
     if (!NT_SUCCESS(status)) {
         DLP_LOG(DLP_DEBUG_ERROR, "ProtectInitialize failed: 0x%x", status);
+        EdrResponseCleanup();
         EdrEventQueueCleanup();
         DeviceCleanup();
         return status;
@@ -267,6 +276,7 @@ PsFilterUnload(
     NetEventCleanup();
     FileEventCleanup();
     ProcessTrackerCleanup();
+    EdrResponseCleanup();
     EdrEventQueueCleanup();
     DeviceCleanup();
 
