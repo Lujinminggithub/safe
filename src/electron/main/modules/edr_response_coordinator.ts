@@ -1,0 +1,170 @@
+import { EDR_SCHEMA_VERSION, type EdrBoundedValue, type EdrCapability, type EdrFinding, type EdrIncident, type EdrObservation, type EdrPolicy, type EdrResponseAction, type EdrResponseRecord, type EdrResponseRequest } from './edr_types'
+import { EdrResponseStore } from './edr_response_store'
+
+export interface EdrResponseDependencies {
+  store: EdrResponseStore
+  getPolicy: () => Pick<EdrPolicy, 'policyGeneration'>
+  getIncident: (id: string) => EdrIncident | undefined
+  getFinding: (id: string) => EdrFinding | undefined
+  getCapabilities: () => Array<Pick<EdrCapability, 'id' | 'state'>>
+  execute: (record: EdrResponseRecord, signal: AbortSignal) => Promise<Record<string, unknown>>
+  audit: (observation: EdrObservation) => void
+  sleep?: (milliseconds: number) => Promise<void>
+  maxAttempts?: number
+  deadlineMs?: number
+}
+
+const CAPABILITIES: Partial<Record<EdrResponseAction, string>> = {
+  suspend_process_tree: 'process_response',
+  terminate_process_tree: 'process_response',
+  isolate_network: 'network_isolation',
+  release_network: 'network_isolation',
+  quarantine_file: 'file_quarantine',
+  rollback_persistence: 'persistence_recovery',
+}
+
+export class EdrResponseCoordinator {
+  private readonly maxAttempts: number
+  private readonly deadlineMs: number
+  private readonly sleep: (milliseconds: number) => Promise<void>
+
+  constructor(private readonly dependencies: EdrResponseDependencies) {
+    this.maxAttempts = Math.max(1, Math.min(3, dependencies.maxAttempts || 3))
+    this.deadlineMs = Math.max(100, Math.min(30_000, dependencies.deadlineMs || 30_000))
+    this.sleep = dependencies.sleep || ((milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)))
+  }
+
+  async run(request: EdrResponseRequest): Promise<EdrResponseRecord> {
+    const existing = this.latest(request.responseId)
+    if (existing && ['succeeded', 'failed', 'recovered'].includes(existing.state)) return existing
+    if (existing) return this.fail(existing, 'EDR_RESPONSE_RESTART_REVALIDATION_REQUIRED')
+
+    let record = this.record(request, 'requested', 0)
+    this.dependencies.store.appendTransition(record)
+    const rejection = this.validate(request)
+    if (rejection) return this.fail(record, rejection)
+
+    record = { ...record, state: 'authorized', updatedAtMs: Date.now() }
+    this.dependencies.store.appendTransition(record)
+    record = { ...record, state: 'executing', updatedAtMs: Date.now() }
+    this.dependencies.store.appendTransition(record)
+
+    let lastError = 'EDR_RESPONSE_EXECUTION_FAILED'
+    for (let attempt = 1; attempt <= this.maxAttempts; attempt++) {
+      record = { ...record, state: 'executing', attempts: attempt, updatedAtMs: Date.now() }
+      this.dependencies.store.appendTransition(record)
+      try {
+        const result = await this.withDeadline(record)
+        const succeeded: EdrResponseRecord = {
+          ...record,
+          state: 'succeeded',
+          updatedAtMs: Date.now(),
+          result: this.boundRecord(result),
+          errorCode: '',
+        }
+        this.dependencies.store.appendTransition(succeeded)
+        this.audit(succeeded)
+        return succeeded
+      } catch (error: any) {
+        lastError = String(error?.code || error?.message || error).slice(0, 256)
+        if (attempt < this.maxAttempts) await this.sleep(Math.min(2000, 100 * (2 ** (attempt - 1))))
+      }
+    }
+    return this.fail(record, lastError)
+  }
+
+  private validate(request: EdrResponseRequest): string {
+    if (request?.schemaVersion !== EDR_SCHEMA_VERSION || !request.responseId || !request.incidentId || !request.findingId) return 'EDR_RESPONSE_REQUEST_INVALID'
+    if (!['signed_policy', 'rule_engine', 'recovery'].includes(request.requestedBy)) return 'EDR_RESPONSE_SOURCE_UNTRUSTED'
+    if (request.policyGeneration !== this.dependencies.getPolicy().policyGeneration) return 'EDR_POLICY_GENERATION_MISMATCH'
+    const finding = this.dependencies.getFinding(request.findingId)
+    const incident = this.dependencies.getIncident(request.incidentId)
+    if (!finding) return 'EDR_FINDING_NOT_FOUND'
+    if (!incident || incident.status === 'closed' || !incident.findingIds.includes(finding.id)) return 'EDR_INCIDENT_INVALID'
+    if (request.target.selfProtected === true) return 'EDR_RESPONSE_SELF_PROTECTED'
+    if (typeof request.target.pid === 'number' && typeof request.target.createTimeMs === 'number' &&
+        finding.processKey !== `${Math.trunc(request.target.pid)}:${Math.trunc(request.target.createTimeMs)}`) return 'EDR_PROCESS_INSTANCE_MISMATCH'
+    if (!this.actionAllowed(request.action, finding.response, request.requestedBy)) return 'EDR_RESPONSE_ACTION_NOT_ALLOWED'
+    const capabilityId = CAPABILITIES[request.action]
+    if (capabilityId && !this.dependencies.getCapabilities().some((item) => item.id === capabilityId && item.state === 'active')) return 'EDR_RESPONSE_CAPABILITY_UNAVAILABLE'
+    if (request.action === 'isolate_network' && Number(request.target.managementEndpointCount || 0) < 1) return 'EDR_MANAGEMENT_BYPASS_REQUIRED'
+    return ''
+  }
+
+  private actionAllowed(action: EdrResponseAction, configured: EdrFinding['response'], source: EdrResponseRequest['requestedBy']): boolean {
+    if (action === 'release_network') return source === 'recovery'
+    if (action === 'isolate_network') return configured === 'isolate_network'
+    if (action === 'quarantine_file') return configured === 'quarantine'
+    if (action === 'suspend_process_tree' || action === 'terminate_process_tree' || action === 'rollback_persistence') return configured === 'block_operation'
+    return false
+  }
+
+  private async withDeadline(record: EdrResponseRecord): Promise<Record<string, unknown>> {
+    const controller = new AbortController()
+    let timer: NodeJS.Timeout | null = null
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        controller.abort()
+        reject(new Error('EDR_RESPONSE_TIMEOUT'))
+      }, this.deadlineMs)
+      timer.unref?.()
+    })
+    try {
+      return await Promise.race([this.dependencies.execute(record, controller.signal), timeout])
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
+  }
+
+  private fail(record: EdrResponseRecord, errorCode: string): EdrResponseRecord {
+    const failed: EdrResponseRecord = { ...record, state: 'failed', updatedAtMs: Date.now(), errorCode: errorCode.slice(0, 256) }
+    this.dependencies.store.appendTransition(failed)
+    this.audit(failed)
+    return failed
+  }
+
+  private audit(record: EdrResponseRecord): void {
+    this.dependencies.audit({
+      schemaVersion: EDR_SCHEMA_VERSION,
+      type: 'response_action',
+      timestampMs: record.updatedAtMs,
+      processKey: typeof record.target.processKey === 'string' ? record.target.processKey : undefined,
+      pid: typeof record.target.pid === 'number' ? record.target.pid : 0,
+      action: record.state,
+      target: record.responseId,
+      details: { incidentId: record.incidentId, findingId: record.findingId, responseAction: record.action, attempts: record.attempts, errorCode: record.errorCode },
+    })
+  }
+
+  private record(request: EdrResponseRequest, state: EdrResponseRecord['state'], attempts: number): EdrResponseRecord {
+    return {
+      schemaVersion: EDR_SCHEMA_VERSION,
+      responseId: request.responseId,
+      incidentId: request.incidentId,
+      findingId: request.findingId,
+      action: request.action,
+      state,
+      policyGeneration: request.policyGeneration,
+      requestedAtMs: request.requestedAtMs,
+      updatedAtMs: Date.now(),
+      attempts,
+      errorCode: '',
+      target: this.boundRecord(request.target),
+      result: {},
+    }
+  }
+
+  private latest(responseId: string): EdrResponseRecord | undefined {
+    return this.dependencies.store.listTransitions().filter((item) => item.responseId === responseId).at(-1)
+  }
+
+  private boundRecord(value: Record<string, unknown>): Record<string, EdrBoundedValue> {
+    const result: Record<string, EdrBoundedValue> = {}
+    for (const [key, item] of Object.entries(value).slice(0, 64)) {
+      if (typeof item === 'string') result[key.slice(0, 128)] = item.slice(0, 2048)
+      else if (typeof item === 'number' && Number.isFinite(item)) result[key.slice(0, 128)] = item
+      else if (typeof item === 'boolean') result[key.slice(0, 128)] = item
+    }
+    return result
+  }
+}
