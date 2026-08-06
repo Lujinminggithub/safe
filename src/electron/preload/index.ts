@@ -1,9 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
 
-function toIpcDto<T>(value: T): T {
-  return JSON.parse(JSON.stringify(value)) as T
-}
-
 const api = {
   monitor: {
     getCpu: () => ipcRenderer.invoke('monitor:get-cpu'),
@@ -22,7 +18,6 @@ const api = {
     getStatus: () => ipcRenderer.invoke('edr:get-status'),
     getFindings: (limit?: number) => ipcRenderer.invoke('edr:get-findings', limit),
     getPolicy: () => ipcRenderer.invoke('edr:get-policy'),
-    setPolicy: (policy: any) => ipcRenderer.invoke('edr:set-policy', toIpcDto(policy)),
   },
 
   security: {

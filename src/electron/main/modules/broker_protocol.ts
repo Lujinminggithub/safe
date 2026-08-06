@@ -21,7 +21,6 @@ export type BrokerMethod =
   | 'edr.status'
   | 'edr.findings'
   | 'edr.policy.get'
-  | 'edr.policy.set'
   | 'service.shutdown'
 
 export interface BrokerRequest {

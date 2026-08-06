@@ -76,13 +76,7 @@ onMounted(() => void store.refresh())
             <tr v-for="rule in store.policy?.rules || []" :key="rule.id">
               <td><strong>{{ rule.id }}</strong><span class="secondary">{{ rule.name }}</span></td>
               <td>{{ rule.severity }}</td>
-              <td>
-                <select :value="rule.mode" :aria-label="`Mode for ${rule.id}`" @change="store.setRuleMode(rule.id, ($event.target as HTMLSelectElement).value as any)">
-                  <option value="disabled">Disabled</option>
-                  <option value="audit">Audit</option>
-                  <option v-if="rule.blockSupported" value="block">Block</option>
-                </select>
-              </td>
+              <td><span :class="['state', rule.mode === 'block' ? 'active' : rule.mode === 'audit' ? 'degraded' : 'unsupported']">{{ rule.mode }}</span></td>
               <td>{{ rule.response }}</td>
             </tr>
           </tbody>
@@ -116,7 +110,7 @@ onMounted(() => void store.refresh())
 .error-band, .posture-band, .severity-strip, .data-section { border: 1px solid #2b394b; background: #111a28; }
 .error-band { display: flex; align-items: center; gap: 14px; padding: 10px 14px; border-left: 3px solid #d15b64; }
 .error-band span { flex: 1; color: #aeb9c7; overflow-wrap: anywhere; }
-button, select { min-height: 32px; border: 1px solid #3a5268; background: #15283a; color: #dbeaf4; cursor: pointer; }
+button { min-height: 32px; border: 1px solid #3a5268; background: #15283a; color: #dbeaf4; cursor: pointer; }
 button { padding: 0 12px; }
 button:disabled { cursor: default; opacity: .45; }
 .posture-band { min-height: 92px; display: grid; grid-template-columns: minmax(180px, 1fr) minmax(420px, 2fr) auto; align-items: center; gap: 24px; padding: 14px 18px; border-left: 3px solid #2eb67d; }

@@ -613,8 +613,6 @@ async function dispatch(request: BrokerRequest): Promise<any> {
       return requireEdrRuntime().getFindings(Math.max(1, Math.min(1000, Number(request.params?.limit) || 200)))
     case 'edr.policy.get':
       return requireEdrRuntime().getPolicy()
-    case 'edr.policy.set':
-      return requireEdrRuntime().setPolicy(request.params?.policy)
     case 'service.shutdown':
       setTimeout(() => quitRuntime(), 50)
       return { stopping: true }
@@ -748,15 +746,17 @@ export async function startSystemBroker(): Promise<void> {
     if (packaged) {
       const cacheRestore = restoreCachedPolicyFromSource()
       if (cacheRestore.error) console.warn('[broker] policy source cache restore failed:', cacheRestore.error)
+      if (cacheRestore.edrPolicy) requireEdrRuntime().setPolicy(cacheRestore.edrPolicy)
       loadAndRestore(true)
     }
   } catch (error: any) {
     console.error('[broker] startup restore failed:', error?.message || error)
   }
-  startPolicySource(async (policy) => {
+  startPolicySource(async (policy, signedEdrPolicy) => {
     const { addon, kernel } = requireKernel()
     const result = applyPolicyToKernel(addon, policy)
     if (!result.success) throw new Error(result.error || 'POLICY_SOURCE_APPLY_FAILED')
+    if (signedEdrPolicy) requireEdrRuntime().setPolicy(signedEdrPolicy)
     invalidateFileVerdicts()
     kernel.sendContentHeartbeat?.(policy.policyGeneration)
     addonDebugLog('broker', `central policy applied generation=${policy.policyGeneration}`)

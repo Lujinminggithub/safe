@@ -8,7 +8,7 @@ const root = resolve(__dirname, '..')
 const electronRoot = join(root, 'src', 'electron')
 const outputRoot = join(electronRoot, '.edr-response-coordinator-test-build')
 const compiler = join(electronRoot, 'node_modules', 'typescript', 'bin', 'tsc')
-const sources = ['edr_types.ts', 'edr_response_store.ts', 'edr_response_coordinator.ts'].map((name) => join(electronRoot, 'main', 'modules', name))
+const sources = ['edr_types.ts', 'edr_engine.ts', 'edr_response_store.ts', 'edr_response_coordinator.ts'].map((name) => join(electronRoot, 'main', 'modules', name))
 
 function compile() {
   rmSync(outputRoot, { recursive: true, force: true })
@@ -27,7 +27,7 @@ function incident() {
 }
 function request(id = 'response-1', overrides = {}) {
   return { schemaVersion: 1, responseId: id, incidentId: 'incident-1', findingId: 'finding-1', action: 'isolate_network', policyGeneration: 7,
-    requestedAtMs: 2000, requestedBy: 'rule_engine', target: { managementEndpointCount: 2 }, ...overrides }
+    requestedAtMs: 2000, requestedBy: 'rule_engine', target: { managementEndpointCount: 1 }, ...overrides }
 }
 
 async function main() {
@@ -36,13 +36,23 @@ async function main() {
     compile()
     const { EdrResponseStore } = require(join(outputRoot, 'edr_response_store.js'))
     const { EdrResponseCoordinator } = require(join(outputRoot, 'edr_response_coordinator.js'))
+    const { createDefaultEdrPolicy } = require(join(outputRoot, 'edr_engine.js'))
+    const policy = createDefaultEdrPolicy()
+    policy.policyGeneration = 7
+    policy.managementEndpoints.push({ id: 'management-test', purpose: 'management', family: 'ipv4', address: '203.0.113.10',
+      prefixLength: 32, protocol: 'tcp', port: 443, expiresAtMs: policy.expiresAtMs })
+    const networkRule = policy.rules.find((item) => item.id === 'EDR-NET-001')
+    networkRule.mode = 'block'
+    networkRule.authorizedActions = ['isolate_network']
+    const networkAuthorization = policy.responseAuthorizations.find((item) => item.ruleId === 'EDR-NET-001')
+    networkAuthorization.actions = ['isolate_network']
     let calls = 0
     const audits = []
     const findings = new Map([['finding-1', finding()]])
     const incidents = new Map([['incident-1', incident()]])
     const store = new EdrResponseStore(join(storageRoot, 'ok'))
     const coordinator = new EdrResponseCoordinator({
-      store, getPolicy: () => ({ policyGeneration: 7 }), getIncident: (id) => incidents.get(id), getFinding: (id) => findings.get(id),
+      store, getPolicy: () => policy, getIncident: (id) => incidents.get(id), getFinding: (id) => findings.get(id),
       getCapabilities: () => [{ id: 'network_isolation', state: 'active' }],
       execute: async () => { calls++; return { isolated: true } }, audit: (value) => audits.push(value), sleep: async () => {},
     })
@@ -64,7 +74,7 @@ async function main() {
     let attempts = 0
     const retryStore = new EdrResponseStore(join(storageRoot, 'retry'))
     const retry = new EdrResponseCoordinator({
-      store: retryStore, getPolicy: () => ({ policyGeneration: 7 }), getIncident: () => incident(), getFinding: () => finding(),
+      store: retryStore, getPolicy: () => policy, getIncident: () => incident(), getFinding: () => finding(),
       getCapabilities: () => [{ id: 'network_isolation', state: 'active' }],
       execute: async () => { attempts++; throw new Error('TRANSIENT') }, audit: () => {}, sleep: async () => {}, maxAttempts: 3,
     })

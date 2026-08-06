@@ -16,7 +16,6 @@ declare global {
         getStatus: () => Promise<any>
         getFindings: (limit?: number) => Promise<any[]>
         getPolicy: () => Promise<any>
-        setPolicy: (policy: any) => Promise<any>
       }
       security: {
         onAlert: (callback: (data: any) => void) => () => void

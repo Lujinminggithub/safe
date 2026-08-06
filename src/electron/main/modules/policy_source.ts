@@ -5,6 +5,8 @@ import { request as httpsRequest } from 'node:https'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { URL } from 'node:url'
 import { getPersistedPolicy, normalizePolicy, persistPolicyFromSource, validatePolicy } from './policy_store'
+import { EdrEngine } from './edr_engine'
+import type { EdrPolicy } from './edr_types'
 import { runtimePath } from './runtime'
 
 export interface PolicySourceConfig {
@@ -29,6 +31,7 @@ export interface SignedPolicyEnvelope {
   issuedAt: string
   expiresAt?: string
   policy: any
+  edrPolicy?: EdrPolicy
   signature: string
 }
 
@@ -47,7 +50,7 @@ export interface PolicySourceStatus {
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 let timer: ReturnType<typeof setTimeout> | null = null
 let sourceConfig: PolicySourceConfig | null = null
-let applyPolicyCallback: ((policy: any) => Promise<void>) | null = null
+let applyPolicyCallback: ((policy: any, edrPolicy?: EdrPolicy) => Promise<void>) | null = null
 const status: PolicySourceStatus = {
   enabled: false,
   running: false,
@@ -86,7 +89,16 @@ function signedPayload(envelope: SignedPolicyEnvelope): Buffer {
     issuedAt: envelope.issuedAt,
     expiresAt: envelope.expiresAt,
     policy: envelope.policy,
+    ...(envelope.edrPolicy === undefined ? {} : { edrPolicy: envelope.edrPolicy }),
   }), 'utf8')
+}
+
+function normalizeEnvelopeEdrPolicy(envelope: SignedPolicyEnvelope): EdrPolicy | undefined {
+  if (envelope.edrPolicy === undefined) return undefined
+  if (Number(envelope.edrPolicy?.policyGeneration) !== envelope.policyGeneration) {
+    throw new Error('POLICY_SOURCE_EDR_GENERATION_MISMATCH')
+  }
+  return new EdrEngine({ policy: envelope.edrPolicy }).getPolicy()
 }
 
 function validateEnvelope(envelope: any, config: PolicySourceConfig): SignedPolicyEnvelope {
@@ -106,6 +118,7 @@ function validateEnvelope(envelope: any, config: PolicySourceConfig): SignedPoli
   }
   const policyErrors = validatePolicy(envelope.policy)
   if (policyErrors.length) throw new Error(`POLICY_SOURCE_POLICY_INVALID:${policyErrors.join(';')}`)
+  normalizeEnvelopeEdrPolicy(envelope as SignedPolicyEnvelope)
   if (!existsSync(config.publicKeyPath)) throw new Error('POLICY_SOURCE_PUBLIC_KEY_MISSING')
   const publicKey = createPublicKey(readFileSync(config.publicKeyPath))
   const algorithm = publicKey.asymmetricKeyType === 'ed25519' ? null : 'RSA-SHA256'
@@ -215,7 +228,7 @@ function fetchEnvelope(config: PolicySourceConfig): Promise<any> {
   })
 }
 
-export function restoreCachedPolicyFromSource(): { restored: boolean; generation?: number; error?: string } {
+export function restoreCachedPolicyFromSource(): { restored: boolean; generation?: number; edrPolicy?: EdrPolicy; error?: string } {
   try {
     sourceConfig = loadConfig()
     status.enabled = !!sourceConfig
@@ -224,7 +237,7 @@ export function restoreCachedPolicyFromSource(): { restored: boolean; generation
     const envelope = validateEnvelope(document.envelope, sourceConfig)
     const result = persistPolicyFromSource(normalizePolicy(envelope.policy))
     status.lastGeneration = envelope.policyGeneration
-    return { restored: result.changed, generation: envelope.policyGeneration }
+    return { restored: result.changed, generation: envelope.policyGeneration, edrPolicy: normalizeEnvelopeEdrPolicy(envelope) }
   } catch (error: any) {
     status.lastError = error?.message || String(error)
     return { restored: false, error: status.lastError || undefined }
@@ -240,6 +253,7 @@ export async function refreshPolicySource(): Promise<PolicySourceStatus> {
     const raw = await fetchEnvelope(sourceConfig)
     const envelope = validateEnvelope(raw, sourceConfig)
     const normalized = normalizePolicy(envelope.policy)
+    const normalizedEdrPolicy = normalizeEnvelopeEdrPolicy(envelope)
     const current = getPersistedPolicy()
     if (normalized.policyGeneration < current.policyGeneration) {
       throw new Error(`POLICY_ROLLBACK_REJECTED:${normalized.policyGeneration}<${current.policyGeneration}`)
@@ -249,7 +263,7 @@ export async function refreshPolicySource(): Promise<PolicySourceStatus> {
       throw new Error(`POLICY_GENERATION_CONFLICT:${normalized.policyGeneration}`)
     }
     if (normalized.policyGeneration > current.policyGeneration && applyPolicyCallback) {
-      await applyPolicyCallback(normalized)
+      await applyPolicyCallback(normalized, normalizedEdrPolicy)
     }
     persistPolicyFromSource(normalized)
     atomicWrite(cachePath(), { version: 1, receivedAt: new Date().toISOString(), envelope })
@@ -272,7 +286,7 @@ function scheduleNext(): void {
   timer.unref?.()
 }
 
-export function startPolicySource(callback: (policy: any) => Promise<void>): void {
+export function startPolicySource(callback: (policy: any, edrPolicy?: EdrPolicy) => Promise<void>): void {
   if (status.running) return
   applyPolicyCallback = callback
   try {

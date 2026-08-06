@@ -5,6 +5,9 @@ export type EdrSeverity = 'info' | 'low' | 'medium' | 'high' | 'critical'
 export type EdrRuleMode = 'disabled' | 'audit' | 'block'
 export type EdrResponse = 'observe' | 'alert' | 'block_operation' | 'quarantine' | 'isolate_network'
 export type EdrProcessState = 'running' | 'exited'
+export type EdrRuleFailureMode = 'audit' | 'fail_closed'
+export type EdrNetworkFamily = 'ipv4' | 'ipv6'
+export type EdrNetworkProtocol = 'any' | 'tcp' | 'udp'
 
 export const EDR_RESPONSE_ACTIONS = [
   'suspend_process_tree',
@@ -185,30 +188,65 @@ export interface EdrCheckpoint {
 
 export interface EdrRuleException {
   id: string
+  expiresAtMs?: number
   processNames?: string[]
   imagePathPrefixes?: string[]
   publishers?: string[]
   sha256?: string[]
   parentProcessNames?: string[]
+  parentImagePathPrefixes?: string[]
+  parentPublishers?: string[]
+  userSids?: string[]
+  sessionIds?: number[]
+  commandLinePredicates?: string[]
+  targetPrefixes?: string[]
 }
 
 export interface EdrRuleConfig {
   id: string
   name: string
+  version: number
   enabled: boolean
   mode: EdrRuleMode
   severity: EdrSeverity
   response: EdrResponse
   blockSupported: boolean
+  requiredCapabilities: string[]
+  failureMode: EdrRuleFailureMode
+  authorizedActions: EdrResponseAction[]
   exceptions: EdrRuleException[]
+}
+
+export interface EdrManagementEndpoint {
+  id: string
+  purpose: 'policy_source' | 'audit_sink' | 'management'
+  family: EdrNetworkFamily
+  address: string
+  prefixLength: number
+  protocol: EdrNetworkProtocol
+  port: number
+  expiresAtMs: number
+}
+
+export interface EdrResponseAuthorization {
+  ruleId: string
+  actions: EdrResponseAction[]
+  maxProcessTreeTargets: number
+  deadlineMs: number
+  requireManagementBypass: boolean
 }
 
 export interface EdrPolicy {
   schemaVersion: number
   policyGeneration: number
+  rulePackVersion: string
+  issuedAtMs: number
+  expiresAtMs: number
   ransomwareWindowMs: number
   ransomwareDistinctFileThreshold: number
   incidentCooldownMs: number
+  managementEndpoints: EdrManagementEndpoint[]
+  responseAuthorizations: EdrResponseAuthorization[]
   rules: EdrRuleConfig[]
 }
 

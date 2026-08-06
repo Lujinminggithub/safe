@@ -152,9 +152,6 @@ export function registerHandlers(): void {
     limit: Math.max(1, Math.min(1000, Number(limit) || 200)),
   }))
   ipcMain.handle('edr:get-policy', () => requestBroker('edr.policy.get'))
-  ipcMain.handle('edr:set-policy', (_event, policy: any) => requestBroker('edr.policy.set', {
-    policy,
-  }))
 
   ipcMain.handle('dlp:get-status', async () => {
     let brokerError: string | null = null

@@ -3,7 +3,7 @@ import { EdrResponseStore } from './edr_response_store'
 
 export interface EdrResponseDependencies {
   store: EdrResponseStore
-  getPolicy: () => Pick<EdrPolicy, 'policyGeneration'>
+  getPolicy: () => Pick<EdrPolicy, 'policyGeneration' | 'rules' | 'responseAuthorizations' | 'managementEndpoints'>
   getIncident: (id: string) => EdrIncident | undefined
   getFinding: (id: string) => EdrFinding | undefined
   getCapabilities: () => Array<Pick<EdrCapability, 'id' | 'state'>>
@@ -76,7 +76,8 @@ export class EdrResponseCoordinator {
   private validate(request: EdrResponseRequest): string {
     if (request?.schemaVersion !== EDR_SCHEMA_VERSION || !request.responseId || !request.incidentId || !request.findingId) return 'EDR_RESPONSE_REQUEST_INVALID'
     if (!['signed_policy', 'rule_engine', 'recovery'].includes(request.requestedBy)) return 'EDR_RESPONSE_SOURCE_UNTRUSTED'
-    if (request.policyGeneration !== this.dependencies.getPolicy().policyGeneration) return 'EDR_POLICY_GENERATION_MISMATCH'
+    const policy = this.dependencies.getPolicy()
+    if (request.policyGeneration !== policy.policyGeneration) return 'EDR_POLICY_GENERATION_MISMATCH'
     const finding = this.dependencies.getFinding(request.findingId)
     const incident = this.dependencies.getIncident(request.incidentId)
     if (!finding) return 'EDR_FINDING_NOT_FOUND'
@@ -84,11 +85,29 @@ export class EdrResponseCoordinator {
     if (request.target.selfProtected === true) return 'EDR_RESPONSE_SELF_PROTECTED'
     if (typeof request.target.pid === 'number' && typeof request.target.createTimeMs === 'number' &&
         finding.processKey !== `${Math.trunc(request.target.pid)}:${Math.trunc(request.target.createTimeMs)}`) return 'EDR_PROCESS_INSTANCE_MISMATCH'
+    if (!this.policyAuthorizes(policy, finding, request)) return 'EDR_RESPONSE_ACTION_NOT_AUTHORIZED'
     if (!this.actionAllowed(request.action, finding.response, request.requestedBy)) return 'EDR_RESPONSE_ACTION_NOT_ALLOWED'
     const capabilityId = CAPABILITIES[request.action]
     if (capabilityId && !this.dependencies.getCapabilities().some((item) => item.id === capabilityId && item.state === 'active')) return 'EDR_RESPONSE_CAPABILITY_UNAVAILABLE'
-    if (request.action === 'isolate_network' && Number(request.target.managementEndpointCount || 0) < 1) return 'EDR_MANAGEMENT_BYPASS_REQUIRED'
+    if (request.action === 'isolate_network') {
+      const authorization = policy.responseAuthorizations.find((item) => item.ruleId === finding.ruleId)
+      if (authorization?.requireManagementBypass && (!policy.managementEndpoints.length ||
+          Number(request.target.managementEndpointCount || 0) !== policy.managementEndpoints.length)) return 'EDR_MANAGEMENT_BYPASS_REQUIRED'
+    }
     return ''
+  }
+
+  private policyAuthorizes(
+    policy: Pick<EdrPolicy, 'rules' | 'responseAuthorizations'>,
+    finding: EdrFinding,
+    request: EdrResponseRequest,
+  ): boolean {
+    const rule = policy.rules.find((item) => item.id === finding.ruleId)
+    const authorization = policy.responseAuthorizations.find((item) => item.ruleId === finding.ruleId)
+    if (!rule?.enabled || rule.mode !== 'block' || !authorization) return false
+    if (!rule.authorizedActions.includes(request.action) || !authorization.actions.includes(request.action)) return false
+    const processTargetCount = Number(request.target.processTargetCount || 1)
+    return Number.isInteger(processTargetCount) && processTargetCount >= 1 && processTargetCount <= authorization.maxProcessTreeTargets
   }
 
   private actionAllowed(action: EdrResponseAction, configured: EdrFinding['response'], source: EdrResponseRequest['requestedBy']): boolean {

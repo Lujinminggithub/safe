@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { EdrFinding, EdrPolicy } from './edr_types'
-import { EdrEngine } from './edr_engine'
+import { createDefaultEdrPolicy, EdrEngine } from './edr_engine'
 
 export class EdrStore {
   private readonly journalPath: string
@@ -71,16 +71,22 @@ export class EdrStore {
     const paths = [this.policyPath, this.policyBackupPath]
     const existing = paths.filter(existsSync)
     if (!existing.length) return undefined
-    const valid: Array<{ path: string; policy: EdrPolicy }> = []
+    const valid: Array<{ path: string; policy: EdrPolicy; migrated: boolean }> = []
     for (const path of existing) {
       try {
-        const policy = new EdrEngine({ policy: JSON.parse(readFileSync(path, 'utf8')) as EdrPolicy }).getPolicy()
-        valid.push({ path, policy })
+        const normalized = this.migrateLegacyPolicy(JSON.parse(readFileSync(path, 'utf8')))
+        const policy = new EdrEngine({ policy: normalized.policy }).getPolicy()
+        valid.push({ path, policy, migrated: normalized.migrated })
       } catch {}
     }
     if (!valid.length) throw new Error('EDR_POLICY_CORRUPT')
     valid.sort((left, right) => right.policy.policyGeneration - left.policy.policyGeneration)
-    if (valid[0].path !== this.policyPath || valid.length !== existing.length) this.policyLoadWarning = 'Recovered EDR policy from a valid redundant copy'
+    if (valid[0].migrated) {
+      this.policyLoadWarning = 'Migrated legacy EDR policy to the signed response contract'
+      this.savePolicy(valid[0].policy)
+    } else if (valid[0].path !== this.policyPath || valid.length !== existing.length) {
+      this.policyLoadWarning = 'Recovered EDR policy from a valid redundant copy'
+    }
     return valid[0].policy
   }
 
@@ -138,5 +144,50 @@ export class EdrStore {
 
   private digest(value: unknown): string {
     return createHash('sha256').update(JSON.stringify(value), 'utf8').digest('hex')
+  }
+
+  private migrateLegacyPolicy(value: any): { policy: EdrPolicy; migrated: boolean } {
+    const defaults = createDefaultEdrPolicy()
+    const expectedRuleIds = new Set(defaults.rules.map((rule) => rule.id))
+    const legacy = value?.schemaVersion === 1 && Number.isInteger(value?.policyGeneration) && value.policyGeneration > 0 &&
+      Number.isFinite(value?.ransomwareWindowMs) && Number.isFinite(value?.ransomwareDistinctFileThreshold) &&
+      Number.isFinite(value?.incidentCooldownMs) && Array.isArray(value?.rules) && value.rules.length === defaults.rules.length &&
+      value.rulePackVersion === undefined && value.issuedAtMs === undefined && value.expiresAtMs === undefined &&
+      value.managementEndpoints === undefined && value.responseAuthorizations === undefined &&
+      value.rules.every((rule: any) => rule && expectedRuleIds.has(rule.id) && typeof rule.name === 'string' &&
+        typeof rule.enabled === 'boolean' && typeof rule.mode === 'string' && typeof rule.severity === 'string' &&
+        typeof rule.response === 'string' && Array.isArray(rule.exceptions) && rule.version === undefined &&
+        rule.requiredCapabilities === undefined && rule.failureMode === undefined && rule.authorizedActions === undefined) &&
+      new Set(value.rules.map((rule: any) => rule.id)).size === defaults.rules.length
+    if (!legacy) return { policy: value as EdrPolicy, migrated: false }
+
+    const legacyRules = new Map(value.rules.map((rule: any) => [rule.id, rule]))
+    const rules = defaults.rules.map((fallback) => ({
+      ...fallback,
+      ...(legacyRules.get(fallback.id) || {}),
+      version: fallback.version,
+      requiredCapabilities: fallback.requiredCapabilities,
+      failureMode: fallback.failureMode,
+      authorizedActions: fallback.authorizedActions,
+    }))
+    return {
+      migrated: true,
+      policy: {
+        ...defaults,
+        ...value,
+        rulePackVersion: defaults.rulePackVersion,
+        issuedAtMs: defaults.issuedAtMs,
+        expiresAtMs: defaults.expiresAtMs,
+        managementEndpoints: [],
+        responseAuthorizations: rules.map((rule) => ({
+          ruleId: rule.id,
+          actions: [...rule.authorizedActions],
+          maxProcessTreeTargets: 256,
+          deadlineMs: 30_000,
+          requireManagementBypass: rule.authorizedActions.includes('isolate_network'),
+        })),
+        rules,
+      },
+    }
   }
 }

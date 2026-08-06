@@ -111,6 +111,8 @@ async function main() {
   }
   const edrPolicy = await request(JSON.stringify({ version: 1, id: 'edr-policy', method: 'edr.policy.get' }))
   if (!edrPolicy.success || edrPolicy.result?.schemaVersion !== 1) throw new Error('EDR policy request failed')
+  const edrPolicyMutation = await request(JSON.stringify({ version: 1, id: 'edr-policy-set', method: 'edr.policy.set', params: { policy: edrPolicy.result } }))
+  if (edrPolicyMutation.success || edrPolicyMutation.error !== 'BROKER_METHOD_NOT_ALLOWED') throw new Error('EDR policy mutation remained exposed')
   const edrClear = await request(JSON.stringify({ version: 1, id: 'edr-clear', method: 'edr.findings.clear' }))
   if (edrClear.success || edrClear.error !== 'BROKER_METHOD_NOT_ALLOWED') throw new Error('EDR finding deletion remained exposed')
 

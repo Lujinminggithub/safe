@@ -12,6 +12,7 @@ import {
   type EdrSeverity,
   type EdrStatus,
 } from './edr_types'
+import { isIP } from 'node:net'
 
 export interface EdrEngineOptions {
   maxProcesses?: number
@@ -49,30 +50,72 @@ const RULE_BY_ID = new Map(RULE_DEFINITIONS.map((rule) => [rule.id, rule]))
 const SEVERITIES = new Set(['info', 'low', 'medium', 'high', 'critical'])
 const MODES = new Set(['disabled', 'audit', 'block'])
 const RESPONSES = new Set(['observe', 'alert', 'block_operation', 'quarantine', 'isolate_network'])
+const RESPONSE_ACTIONS = new Set(['suspend_process_tree', 'terminate_process_tree', 'isolate_network', 'quarantine_file', 'rollback_persistence', 'release_network'])
+const CAPABILITY_ID = /^[a-z][a-z0-9_]{0,63}$/
+const RULE_PACK_VERSION = /^\d+\.\d+\.\d+$/
+const MAX_POLICY_LIFETIME_MS = 366 * 24 * 60 * 60 * 1000
+
+function defaultRequiredCapabilities(id: string): string[] {
+  if (id === 'EDR-RANSOM-001') return ['file_sensor']
+  if (id === 'EDR-EXFIL-001') return ['file_sensor', 'network_sensor']
+  if (id === 'EDR-NET-001') return ['network_sensor']
+  if (id === 'EDR-DEF-001') return ['registry_sensor']
+  return ['process_snapshot']
+}
+
+function defaultAuthorizedActions(id: string): EdrRuleConfig['authorizedActions'] {
+  if (id === 'EDR-RANSOM-001') return ['suspend_process_tree', 'quarantine_file', 'isolate_network']
+  if (id === 'EDR-EXFIL-001' || id === 'EDR-NET-001') return ['isolate_network']
+  return []
+}
 
 export function createDefaultEdrPolicy(): EdrPolicy {
+  const issuedAtMs = Date.now()
   const rule = (
     id: string,
     name: string,
     severity: EdrRuleConfig['severity'],
     mode: EdrRuleConfig['mode'] = 'audit',
     response: EdrRuleConfig['response'] = 'alert',
-  ): EdrRuleConfig => ({ id, name, severity, mode, response, blockSupported: Boolean(RULE_BY_ID.get(id as any)?.blockSupported), enabled: true, exceptions: [] })
+  ): EdrRuleConfig => ({
+    id,
+    name,
+    version: 1,
+    severity,
+    mode,
+    response,
+    blockSupported: Boolean(RULE_BY_ID.get(id as any)?.blockSupported),
+    enabled: true,
+    requiredCapabilities: defaultRequiredCapabilities(id),
+    failureMode: 'audit',
+    authorizedActions: defaultAuthorizedActions(id),
+    exceptions: [],
+  })
+  const rules = RULE_DEFINITIONS.map((definition) => rule(
+    definition.id,
+    definition.name,
+    definition.severity,
+    'audit',
+    'alert',
+  ))
   return {
     schemaVersion: EDR_SCHEMA_VERSION,
     policyGeneration: 1,
+    rulePackVersion: '1.0.0',
+    issuedAtMs,
+    expiresAtMs: issuedAtMs + MAX_POLICY_LIFETIME_MS,
     ransomwareWindowMs: 10_000,
     ransomwareDistinctFileThreshold: 20,
     incidentCooldownMs: 30_000,
-    rules: [
-      ...RULE_DEFINITIONS.map((definition) => rule(
-        definition.id,
-        definition.name,
-        definition.severity,
-        'audit',
-        'alert',
-      )),
-    ],
+    managementEndpoints: [],
+    responseAuthorizations: rules.map((item) => ({
+      ruleId: item.id,
+      actions: [...item.authorizedActions],
+      maxProcessTreeTargets: 256,
+      deadlineMs: 30_000,
+      requireManagementBypass: item.authorizedActions.includes('isolate_network'),
+    })),
+    rules,
   }
 }
 
@@ -441,10 +484,20 @@ export class EdrEngine {
   }
 
   private normalizePolicy(policy: EdrPolicy): EdrPolicy {
-    if (!policy || typeof policy !== 'object' || policy.schemaVersion !== EDR_SCHEMA_VERSION ||
+    if (!policy || typeof policy !== 'object') throw new Error('EDR_POLICY_INVALID')
+    if (Number.isFinite(policy.issuedAtMs) && Number.isFinite(policy.expiresAtMs) && policy.expiresAtMs <= policy.issuedAtMs) {
+      throw new Error('EDR_POLICY_VALIDITY_INVALID')
+    }
+    if (Number.isFinite(policy.expiresAtMs) && policy.expiresAtMs <= Date.now()) throw new Error('EDR_POLICY_EXPIRED')
+    if (policy.schemaVersion !== EDR_SCHEMA_VERSION ||
         !Number.isInteger(policy.policyGeneration) || policy.policyGeneration < 1 ||
+        typeof policy.rulePackVersion !== 'string' || !RULE_PACK_VERSION.test(policy.rulePackVersion) ||
+        !Number.isFinite(policy.issuedAtMs) || policy.issuedAtMs <= 0 ||
+        !Number.isFinite(policy.expiresAtMs) || policy.expiresAtMs <= policy.issuedAtMs ||
+        policy.expiresAtMs - policy.issuedAtMs > MAX_POLICY_LIFETIME_MS ||
         !Number.isFinite(policy.ransomwareWindowMs) || !Number.isFinite(policy.ransomwareDistinctFileThreshold) ||
-        !Number.isFinite(policy.incidentCooldownMs) || !Array.isArray(policy.rules)) {
+        !Number.isFinite(policy.incidentCooldownMs) || !Array.isArray(policy.rules) ||
+        !Array.isArray(policy.managementEndpoints) || !Array.isArray(policy.responseAuthorizations)) {
       throw new Error('EDR_POLICY_INVALID')
     }
     if (policy.rules.length !== RULE_DEFINITIONS.length) throw new Error('EDR_POLICY_INVALID')
@@ -454,27 +507,98 @@ export class EdrEngine {
       seen.add(input.id)
       const definition = RULE_BY_ID.get(input.id as any)
       if (!definition || typeof input.name !== 'string' || typeof input.enabled !== 'boolean' ||
+          !Number.isInteger(input.version) || input.version < 1 || input.version > 0xffff ||
           !MODES.has(input.mode) || !SEVERITIES.has(input.severity) || !RESPONSES.has(input.response) ||
-          !Array.isArray(input.exceptions)) throw new Error('EDR_POLICY_INVALID')
+          !Array.isArray(input.requiredCapabilities) || input.requiredCapabilities.length > 16 ||
+          input.requiredCapabilities.some((item) => typeof item !== 'string' || !CAPABILITY_ID.test(item)) ||
+          !['audit', 'fail_closed'].includes(input.failureMode) ||
+          !Array.isArray(input.authorizedActions) || input.authorizedActions.length > 6 ||
+          input.authorizedActions.some((item) => !RESPONSE_ACTIONS.has(item)) ||
+          new Set(input.authorizedActions).size !== input.authorizedActions.length ||
+          !Array.isArray(input.exceptions) || input.exceptions.length > 128) throw new Error('EDR_POLICY_INVALID')
       if (input.mode === 'block' && !definition.blockSupported) throw new Error(`EDR_POLICY_BLOCK_UNSUPPORTED:${input.id}`)
       const exceptions = input.exceptions.map((exception) => {
-        if (!exception || typeof exception.id !== 'string' || !exception.id) throw new Error('EDR_POLICY_INVALID')
-        for (const field of ['processNames', 'imagePathPrefixes', 'publishers', 'sha256', 'parentProcessNames'] as const) {
-          const value = exception[field]
-          if (value !== undefined && (!Array.isArray(value) || value.some((item) => typeof item !== 'string'))) throw new Error('EDR_POLICY_INVALID')
+        if (!exception || typeof exception.id !== 'string' || !exception.id || exception.id.length > 128 ||
+            (exception.expiresAtMs !== undefined && (!Number.isFinite(exception.expiresAtMs) || exception.expiresAtMs <= policy.issuedAtMs))) {
+          throw new Error('EDR_POLICY_INVALID')
         }
+        let constraints = 0
+        for (const field of ['processNames', 'imagePathPrefixes', 'publishers', 'sha256', 'parentProcessNames',
+          'parentImagePathPrefixes', 'parentPublishers', 'userSids', 'commandLinePredicates', 'targetPrefixes'] as const) {
+          const value = exception[field]
+          if (value !== undefined && (!Array.isArray(value) || value.length > 64 || value.some((item) => typeof item !== 'string' || !item || item.length > 2048))) {
+            throw new Error('EDR_POLICY_INVALID')
+          }
+          if (value?.length) constraints++
+        }
+        if (exception.sessionIds !== undefined && (!Array.isArray(exception.sessionIds) || exception.sessionIds.length > 64 ||
+            exception.sessionIds.some((item) => !Number.isInteger(item) || item < 0 || item > 0xffffffff))) throw new Error('EDR_POLICY_INVALID')
+        if (exception.sessionIds?.length) constraints++
+        if (constraints < 2) throw new Error(`EDR_POLICY_EXCEPTION_TOO_BROAD:${exception.id}`)
         return structuredClone(exception)
       })
-      return { ...structuredClone(input), blockSupported: definition.blockSupported, exceptions }
+      return {
+        ...structuredClone(input),
+        blockSupported: definition.blockSupported,
+        requiredCapabilities: [...new Set(input.requiredCapabilities)],
+        authorizedActions: [...input.authorizedActions],
+        exceptions,
+      }
     })
     if (seen.size !== RULE_DEFINITIONS.length || RULE_DEFINITIONS.some((definition) => !seen.has(definition.id))) throw new Error('EDR_POLICY_INVALID')
+    const managementEndpoints = this.normalizeManagementEndpoints(policy)
+    const responseAuthorizations = this.normalizeResponseAuthorizations(policy, rules)
     return {
       ...structuredClone(policy),
       ransomwareWindowMs: Math.max(1_000, Math.min(60_000, Math.trunc(policy.ransomwareWindowMs))),
       ransomwareDistinctFileThreshold: Math.max(3, Math.min(10_000, Math.trunc(policy.ransomwareDistinctFileThreshold))),
       incidentCooldownMs: Math.max(1_000, Math.min(10 * 60_000, Math.trunc(policy.incidentCooldownMs))),
+      managementEndpoints,
+      responseAuthorizations,
       rules,
     }
+  }
+
+  private normalizeManagementEndpoints(policy: EdrPolicy): EdrPolicy['managementEndpoints'] {
+    if (policy.managementEndpoints.length > 64) throw new Error('EDR_POLICY_MANAGEMENT_ENDPOINT_INVALID')
+    const seen = new Set<string>()
+    return policy.managementEndpoints.map((endpoint) => {
+      const ipVersion = typeof endpoint?.address === 'string' ? isIP(endpoint.address) : 0
+      const expectedVersion = endpoint?.family === 'ipv4' ? 4 : endpoint?.family === 'ipv6' ? 6 : 0
+      const maxPrefix = expectedVersion === 4 ? 32 : 128
+      if (!endpoint || typeof endpoint.id !== 'string' || !endpoint.id || endpoint.id.length > 128 || seen.has(endpoint.id) ||
+          !['policy_source', 'audit_sink', 'management'].includes(endpoint.purpose) || ipVersion !== expectedVersion ||
+          !Number.isInteger(endpoint.prefixLength) || endpoint.prefixLength < 0 || endpoint.prefixLength > maxPrefix ||
+          !['any', 'tcp', 'udp'].includes(endpoint.protocol) || !Number.isInteger(endpoint.port) || endpoint.port < 0 || endpoint.port > 65535 ||
+          (endpoint.protocol !== 'any' && endpoint.port === 0) || !Number.isFinite(endpoint.expiresAtMs) ||
+          endpoint.expiresAtMs <= policy.issuedAtMs || endpoint.expiresAtMs > policy.expiresAtMs) {
+        throw new Error('EDR_POLICY_MANAGEMENT_ENDPOINT_INVALID')
+      }
+      seen.add(endpoint.id)
+      return structuredClone(endpoint)
+    })
+  }
+
+  private normalizeResponseAuthorizations(policy: EdrPolicy, rules: EdrRuleConfig[]): EdrPolicy['responseAuthorizations'] {
+    if (policy.responseAuthorizations.length !== rules.length) throw new Error('EDR_POLICY_RESPONSE_AUTHORIZATION_INVALID')
+    const rulesById = new Map(rules.map((rule) => [rule.id, rule]))
+    const seen = new Set<string>()
+    const result = policy.responseAuthorizations.map((authorization) => {
+      const rule = rulesById.get(authorization?.ruleId)
+      if (!authorization || !rule || seen.has(authorization.ruleId) || !Array.isArray(authorization.actions) ||
+          authorization.actions.length > 6 || authorization.actions.some((item) => !RESPONSE_ACTIONS.has(item) || !rule.authorizedActions.includes(item)) ||
+          new Set(authorization.actions).size !== authorization.actions.length ||
+          !Number.isInteger(authorization.maxProcessTreeTargets) || authorization.maxProcessTreeTargets < 1 || authorization.maxProcessTreeTargets > 256 ||
+          !Number.isInteger(authorization.deadlineMs) || authorization.deadlineMs < 100 || authorization.deadlineMs > 30_000 ||
+          typeof authorization.requireManagementBypass !== 'boolean' ||
+          (authorization.actions.includes('isolate_network') && !authorization.requireManagementBypass)) {
+        throw new Error('EDR_POLICY_RESPONSE_AUTHORIZATION_INVALID')
+      }
+      seen.add(authorization.ruleId)
+      return structuredClone(authorization)
+    })
+    if (seen.size !== rules.length) throw new Error('EDR_POLICY_RESPONSE_AUTHORIZATION_INVALID')
+    return result
   }
 
   private normalizePath(value: string): string {

@@ -32,13 +32,13 @@
 - 新建：`scripts/test-edr-policy-contract.js`
 - 扩展：`scripts/test-edr-response-coordinator.js`
 
-- [ ] 先写失败合同，固定规则版本、传感器依赖、响应授权、失败模式、例外范围、管理端点和有界进程树目标。
-- [ ] `EdrPolicy` 增加 `rulePackVersion`、`issuedAtMs`、`expiresAtMs`、`managementEndpoints` 和 `responseAuthorization`；所有数组、字符串、端口、CIDR、TTL、代次及动作组合严格限界。
-- [ ] `EdrRuleConfig` 增加 `version`、`requiredCapabilities`、`failureMode`、`authorizedActions` 和规则专属阈值；阻断模式必须同时满足规则支持、动作授权和能力要求。
-- [ ] 例外必须至少组合两个独立属性，并支持用户 SID、会话、父/子路径与签名、文件哈希、命令谓词、目标族、有效期和例外 ID；拒绝仅文件名例外。
-- [ ] 管理端点在策略验证阶段规范化为 IP family、address、prefix、protocol、port；域名只能由 Broker 解析后生成有到期时间的签名派生策略，不能直接传给内核。
-- [ ] 协调器不再根据 finding 的粗粒度 `response` 推断授权，而是验证当前规则的 `authorizedActions`、目标约束和策略代次。
-- [ ] 运行 `node scripts/test-edr-policy-contract.js`、`node scripts/test-edr-response-coordinator.js`，提交：`feat(edr): authorize rule responses in signed policy`
+- [x] 先写失败合同，固定规则版本、传感器依赖、响应授权、失败模式、例外范围、管理端点和有界进程树目标。
+- [x] `EdrPolicy` 增加 `rulePackVersion`、`issuedAtMs`、`expiresAtMs`、`managementEndpoints` 和 `responseAuthorization`；所有数组、字符串、端口、CIDR、TTL、代次及动作组合严格限界。
+- [x] `EdrRuleConfig` 增加 `version`、`requiredCapabilities`、`failureMode`、`authorizedActions` 和规则专属阈值；阻断模式必须同时满足规则支持、动作授权和能力要求。
+- [x] 例外必须至少组合两个独立属性，并支持用户 SID、会话、父/子路径与签名、文件哈希、命令谓词、目标族、有效期和例外 ID；拒绝仅文件名例外。
+- [x] 管理端点在策略验证阶段规范化为 IP family、address、prefix、protocol、port；域名只能由 Broker 解析后生成有到期时间的签名派生策略，不能直接传给内核。
+- [x] 协调器不再根据 finding 的粗粒度 `response` 推断授权，而是验证当前规则的 `authorizedActions`、目标约束和策略代次。
+- [x] 运行 `node scripts/test-edr-policy-contract.js`、`node scripts/test-edr-response-coordinator.js`，提交：`feat(edr): authorize rule responses in signed policy`
 
 ### 任务 2：建立完整规则目录、默认值与规则健康状态
 

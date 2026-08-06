@@ -23,13 +23,19 @@ function main() {
   const preload = readFileSync(preloadPath, 'utf8')
   const types = readFileSync(typesPath, 'utf8')
   const handlers = readFileSync(handlersPath, 'utf8')
-  for (const method of ['getStatus', 'getFindings', 'getPolicy', 'setPolicy']) {
+  for (const method of ['getStatus', 'getFindings', 'getPolicy']) {
     assert(preload.includes(method), `preload EDR API is missing ${method}`)
     assert(types.includes(method), `renderer EDR type is missing ${method}`)
   }
-  for (const channel of ['edr:get-status', 'edr:get-findings', 'edr:get-policy', 'edr:set-policy']) {
+  for (const channel of ['edr:get-status', 'edr:get-findings', 'edr:get-policy']) {
     assert(handlers.includes(channel), `main IPC handler is missing ${channel}`)
   }
+  assert(!preload.includes('setPolicy:'), 'preload exposes EDR policy mutation')
+  const edrType = types.match(/edr:\s*\{([^}]*)\}/)?.[1] || ''
+  assert(!edrType.includes('setPolicy:'), 'renderer EDR type exposes policy mutation')
+  assert(!handlers.includes("'edr:set-policy'"), 'main IPC exposes EDR policy mutation')
+  assert(!readFileSync(storePath, 'utf8').includes('setRuleMode'), 'renderer store can mutate signed policy')
+  assert(!readFileSync(componentPath, 'utf8').includes('<select'), 'EDR policy table is editable')
   for (const hiddenApi of ['clearFindings', 'dlp: {', 'audit: {', 'proxy: {']) assert(!preload.includes(hiddenApi), `preload exposes hidden API: ${hiddenApi}`)
   process.stdout.write('EDR UI mode contract passed.\n')
 }

@@ -1,0 +1,124 @@
+const { strict: assert } = require('assert')
+const { mkdtempSync, rmSync, writeFileSync } = require('fs')
+const { tmpdir } = require('os')
+const { join, resolve } = require('path')
+const { spawnSync } = require('child_process')
+
+const root = resolve(__dirname, '..')
+const electronRoot = join(root, 'src', 'electron')
+const outputRoot = join(electronRoot, '.edr-policy-contract-test-build')
+const compiler = join(electronRoot, 'node_modules', 'typescript', 'bin', 'tsc')
+const sources = ['edr_types.ts', 'edr_engine.ts', 'edr_store.ts', 'edr_response_store.ts', 'edr_response_coordinator.ts']
+  .map((name) => join(electronRoot, 'main', 'modules', name))
+
+function compile() {
+  rmSync(outputRoot, { recursive: true, force: true })
+  const result = spawnSync(process.execPath, [compiler, '--target', 'ES2022', '--module', 'commonjs', '--moduleResolution', 'node',
+    '--strict', '--skipLibCheck', '--outDir', outputRoot, ...sources], { cwd: electronRoot, encoding: 'utf8' })
+  if (result.status !== 0) throw new Error(`EDR policy contract compilation failed:\n${result.stdout}${result.stderr}`)
+}
+
+function clone(value) {
+  return JSON.parse(JSON.stringify(value))
+}
+
+async function main() {
+  const storageRoot = mkdtempSync(join(tmpdir(), 'personalsafer-edr-policy-'))
+  try {
+    compile()
+    const { EdrEngine, createDefaultEdrPolicy } = require(join(outputRoot, 'edr_engine.js'))
+    const { EdrResponseStore } = require(join(outputRoot, 'edr_response_store.js'))
+    const { EdrResponseCoordinator } = require(join(outputRoot, 'edr_response_coordinator.js'))
+    const { EdrStore } = require(join(outputRoot, 'edr_store.js'))
+
+    const policy = createDefaultEdrPolicy()
+    assert.match(policy.rulePackVersion, /^\d+\.\d+\.\d+$/)
+    assert(Number.isFinite(policy.issuedAtMs) && policy.issuedAtMs > 0)
+    assert(Number.isFinite(policy.expiresAtMs) && policy.expiresAtMs > policy.issuedAtMs)
+    assert(Array.isArray(policy.managementEndpoints))
+    assert(Array.isArray(policy.responseAuthorizations) && policy.responseAuthorizations.length > 0)
+    assert(policy.rules.every((rule) => Number.isInteger(rule.version) && rule.version > 0))
+    assert(policy.rules.every((rule) => Array.isArray(rule.requiredCapabilities)))
+    assert(policy.rules.every((rule) => Array.isArray(rule.authorizedActions)))
+
+    const oneAttributeException = clone(policy)
+    oneAttributeException.rules[0].exceptions.push({ id: 'unsafe-name-only', processNames: ['trusted.exe'] })
+    assert.throws(() => new EdrEngine({ policy: oneAttributeException }), /EDR_POLICY_EXCEPTION_TOO_BROAD/)
+
+    const badEndpoint = clone(policy)
+    badEndpoint.managementEndpoints.push({
+      id: 'management-test', purpose: 'management', family: 'ipv4', address: '203.0.113.10',
+      prefixLength: 32, protocol: 'tcp', port: 443, expiresAtMs: policy.expiresAtMs,
+    })
+    badEndpoint.managementEndpoints[0].address = 'policy.example.com'
+    assert.throws(() => new EdrEngine({ policy: badEndpoint }), /EDR_POLICY_MANAGEMENT_ENDPOINT_INVALID/)
+
+    const expired = clone(policy)
+    expired.expiresAtMs = expired.issuedAtMs
+    assert.throws(() => new EdrEngine({ policy: expired }), /EDR_POLICY_VALIDITY_INVALID/)
+    const expiredPast = clone(policy)
+    expiredPast.issuedAtMs = Date.now() - 10_000
+    expiredPast.expiresAtMs = Date.now() - 1
+    assert.throws(() => new EdrEngine({ policy: expiredPast }), /EDR_POLICY_EXPIRED/)
+
+    const duplicateAuthorization = clone(policy)
+    duplicateAuthorization.responseAuthorizations.push(clone(duplicateAuthorization.responseAuthorizations[0]))
+    assert.throws(() => new EdrEngine({ policy: duplicateAuthorization }), /EDR_POLICY_RESPONSE_AUTHORIZATION_INVALID/)
+
+    const legacyRoot = join(storageRoot, 'legacy')
+    const legacyPolicy = clone(policy)
+    delete legacyPolicy.rulePackVersion
+    delete legacyPolicy.issuedAtMs
+    delete legacyPolicy.expiresAtMs
+    delete legacyPolicy.managementEndpoints
+    delete legacyPolicy.responseAuthorizations
+    for (const rule of legacyPolicy.rules) {
+      delete rule.version
+      delete rule.requiredCapabilities
+      delete rule.failureMode
+      delete rule.authorizedActions
+    }
+    require('fs').mkdirSync(legacyRoot, { recursive: true })
+    writeFileSync(join(legacyRoot, 'policy.json'), JSON.stringify(legacyPolicy))
+    const legacyStore = new EdrStore(legacyRoot)
+    const migrated = legacyStore.loadPolicy()
+    assert.equal(migrated.rulePackVersion, '1.0.0')
+    assert.match(legacyStore.getPolicyLoadWarning(), /Migrated legacy EDR policy/)
+
+    const finding = {
+      id: 'finding-1', schemaVersion: 1, ruleId: 'EDR-NET-001', ruleName: 'test', severity: 'critical', mode: 'block',
+      response: 'isolate_network', timestampMs: 1000, processKey: '42:1000', pid: 42, processName: 'sample.exe',
+      target: '203.0.113.8:443', summary: 'test', evidence: {}, policyGeneration: policy.policyGeneration,
+    }
+    const incident = {
+      schemaVersion: 1, id: 'incident-1', severity: 'critical', status: 'open', ruleIds: [finding.ruleId], findingIds: [finding.id],
+      processKeys: ['42:1000'], firstSeenMs: 1000, lastSeenMs: 1000, responseIds: [], summary: 'test', evidence: {},
+    }
+    const request = {
+      schemaVersion: 1, responseId: 'response-1', incidentId: incident.id, findingId: finding.id, action: 'isolate_network',
+      policyGeneration: policy.policyGeneration, requestedAtMs: 2000, requestedBy: 'rule_engine',
+      target: { managementEndpointCount: policy.managementEndpoints.length },
+    }
+    const unauthorizedPolicy = clone(policy)
+    const authorization = unauthorizedPolicy.responseAuthorizations.find((item) => item.ruleId === finding.ruleId)
+    authorization.actions = []
+    unauthorizedPolicy.rules.find((item) => item.id === finding.ruleId).authorizedActions = []
+    let calls = 0
+    const coordinator = new EdrResponseCoordinator({
+      store: new EdrResponseStore(storageRoot), getPolicy: () => unauthorizedPolicy,
+      getIncident: () => incident, getFinding: () => finding,
+      getCapabilities: () => [{ id: 'network_isolation', state: 'active' }],
+      execute: async () => { calls++; return { isolated: true } }, audit: () => {}, sleep: async () => {},
+    })
+    const rejected = await coordinator.run(request)
+    assert.equal(rejected.errorCode, 'EDR_RESPONSE_ACTION_NOT_AUTHORIZED')
+    assert.equal(calls, 0)
+
+    process.stdout.write('EDR policy contract tests passed.\n')
+  } finally {
+    rmSync(storageRoot, { recursive: true, force: true })
+    rmSync(outputRoot, { recursive: true, force: true })
+  }
+}
+
+main().catch((error) => { console.error(error); process.exitCode = 1 })

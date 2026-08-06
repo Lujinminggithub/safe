@@ -56,16 +56,5 @@ export const useEdrStore = defineStore('edr', () => {
     }
   }
 
-  async function setRuleMode(ruleId: string, mode: 'disabled' | 'audit' | 'block') {
-    if (!policy.value) return
-    const next = JSON.parse(JSON.stringify(policy.value))
-    next.policyGeneration = Number(next.policyGeneration || 0) + 1
-    const rule = next.rules?.find((item: any) => item.id === ruleId)
-    if (!rule) return
-    rule.mode = mode
-    policy.value = await window.saferAPI.edr.setPolicy(next)
-    await refresh()
-  }
-
-  return { status, findings, policy, loading, error, statusText, refresh, setRuleMode }
+  return { status, findings, policy, loading, error, statusText, refresh }
 })
