@@ -112,7 +112,7 @@ function main() {
       target: 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\PersonalSafer',
       action: 'blocked',
     })
-    assert(findings.some((item) => item.ruleId === 'EDR-DEF-001' && item.mode === 'audit' && item.evidence.operationBlocked === true), 'self-protection result was not represented honestly')
+    assert(findings.some((item) => item.ruleId === 'EDR-DEF-001' && item.mode === 'block' && item.evidence.operationBlocked === true), 'self-protection result was not represented honestly')
 
     for (let i = 0; i < 3; i++) {
       findings = rules.ingest({
@@ -151,9 +151,9 @@ function main() {
     assert(findings.some((item) => item.ruleId === 'EDR-EXFIL-001'), 'sensitive-file network sequence was not detected')
 
     findings = rules.ingest({ schemaVersion: 1, type: 'network_connect', timestampMs: 8_150, processKey: '600:6000', pid: 600, target: '127.0.0.1:443' })
-    assert(!findings.some((item) => item.ruleId === 'EDR-EXFIL-001' || item.ruleId === 'EDR-NET-001'), 'loopback traffic was classified as external')
+    assert(!findings.some((item) => item.ruleId === 'EDR-EXFIL-001' || item.ruleId === 'EDR-C2-001'), 'loopback traffic was classified as external')
     findings = rules.ingest({ schemaVersion: 1, type: 'network_connect', timestampMs: 8_160, processKey: '600:6000', pid: 600, target: 'files.corp.example.com:443', details: { remoteAddress: '10.20.30.40' } })
-    assert(!findings.some((item) => item.ruleId === 'EDR-EXFIL-001' || item.ruleId === 'EDR-NET-001'), 'private remote IP behind an SNI name was classified as external')
+    assert(!findings.some((item) => item.ruleId === 'EDR-EXFIL-001' || item.ruleId === 'EDR-C2-001'), 'private remote IP behind an SNI name was classified as external')
 
     const inbound = new EdrEngine({ policy })
     inbound.reconcileProcesses([{ pid: 601, parentPid: 1, createTimeMs: 6010, imagePath: 'C:\\Users\\Alice\\Downloads\\in.exe', processName: 'in.exe', available: true }], 6_010)
@@ -183,9 +183,9 @@ function main() {
     const unsupportedBlock = createDefaultEdrPolicy()
     unsupportedBlock.rules.find((item) => item.id === 'EDR-PROC-001').mode = 'block'
     assert.throws(() => new EdrEngine({ policy: unsupportedBlock }), /BLOCK_UNSUPPORTED/)
-    const unsupportedDefBlock = createDefaultEdrPolicy()
-    unsupportedDefBlock.rules.find((item) => item.id === 'EDR-DEF-001').mode = 'block'
-    assert.throws(() => new EdrEngine({ policy: unsupportedDefBlock }), /BLOCK_UNSUPPORTED/)
+    const supportedDefBlock = createDefaultEdrPolicy()
+    supportedDefBlock.rules.find((item) => item.id === 'EDR-DEF-001').mode = 'block'
+    assert.equal(new EdrEngine({ policy: supportedDefBlock }).getPolicy().rules.find((item) => item.id === 'EDR-DEF-001').blockSupported, true)
     const duplicateRule = createDefaultEdrPolicy()
     duplicateRule.rules[1].id = duplicateRule.rules[0].id
     assert.throws(() => new EdrEngine({ policy: duplicateRule }), /INVALID/)

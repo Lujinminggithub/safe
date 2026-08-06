@@ -244,6 +244,11 @@ export interface EdrPolicy {
   expiresAtMs: number
   ransomwareWindowMs: number
   ransomwareDistinctFileThreshold: number
+  ransomwareDistinctDirectoryThreshold: number
+  scriptChainWindowMs: number
+  archiveExfilWindowMs: number
+  lateralMovementWindowMs: number
+  c2ObservationWindowMs: number
   incidentCooldownMs: number
   managementEndpoints: EdrManagementEndpoint[]
   responseAuthorizations: EdrResponseAuthorization[]
@@ -266,6 +271,21 @@ export interface EdrStatus {
   findingCount: number
   findingsBySeverity: Record<EdrSeverity, number>
   capabilities: EdrCapability[]
+  ruleHealth: EdrRuleHealth[]
+}
+
+export interface EdrRuleHealth {
+  ruleId: string
+  ruleVersion: number
+  state: EdrCapabilityState | 'disabled'
+  details: string
+  lastUpdatedMs: number
+  lastEvaluatedMs: number
+  evaluationCount: number
+  matchCount: number
+  exceptionCount: number
+  responseSucceeded: number
+  responseFailed: number
 }
 
 export interface EdrTransportEvent {

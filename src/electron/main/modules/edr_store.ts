@@ -4,6 +4,10 @@ import { dirname, join } from 'node:path'
 import type { EdrFinding, EdrPolicy } from './edr_types'
 import { createDefaultEdrPolicy, EdrEngine } from './edr_engine'
 
+const LEGACY_RULE_IDS = new Set([
+  'EDR-PROC-001', 'EDR-PROC-002', 'EDR-DEF-001', 'EDR-RANSOM-001', 'EDR-EXFIL-001', 'EDR-NET-001',
+])
+
 export class EdrStore {
   private readonly journalPath: string
   private readonly findingPath: string
@@ -148,24 +152,34 @@ export class EdrStore {
 
   private migrateLegacyPolicy(value: any): { policy: EdrPolicy; migrated: boolean } {
     const defaults = createDefaultEdrPolicy()
-    const expectedRuleIds = new Set(defaults.rules.map((rule) => rule.id))
-    const legacy = value?.schemaVersion === 1 && Number.isInteger(value?.policyGeneration) && value.policyGeneration > 0 &&
+    const common = value?.schemaVersion === 1 && Number.isInteger(value?.policyGeneration) && value.policyGeneration > 0 &&
       Number.isFinite(value?.ransomwareWindowMs) && Number.isFinite(value?.ransomwareDistinctFileThreshold) &&
-      Number.isFinite(value?.incidentCooldownMs) && Array.isArray(value?.rules) && value.rules.length === defaults.rules.length &&
+      Number.isFinite(value?.incidentCooldownMs) && Array.isArray(value?.rules) && value.rules.length === LEGACY_RULE_IDS.size &&
+      value.rules.every((rule: any) => rule && LEGACY_RULE_IDS.has(rule.id) && typeof rule.name === 'string' &&
+        typeof rule.enabled === 'boolean' && typeof rule.mode === 'string' && typeof rule.severity === 'string' &&
+        typeof rule.response === 'string' && Array.isArray(rule.exceptions)) &&
+      new Set(value.rules.map((rule: any) => rule.id)).size === LEGACY_RULE_IDS.size
+    const legacyV0 = common &&
       value.rulePackVersion === undefined && value.issuedAtMs === undefined && value.expiresAtMs === undefined &&
       value.managementEndpoints === undefined && value.responseAuthorizations === undefined &&
-      value.rules.every((rule: any) => rule && expectedRuleIds.has(rule.id) && typeof rule.name === 'string' &&
-        typeof rule.enabled === 'boolean' && typeof rule.mode === 'string' && typeof rule.severity === 'string' &&
-        typeof rule.response === 'string' && Array.isArray(rule.exceptions) && rule.version === undefined &&
+      value.rules.every((rule: any) => rule.version === undefined &&
         rule.requiredCapabilities === undefined && rule.failureMode === undefined && rule.authorizedActions === undefined) &&
-      new Set(value.rules.map((rule: any) => rule.id)).size === defaults.rules.length
-    if (!legacy) return { policy: value as EdrPolicy, migrated: false }
+      value.ransomwareDistinctDirectoryThreshold === undefined && value.scriptChainWindowMs === undefined &&
+      value.archiveExfilWindowMs === undefined && value.lateralMovementWindowMs === undefined && value.c2ObservationWindowMs === undefined
+    const legacyV1 = common && value.rulePackVersion === '1.0.0' && Number.isFinite(value.issuedAtMs) &&
+      Number.isFinite(value.expiresAtMs) && value.expiresAtMs > Date.now() && Array.isArray(value.managementEndpoints) &&
+      Array.isArray(value.responseAuthorizations) && value.rules.every((rule: any) => Number.isInteger(rule.version) &&
+        Array.isArray(rule.requiredCapabilities) && typeof rule.failureMode === 'string' && Array.isArray(rule.authorizedActions)) &&
+      value.ransomwareDistinctDirectoryThreshold === undefined && value.scriptChainWindowMs === undefined &&
+      value.archiveExfilWindowMs === undefined && value.lateralMovementWindowMs === undefined && value.c2ObservationWindowMs === undefined
+    if (!legacyV0 && !legacyV1) return { policy: value as EdrPolicy, migrated: false }
 
     const legacyRules = new Map(value.rules.map((rule: any) => [rule.id, rule]))
     const rules = defaults.rules.map((fallback) => ({
       ...fallback,
       ...(legacyRules.get(fallback.id) || {}),
       version: fallback.version,
+      blockSupported: fallback.blockSupported,
       requiredCapabilities: fallback.requiredCapabilities,
       failureMode: fallback.failureMode,
       authorizedActions: fallback.authorizedActions,
@@ -176,9 +190,14 @@ export class EdrStore {
         ...defaults,
         ...value,
         rulePackVersion: defaults.rulePackVersion,
-        issuedAtMs: defaults.issuedAtMs,
-        expiresAtMs: defaults.expiresAtMs,
-        managementEndpoints: [],
+        issuedAtMs: legacyV1 ? value.issuedAtMs : defaults.issuedAtMs,
+        expiresAtMs: legacyV1 ? value.expiresAtMs : defaults.expiresAtMs,
+        ransomwareDistinctDirectoryThreshold: defaults.ransomwareDistinctDirectoryThreshold,
+        scriptChainWindowMs: defaults.scriptChainWindowMs,
+        archiveExfilWindowMs: defaults.archiveExfilWindowMs,
+        lateralMovementWindowMs: defaults.lateralMovementWindowMs,
+        c2ObservationWindowMs: defaults.c2ObservationWindowMs,
+        managementEndpoints: legacyV1 ? structuredClone(value.managementEndpoints) : [],
         responseAuthorizations: rules.map((rule) => ({
           ruleId: rule.id,
           actions: [...rule.authorizedActions],

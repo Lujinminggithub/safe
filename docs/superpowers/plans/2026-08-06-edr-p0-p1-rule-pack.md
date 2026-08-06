@@ -50,12 +50,12 @@
 - 修改：`src/electron/main/modules/edr_types.ts`
 - 新建：`scripts/test-edr-rule-catalog.js`
 
-- [ ] 先写失败测试，断言 13 条 P0 和 11 个 P1 规则族全部存在、ID 唯一、版本非零、ATT&CK 映射完整、默认模式与响应符合发布不变量。
-- [ ] 将规则元数据从引擎移到不可变目录；规则目录包含中文名称、严重度、阶段、所需传感器、同步/异步类型、默认模式、允许动作和证据字段。
-- [ ] 固定初始默认窗口：勒索 10 秒/20 个不同文件/至少 3 个目录；脚本链 60 秒；归档外泄 10 分钟；远程执行 5 分钟；C2 周期观察 30 分钟；incident cooldown 30 秒。
-- [ ] 规则健康状态区分 `active/degraded/unsupported/disabled`，并记录缺失传感器、最近评估、匹配数、例外数、响应成功/失败及策略版本。
-- [ ] 缺少传感器的规则必须显示 `unsupported` 或 `degraded`，不能继续报告完整防护。
-- [ ] 运行规则目录、engine、runtime、UI 状态测试，提交：`feat(edr): add complete p0 p1 rule catalog`
+- [x] 先写失败测试，断言 13 条 P0 和 11 个 P1 规则族全部存在、ID 唯一、版本非零、ATT&CK 映射完整、默认模式与响应符合发布不变量。
+- [x] 将规则元数据从引擎移到不可变目录；规则目录包含规则名称、严重度、阶段、所需传感器、同步/异步类型、默认模式、允许动作和证据字段。
+- [x] 固定初始默认窗口：勒索 10 秒/20 个不同文件/至少 3 个目录；脚本链 60 秒；归档外泄 10 分钟；远程执行 5 分钟；C2 周期观察 30 分钟；incident cooldown 30 秒。
+- [x] 规则健康状态区分 `active/degraded/unsupported/disabled`，并记录缺失传感器、最近评估、匹配数、例外数、响应成功/失败及策略版本。
+- [x] 缺少传感器的规则必须显示 `unsupported` 或 `degraded`，不能继续报告完整防护。
+- [x] 运行规则目录、engine、runtime、UI 状态测试，提交：`feat(edr): add complete p0 p1 rule catalog`
 
 ### 任务 3：修复稳定身份、父链和异步事件归属
 

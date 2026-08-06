@@ -13,6 +13,8 @@ import {
   type EdrStatus,
 } from './edr_types'
 import { isIP } from 'node:net'
+import { EDR_RULE_BY_ID, EDR_RULE_CATALOG } from './edr_rule_catalog'
+import { EdrRuleHealthTracker } from './edr_rule_health'
 
 export interface EdrEngineOptions {
   maxProcesses?: number
@@ -38,15 +40,6 @@ const RISKY_PARENTS = new Set([
   'chrome.exe', 'msedge.exe', 'firefox.exe', 'wechat.exe', 'weixin.exe',
   'qq.exe', 'winrar.exe', '7zfm.exe',
 ])
-const RULE_DEFINITIONS = [
-  { id: 'EDR-PROC-001', name: 'Execution from a user-writable path', severity: 'high', blockSupported: false },
-  { id: 'EDR-PROC-002', name: 'Risky application started a script host or LOLBin', severity: 'high', blockSupported: false },
-  { id: 'EDR-DEF-001', name: 'Endpoint protection tampering', severity: 'critical', blockSupported: false },
-  { id: 'EDR-RANSOM-001', name: 'Destructive file mutation burst', severity: 'critical', blockSupported: false },
-  { id: 'EDR-EXFIL-001', name: 'Sensitive file followed by external network activity', severity: 'high', blockSupported: false },
-  { id: 'EDR-NET-001', name: 'Untrusted user-writable process opened an external connection', severity: 'medium', blockSupported: false },
-] as const
-const RULE_BY_ID = new Map(RULE_DEFINITIONS.map((rule) => [rule.id, rule]))
 const SEVERITIES = new Set(['info', 'low', 'medium', 'high', 'critical'])
 const MODES = new Set(['disabled', 'audit', 'block'])
 const RESPONSES = new Set(['observe', 'alert', 'block_operation', 'quarantine', 'isolate_network'])
@@ -55,57 +48,35 @@ const CAPABILITY_ID = /^[a-z][a-z0-9_]{0,63}$/
 const RULE_PACK_VERSION = /^\d+\.\d+\.\d+$/
 const MAX_POLICY_LIFETIME_MS = 366 * 24 * 60 * 60 * 1000
 
-function defaultRequiredCapabilities(id: string): string[] {
-  if (id === 'EDR-RANSOM-001') return ['file_sensor']
-  if (id === 'EDR-EXFIL-001') return ['file_sensor', 'network_sensor']
-  if (id === 'EDR-NET-001') return ['network_sensor']
-  if (id === 'EDR-DEF-001') return ['registry_sensor']
-  return ['process_snapshot']
-}
-
-function defaultAuthorizedActions(id: string): EdrRuleConfig['authorizedActions'] {
-  if (id === 'EDR-RANSOM-001') return ['suspend_process_tree', 'quarantine_file', 'isolate_network']
-  if (id === 'EDR-EXFIL-001' || id === 'EDR-NET-001') return ['isolate_network']
-  return []
-}
-
 export function createDefaultEdrPolicy(): EdrPolicy {
   const issuedAtMs = Date.now()
-  const rule = (
-    id: string,
-    name: string,
-    severity: EdrRuleConfig['severity'],
-    mode: EdrRuleConfig['mode'] = 'audit',
-    response: EdrRuleConfig['response'] = 'alert',
-  ): EdrRuleConfig => ({
-    id,
-    name,
-    version: 1,
-    severity,
-    mode,
-    response,
-    blockSupported: Boolean(RULE_BY_ID.get(id as any)?.blockSupported),
+  const rules: EdrRuleConfig[] = EDR_RULE_CATALOG.map((definition) => ({
+    id: definition.id,
+    name: definition.name,
+    version: definition.version,
+    severity: definition.severity,
+    mode: definition.defaultMode,
+    response: definition.defaultResponse,
+    blockSupported: definition.blockSupported,
     enabled: true,
-    requiredCapabilities: defaultRequiredCapabilities(id),
-    failureMode: 'audit',
-    authorizedActions: defaultAuthorizedActions(id),
+    requiredCapabilities: [...definition.requiredCapabilities],
+    failureMode: definition.defaultFailureMode,
+    authorizedActions: [...definition.authorizedActions],
     exceptions: [],
-  })
-  const rules = RULE_DEFINITIONS.map((definition) => rule(
-    definition.id,
-    definition.name,
-    definition.severity,
-    'audit',
-    'alert',
-  ))
+  }))
   return {
     schemaVersion: EDR_SCHEMA_VERSION,
     policyGeneration: 1,
-    rulePackVersion: '1.0.0',
+    rulePackVersion: '2.0.0',
     issuedAtMs,
     expiresAtMs: issuedAtMs + MAX_POLICY_LIFETIME_MS,
     ransomwareWindowMs: 10_000,
     ransomwareDistinctFileThreshold: 20,
+    ransomwareDistinctDirectoryThreshold: 3,
+    scriptChainWindowMs: 60_000,
+    archiveExfilWindowMs: 10 * 60_000,
+    lateralMovementWindowMs: 5 * 60_000,
+    c2ObservationWindowMs: 30 * 60_000,
     incidentCooldownMs: 30_000,
     managementEndpoints: [],
     responseAuthorizations: rules.map((item) => ({
@@ -131,6 +102,7 @@ export class EdrEngine {
   private readonly fileMutations = new Map<string, FileMutation[]>()
   private readonly sensitiveEvidence = new Map<string, { timestampMs: number; path: string }>()
   private readonly incidentCooldowns = new Map<string, number>()
+  private readonly ruleHealth = new EdrRuleHealthTracker(EDR_RULE_CATALOG)
   private capabilities: EdrCapability[]
   private policy: EdrPolicy
   private findingSequence = 0
@@ -346,7 +318,7 @@ export class EdrEngine {
       this.fileMutations.set(node.processKey, mutations)
       const distinct = new Set(mutations.map((item) => item.path))
       const directories = new Set(Array.from(distinct).map((path) => path.slice(0, path.lastIndexOf('\\'))))
-      if (distinct.size >= this.policy.ransomwareDistinctFileThreshold && directories.size >= 2) {
+      if (distinct.size >= this.policy.ransomwareDistinctFileThreshold && directories.size >= this.policy.ransomwareDistinctDirectoryThreshold) {
         this.evaluate('EDR-RANSOM-001', observation, node, observation.path, {
           distinctFiles: distinct.size,
           distinctDirectories: directories.size,
@@ -373,7 +345,7 @@ export class EdrEngine {
         }, emitted)
       }
       if (this.isUserWritable(node.imagePath) && node.identity?.signatureTrusted !== true) {
-        this.evaluate('EDR-NET-001', observation, node, target, {
+        this.evaluate('EDR-C2-001', observation, node, target, {
           imagePath: node.imagePath,
           networkTarget: target,
         }, emitted)
@@ -395,6 +367,7 @@ export class EdrEngine {
       findingCount: this.findings.length,
       findingsBySeverity,
       capabilities: this.capabilities.map((item) => ({ ...item })),
+      ruleHealth: this.ruleHealth.snapshot(this.policy, this.capabilities),
     }
   }
 
@@ -435,7 +408,10 @@ export class EdrEngine {
     emitted: EdrFinding[],
   ): void {
     const rule = this.policy.rules.find((item) => item.id === ruleId)
-    if (!rule?.enabled || rule.mode === 'disabled' || this.isExcepted(rule, node)) return
+    if (!rule?.enabled || rule.mode === 'disabled') return
+    const excepted = this.isExcepted(rule, node)
+    this.ruleHealth.recordEvaluation(ruleId, { timestampMs: observation.timestampMs, matched: !excepted, excepted })
+    if (excepted) return
     const dedupeTarget = ruleId === 'EDR-RANSOM-001' || ruleId === 'EDR-PROC-001' || ruleId === 'EDR-PROC-002'
       ? '' : this.normalizePath(target)
     const cooldownKey = `${ruleId}|${node?.processKey || observation.processKey || observation.pid || 0}|${dedupeTarget}`
@@ -459,7 +435,7 @@ export class EdrEngine {
       processName: node?.processName || observation.processName || 'unknown',
       target,
       summary: `${rule.name}: ${target || node?.imagePath || observation.processName || 'unknown target'}`,
-      evidence: { observationType: observation.type, configuredMode: rule.mode, operationBlocked, ...evidence },
+      evidence: { observationType: observation.type, ruleVersion: rule.version, configuredMode: rule.mode, operationBlocked, ...evidence },
       policyGeneration: this.policy.policyGeneration,
     }
     this.findings.push(finding)
@@ -496,16 +472,19 @@ export class EdrEngine {
         !Number.isFinite(policy.expiresAtMs) || policy.expiresAtMs <= policy.issuedAtMs ||
         policy.expiresAtMs - policy.issuedAtMs > MAX_POLICY_LIFETIME_MS ||
         !Number.isFinite(policy.ransomwareWindowMs) || !Number.isFinite(policy.ransomwareDistinctFileThreshold) ||
+        !Number.isFinite(policy.ransomwareDistinctDirectoryThreshold) || !Number.isFinite(policy.scriptChainWindowMs) ||
+        !Number.isFinite(policy.archiveExfilWindowMs) || !Number.isFinite(policy.lateralMovementWindowMs) ||
+        !Number.isFinite(policy.c2ObservationWindowMs) ||
         !Number.isFinite(policy.incidentCooldownMs) || !Array.isArray(policy.rules) ||
         !Array.isArray(policy.managementEndpoints) || !Array.isArray(policy.responseAuthorizations)) {
       throw new Error('EDR_POLICY_INVALID')
     }
-    if (policy.rules.length !== RULE_DEFINITIONS.length) throw new Error('EDR_POLICY_INVALID')
+    if (policy.rules.length !== EDR_RULE_CATALOG.length) throw new Error('EDR_POLICY_INVALID')
     const seen = new Set<string>()
     const rules = policy.rules.map((input) => {
       if (!input || typeof input !== 'object' || typeof input.id !== 'string' || seen.has(input.id)) throw new Error('EDR_POLICY_INVALID')
       seen.add(input.id)
-      const definition = RULE_BY_ID.get(input.id as any)
+      const definition = EDR_RULE_BY_ID.get(input.id)
       if (!definition || typeof input.name !== 'string' || typeof input.enabled !== 'boolean' ||
           !Number.isInteger(input.version) || input.version < 1 || input.version > 0xffff ||
           !MODES.has(input.mode) || !SEVERITIES.has(input.severity) || !RESPONSES.has(input.response) ||
@@ -516,6 +495,14 @@ export class EdrEngine {
           input.authorizedActions.some((item) => !RESPONSE_ACTIONS.has(item)) ||
           new Set(input.authorizedActions).size !== input.authorizedActions.length ||
           !Array.isArray(input.exceptions) || input.exceptions.length > 128) throw new Error('EDR_POLICY_INVALID')
+      const requiredCapabilities = new Set(input.requiredCapabilities)
+      const catalogCapabilities = new Set(definition.requiredCapabilities)
+      if (input.version !== definition.version || requiredCapabilities.size !== catalogCapabilities.size ||
+          [...requiredCapabilities].some((item) => !catalogCapabilities.has(item)) ||
+          input.authorizedActions.some((item) => !definition.authorizedActions.includes(item)) ||
+          (input.failureMode === 'fail_closed' && definition.defaultFailureMode !== 'fail_closed')) {
+        throw new Error(`EDR_POLICY_RULE_INVARIANT_INVALID:${input.id}`)
+      }
       if (input.mode === 'block' && !definition.blockSupported) throw new Error(`EDR_POLICY_BLOCK_UNSUPPORTED:${input.id}`)
       const exceptions = input.exceptions.map((exception) => {
         if (!exception || typeof exception.id !== 'string' || !exception.id || exception.id.length > 128 ||
@@ -545,13 +532,18 @@ export class EdrEngine {
         exceptions,
       }
     })
-    if (seen.size !== RULE_DEFINITIONS.length || RULE_DEFINITIONS.some((definition) => !seen.has(definition.id))) throw new Error('EDR_POLICY_INVALID')
+    if (seen.size !== EDR_RULE_CATALOG.length || EDR_RULE_CATALOG.some((definition) => !seen.has(definition.id))) throw new Error('EDR_POLICY_INVALID')
     const managementEndpoints = this.normalizeManagementEndpoints(policy)
     const responseAuthorizations = this.normalizeResponseAuthorizations(policy, rules)
     return {
       ...structuredClone(policy),
       ransomwareWindowMs: Math.max(1_000, Math.min(60_000, Math.trunc(policy.ransomwareWindowMs))),
       ransomwareDistinctFileThreshold: Math.max(3, Math.min(10_000, Math.trunc(policy.ransomwareDistinctFileThreshold))),
+      ransomwareDistinctDirectoryThreshold: Math.max(2, Math.min(1024, Math.trunc(policy.ransomwareDistinctDirectoryThreshold))),
+      scriptChainWindowMs: Math.max(1_000, Math.min(10 * 60_000, Math.trunc(policy.scriptChainWindowMs))),
+      archiveExfilWindowMs: Math.max(10_000, Math.min(60 * 60_000, Math.trunc(policy.archiveExfilWindowMs))),
+      lateralMovementWindowMs: Math.max(10_000, Math.min(30 * 60_000, Math.trunc(policy.lateralMovementWindowMs))),
+      c2ObservationWindowMs: Math.max(60_000, Math.min(24 * 60 * 60_000, Math.trunc(policy.c2ObservationWindowMs))),
       incidentCooldownMs: Math.max(1_000, Math.min(10 * 60_000, Math.trunc(policy.incidentCooldownMs))),
       managementEndpoints,
       responseAuthorizations,

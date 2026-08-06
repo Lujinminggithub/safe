@@ -22,6 +22,25 @@ function clone(value) {
   return JSON.parse(JSON.stringify(value))
 }
 
+function legacySix(policy) {
+  const ids = new Set(['EDR-PROC-001', 'EDR-PROC-002', 'EDR-DEF-001', 'EDR-RANSOM-001', 'EDR-EXFIL-001'])
+  const value = clone(policy)
+  value.rulePackVersion = '1.0.0'
+  value.rules = value.rules.filter((rule) => ids.has(rule.id))
+  const c2 = policy.rules.find((rule) => rule.id === 'EDR-C2-001')
+  value.rules.push({ ...clone(c2), id: 'EDR-NET-001', name: 'Untrusted user-writable process opened an external connection' })
+  value.responseAuthorizations = value.rules.map((rule) => ({
+    ruleId: rule.id, actions: [...rule.authorizedActions], maxProcessTreeTargets: 256, deadlineMs: 30_000,
+    requireManagementBypass: rule.authorizedActions.includes('isolate_network'),
+  }))
+  delete value.ransomwareDistinctDirectoryThreshold
+  delete value.scriptChainWindowMs
+  delete value.archiveExfilWindowMs
+  delete value.lateralMovementWindowMs
+  delete value.c2ObservationWindowMs
+  return value
+}
+
 async function main() {
   const storageRoot = mkdtempSync(join(tmpdir(), 'personalsafer-edr-policy-'))
   try {
@@ -65,8 +84,15 @@ async function main() {
     duplicateAuthorization.responseAuthorizations.push(clone(duplicateAuthorization.responseAuthorizations[0]))
     assert.throws(() => new EdrEngine({ policy: duplicateAuthorization }), /EDR_POLICY_RESPONSE_AUTHORIZATION_INVALID/)
 
+    const removedCapability = clone(policy)
+    removedCapability.rules.find((rule) => rule.id === 'EDR-CRED-001').requiredCapabilities = []
+    assert.throws(() => new EdrEngine({ policy: removedCapability }), /EDR_POLICY_RULE_INVARIANT_INVALID/)
+    const unauthorizedRuleAction = clone(policy)
+    unauthorizedRuleAction.rules.find((rule) => rule.id === 'EDR-DEF-001').authorizedActions = ['terminate_process_tree']
+    assert.throws(() => new EdrEngine({ policy: unauthorizedRuleAction }), /EDR_POLICY_RULE_INVARIANT_INVALID/)
+
     const legacyRoot = join(storageRoot, 'legacy')
-    const legacyPolicy = clone(policy)
+    const legacyPolicy = legacySix(policy)
     delete legacyPolicy.rulePackVersion
     delete legacyPolicy.issuedAtMs
     delete legacyPolicy.expiresAtMs
@@ -82,11 +108,20 @@ async function main() {
     writeFileSync(join(legacyRoot, 'policy.json'), JSON.stringify(legacyPolicy))
     const legacyStore = new EdrStore(legacyRoot)
     const migrated = legacyStore.loadPolicy()
-    assert.equal(migrated.rulePackVersion, '1.0.0')
+    assert.equal(migrated.rulePackVersion, '2.0.0')
+    assert.equal(migrated.rules.length, 24)
     assert.match(legacyStore.getPolicyLoadWarning(), /Migrated legacy EDR policy/)
 
+    const versionOneRoot = join(storageRoot, 'version-one')
+    require('fs').mkdirSync(versionOneRoot, { recursive: true })
+    writeFileSync(join(versionOneRoot, 'policy.json'), JSON.stringify(legacySix(policy)))
+    const versionOneStore = new EdrStore(versionOneRoot)
+    const migratedVersionOne = versionOneStore.loadPolicy()
+    assert.equal(migratedVersionOne.rulePackVersion, '2.0.0')
+    assert.equal(migratedVersionOne.rules.length, 24)
+
     const finding = {
-      id: 'finding-1', schemaVersion: 1, ruleId: 'EDR-NET-001', ruleName: 'test', severity: 'critical', mode: 'block',
+      id: 'finding-1', schemaVersion: 1, ruleId: 'EDR-C2-001', ruleName: 'test', severity: 'critical', mode: 'block',
       response: 'isolate_network', timestampMs: 1000, processKey: '42:1000', pid: 42, processName: 'sample.exe',
       target: '203.0.113.8:443', summary: 'test', evidence: {}, policyGeneration: policy.policyGeneration,
     }

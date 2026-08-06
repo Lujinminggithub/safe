@@ -18,7 +18,7 @@ function compile() {
 }
 
 function finding(response = 'isolate_network') {
-  return { id: 'finding-1', schemaVersion: 1, ruleId: 'EDR-NET-001', ruleName: 'test', severity: 'critical', mode: 'block', response,
+  return { id: 'finding-1', schemaVersion: 1, ruleId: 'EDR-C2-001', ruleName: 'test', severity: 'critical', mode: 'block', response,
     timestampMs: 1000, processKey: '42:1000', pid: 42, processName: 'sample.exe', target: '203.0.113.8:443', summary: 'test', evidence: {}, policyGeneration: 7 }
 }
 function incident() {
@@ -41,10 +41,10 @@ async function main() {
     policy.policyGeneration = 7
     policy.managementEndpoints.push({ id: 'management-test', purpose: 'management', family: 'ipv4', address: '203.0.113.10',
       prefixLength: 32, protocol: 'tcp', port: 443, expiresAtMs: policy.expiresAtMs })
-    const networkRule = policy.rules.find((item) => item.id === 'EDR-NET-001')
+    const networkRule = policy.rules.find((item) => item.id === 'EDR-C2-001')
     networkRule.mode = 'block'
     networkRule.authorizedActions = ['isolate_network']
-    const networkAuthorization = policy.responseAuthorizations.find((item) => item.ruleId === 'EDR-NET-001')
+    const networkAuthorization = policy.responseAuthorizations.find((item) => item.ruleId === 'EDR-C2-001')
     networkAuthorization.actions = ['isolate_network']
     let calls = 0
     const audits = []

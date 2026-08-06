@@ -215,6 +215,22 @@ export class EdrRuntime {
     const eventType = event.type === 6
       ? ({ 1: 'file_create', 2: 'file_write', 3: 'file_read', 4: 'file_delete', 5: 'file_rename' } as Record<number, EdrObservationType>)[Number(fileOperation?.operation)] || type
       : type
+    const sensorCapability: Partial<Record<EdrObservationType, string>> = {
+      image_load: 'image_load_sensor',
+      handle_access: 'process_handle_sensor',
+      registry_change: 'registry_sensor',
+      file_create: 'file_sensor',
+      file_write: 'file_sensor',
+      file_read: 'file_sensor',
+      file_delete: 'file_sensor',
+      file_rename: 'file_sensor',
+      network_connect: 'network_sensor',
+      task_change: 'scheduled_task_sensor',
+      wmi_activity: 'wmi_sensor',
+      account_change: 'account_sensor',
+    }
+    const capabilityId = sensorCapability[eventType]
+    if (capabilityId) this.engine.setCapability(capabilityId, 'active', `Validated ${eventType} event received from EDR V2 transport`, timestampMs)
     const remoteAddress = String(endpoint?.remoteAddress || '')
     const remotePort = Number(endpoint?.remotePort || 0)
     return this.ingest({
