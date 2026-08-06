@@ -86,12 +86,12 @@
 - 修改：`src/electron/main/modules/edr_engine.ts`
 - 新建：`scripts/test-edr-p0-process-rules.js`
 
-- [ ] 先为 `EDR-PROC-001/002/003` 写逐条正例、反例、PID 复用、父链缺失和例外优先级测试。
-- [ ] `PROC-001` 联合用户可写来源、签名/哈希、父链、落地来源和安装事务，不能仅以 Temp/Downloads 判定。
-- [ ] `PROC-002` 对 Office、浏览器、PDF、邮件、IM、压缩工具到脚本宿主/LOLBin/落地 executable 建立精确父子和命令谓词。
-- [ ] `PROC-003` 对编码、隐藏、非交互、下载和内存执行 token 做规范化解析，并在 60 秒内关联网络、文件、镜像或子进程效果。
-- [ ] 三条规则默认 audit；高置信 `PROC-003` 可在签名策略授权后请求暂停进程树和网络隔离。
-- [ ] 提交：`feat(edr): implement p0 process execution rules`
+- [x] 先为 `EDR-PROC-001/002/003` 写逐条正例、反例、PID 复用、父链缺失和例外优先级测试。
+- [x] `PROC-001` 联合用户可写来源、签名/哈希、父链、落地来源和安装事务，不能仅以 Temp/Downloads 判定。
+- [x] `PROC-002` 对 Office、浏览器、PDF、邮件、IM、压缩工具到脚本宿主/LOLBin/落地 executable 建立精确父子和命令谓词。
+- [x] `PROC-003` 对编码、隐藏、非交互、下载和内存执行 token 做规范化解析，并在 60 秒内关联网络、文件、镜像或子进程效果。
+- [x] 三条规则默认 audit；高置信 `PROC-003` 可在签名策略授权后请求暂停进程树和网络隔离。
+- [x] 提交：`feat(edr): implement p0 process execution rules`
 
 ### 任务 5：实现注入与凭据访问 P0 规则及内核原子裁决
 

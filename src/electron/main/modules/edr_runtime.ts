@@ -1,9 +1,11 @@
 import { join, win32 } from 'node:path'
+import { createHash } from 'node:crypto'
 import { EdrEngine, createDefaultEdrPolicy } from './edr_engine'
 import { EdrEventStore } from './edr_event_store'
 import { EdrIncidentStore } from './edr_incident_store'
 import { EdrStore } from './edr_store'
 import { EDR_SCHEMA_VERSION, type EdrCheckpoint, type EdrFinding, type EdrIncident, type EdrObservation, type EdrObservationType, type EdrPolicy, type EdrProcessIdentity, type EdrProcessSnapshot, type EdrStatus, type EdrTransportEvent, type EdrTransportRecord } from './edr_types'
+import { inspectScriptCommandLine } from './edr_command_line'
 
 export interface EdrRuntimeOptions {
   store?: EdrStore
@@ -168,6 +170,8 @@ export class EdrRuntime {
     const timestampMs = this.fileTimeToUnixMs(event.wallClockTime100ns)
     const processKey = `${event.processId}:${createTimeMs}`
     const imagePath = String(this.transportRecord(event, 'image_path')?.value || '')
+    const commandLineRecord = this.transportRecord(event, 'command_line')
+    const commandLine = typeof commandLineRecord?.value === 'string' ? commandLineRecord.value : ''
     if (type === 'process_start') {
       this.kernelProcessLifecycleActive = true
       const node = this.engine.observeProcessStart({
@@ -182,6 +186,7 @@ export class EdrRuntime {
       if (identity && identity.available !== false && (!identity.createTimeMs || identity.createTimeMs === node.createTimeMs)) {
         this.engine.enrichProcess(node.processKey, identity)
       }
+      if (commandLineRecord) this.engine.setCapability('command_line_sensor', 'active', 'Validated bounded command-line record received from EDR V2 transport', timestampMs)
       return this.ingest({
         schemaVersion: EDR_SCHEMA_VERSION,
         type,
@@ -190,7 +195,7 @@ export class EdrRuntime {
         pid: node.pid,
         processName: node.processName,
         path: node.imagePath,
-        details: this.transportDetails(event),
+        details: { ...this.transportDetails(event), ...(commandLine ? { commandLine } : {}) },
       })
     }
     if (type === 'process_exit') {
@@ -362,7 +367,7 @@ export class EdrRuntime {
   }
 
   private persistObservation(observation: EdrObservation): string {
-    const result = this.eventStore.enqueue(observation)
+    const result = this.eventStore.enqueue(this.sanitizeObservationForStorage(observation))
     if (result.accepted) this.changesSinceCheckpoint++
     if (this.changesSinceCheckpoint >= 1000 || observation.timestampMs - this.lastCheckpointMs >= 60_000) {
       try {
@@ -405,8 +410,23 @@ export class EdrRuntime {
       policyGeneration: event.policyGeneration,
       bootIdHash: event.bootIdHash,
       unknownRecordCount: event.unknownRecordCount,
-      records: event.records,
+      records: event.records.map((record) => record.kind === 'command_line'
+        ? { type: record.type, flags: record.flags, kind: record.kind, redacted: true }
+        : record),
     }
+  }
+
+  private sanitizeObservationForStorage(observation: EdrObservation): EdrObservation {
+    if (typeof observation.details?.commandLine !== 'string') return observation
+    const commandLine = observation.details.commandLine
+    const inspection = inspectScriptCommandLine(commandLine)
+    const details = { ...observation.details }
+    delete details.commandLine
+    details.commandLineSha256 = createHash('sha256').update(commandLine, 'utf8').digest('hex')
+    details.commandTokenCount = inspection.tokens.length
+    details.commandExecutionSignals = inspection.executionSignals
+    details.commandEffectSignals = inspection.effectSignals
+    return { ...observation, details }
   }
 
   private transportOutcome(outcome: number): string {

@@ -15,6 +15,7 @@ import {
 import { isIP } from 'node:net'
 import { EDR_RULE_BY_ID, EDR_RULE_CATALOG } from './edr_rule_catalog'
 import { EdrRuleHealthTracker } from './edr_rule_health'
+import { inspectProcessStart, isUserWritableExecutionPath, type EdrScriptCandidate } from './edr_rules/process_rules'
 
 export interface EdrEngineOptions {
   maxProcesses?: number
@@ -27,19 +28,6 @@ interface FileMutation {
   path: string
 }
 
-const USER_WRITABLE_MARKERS = [
-  '\\appdata\\', '\\temp\\', '\\downloads\\', '\\desktop\\',
-  '\\browser\\cache\\', '\\inetcache\\', '\\content.outlook\\',
-]
-const SUSPICIOUS_CHILDREN = new Set([
-  'powershell.exe', 'pwsh.exe', 'cmd.exe', 'wscript.exe', 'cscript.exe',
-  'mshta.exe', 'rundll32.exe', 'regsvr32.exe', 'certutil.exe', 'bitsadmin.exe',
-])
-const RISKY_PARENTS = new Set([
-  'winword.exe', 'excel.exe', 'powerpnt.exe', 'outlook.exe', 'acrord32.exe',
-  'chrome.exe', 'msedge.exe', 'firefox.exe', 'wechat.exe', 'weixin.exe',
-  'qq.exe', 'winrar.exe', '7zfm.exe',
-])
 const SEVERITIES = new Set(['info', 'low', 'medium', 'high', 'critical'])
 const MODES = new Set(['disabled', 'audit', 'block'])
 const RESPONSES = new Set(['observe', 'alert', 'block_operation', 'quarantine', 'isolate_network'])
@@ -101,6 +89,7 @@ export class EdrEngine {
   private readonly findings: EdrFinding[] = []
   private readonly fileMutations = new Map<string, FileMutation[]>()
   private readonly sensitiveEvidence = new Map<string, { timestampMs: number; path: string }>()
+  private readonly scriptCandidates = new Map<string, EdrScriptCandidate>()
   private readonly incidentCooldowns = new Map<string, number>()
   private readonly ruleHealth = new EdrRuleHealthTracker(EDR_RULE_CATALOG)
   private capabilities: EdrCapability[]
@@ -294,25 +283,15 @@ export class EdrEngine {
     if (observation.schemaVersion !== EDR_SCHEMA_VERSION || !Number.isFinite(observation.timestampMs)) return []
     const node = this.resolveProcess(observation)
     const emitted: EdrFinding[] = []
+    this.pruneScriptCandidates(observation.timestampMs)
 
     if (observation.type === 'process_start' && node) {
-      if (this.isUserWritable(node.imagePath) && node.identity?.signatureTrusted !== true) {
-        this.evaluate('EDR-PROC-001', observation, node, node.imagePath, {
-          imagePath: node.imagePath,
-          signatureTrusted: node.identity?.signatureTrusted ?? null,
-          publisher: node.identity?.publisher || '',
-        }, emitted)
-      }
       const parent = node.parentProcessKey ? this.processes.get(node.parentProcessKey) : undefined
-      if (parent && RISKY_PARENTS.has(parent.processName.toLowerCase()) &&
-          (SUSPICIOUS_CHILDREN.has(node.processName.toLowerCase()) || this.isUserWritable(node.imagePath))) {
-        this.evaluate('EDR-PROC-002', observation, node, node.imagePath, {
-          parentProcessKey: parent.processKey,
-          parentProcessName: parent.processName,
-          childProcessName: node.processName,
-        }, emitted)
-      }
+      const inspection = inspectProcessStart(observation, node, parent)
+      for (const match of inspection.matches) this.evaluate(match.ruleId, observation, node, match.target, match.evidence, emitted)
+      if (inspection.scriptCandidate) this.scriptCandidates.set(node.processKey, inspection.scriptCandidate)
     }
+    this.correlateScriptCandidate(observation, node, emitted)
 
     const target = observation.target || observation.path || ''
     if (target && /personalsafer/i.test(target) &&
@@ -354,7 +333,7 @@ export class EdrEngine {
           elapsedMs: observation.timestampMs - sensitive.timestampMs,
         }, emitted)
       }
-      if (this.isUserWritable(node.imagePath) && node.identity?.signatureTrusted !== true) {
+      if (isUserWritableExecutionPath(node.imagePath) && node.identity?.signatureTrusted !== true) {
         this.evaluate('EDR-C2-001', observation, node, target, {
           imagePath: node.imagePath,
           networkTarget: target,
@@ -607,9 +586,35 @@ export class EdrEngine {
     return value.replace(/\//g, '\\').replace(/\\+/g, '\\').toLowerCase()
   }
 
-  private isUserWritable(value: string): boolean {
-    const normalized = this.normalizePath(value)
-    return normalized.includes('\\users\\') && USER_WRITABLE_MARKERS.some((marker) => normalized.includes(marker))
+  private correlateScriptCandidate(observation: EdrObservation, node: EdrProcessNode | undefined, emitted: EdrFinding[]): void {
+    if (!node || !['process_start', 'image_load', 'file_create', 'file_write', 'network_connect'].includes(observation.type)) return
+    const keys = [node.processKey, ...(node.parentProcessKey ? [node.parentProcessKey] : [])]
+    for (const key of keys) {
+      const candidate = this.scriptCandidates.get(key)
+      if (!candidate || (observation.type === 'process_start' && key === node.processKey && observation.timestampMs === candidate.timestampMs)) continue
+      const elapsedMs = observation.timestampMs - candidate.timestampMs
+      if (elapsedMs < 0 || elapsedMs > this.policy.scriptChainWindowMs) {
+        if (elapsedMs > this.policy.scriptChainWindowMs) this.scriptCandidates.delete(key)
+        continue
+      }
+      const actor = this.processes.get(candidate.processKey)
+      if (!actor) continue
+      const target = observation.target || observation.path || node.imagePath
+      this.evaluate('EDR-PROC-003', observation, actor, target, {
+        ...candidate.evidence,
+        effectType: observation.type,
+        effectTarget: target,
+        elapsedMs,
+      }, emitted)
+      this.scriptCandidates.delete(key)
+      break
+    }
+  }
+
+  private pruneScriptCandidates(observedAtMs: number): void {
+    for (const [key, candidate] of this.scriptCandidates) {
+      if (observedAtMs - candidate.timestampMs > this.policy.scriptChainWindowMs) this.scriptCandidates.delete(key)
+    }
   }
 
   private isExternalTarget(target: string): boolean {
