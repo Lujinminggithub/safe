@@ -26,4 +26,22 @@ const nativeProject = readFileSync(resolve(root, 'src/native/binding.gyp'), 'utf
 assert(kernelProject.includes('..\\shared'), 'kernel project does not include src/shared')
 assert(nativeProject.includes('../shared'), 'native project does not include src/shared')
 
+const queueHeaderPath = resolve(root, 'src/kernel/edr/edr_event_queue.h')
+const queueSourcePath = resolve(root, 'src/kernel/edr/edr_event_queue.c')
+assert(existsSync(queueHeaderPath), 'EDR event queue header is missing')
+assert(existsSync(queueSourcePath), 'EDR event queue source is missing')
+const queueHeader = readFileSync(queueHeaderPath, 'utf8')
+const queueSource = readFileSync(queueSourcePath, 'utf8')
+for (const token of [
+  'EDR_CRITICAL_QUEUE_CAPACITY 128',
+  'EDR_NORMAL_QUEUE_CAPACITY 512',
+  'EdrEventQueueEnqueue',
+  'EdrEventQueueDequeueBatch',
+  'EdrEventQueueGetStats',
+]) {
+  assert(queueHeader.includes(token), `EDR queue contract is missing ${token}`)
+}
+assert(queueSource.includes('NonPagedPoolNx'), 'EDR queues must use nonpaged memory')
+assert(queueSource.includes('InterlockedIncrement64'), 'EDR sequence must use an atomic 64-bit increment')
+
 process.stdout.write('EDR V2 protocol contract passed.\n')
