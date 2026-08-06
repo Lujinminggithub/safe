@@ -16,6 +16,7 @@ import { isIP } from 'node:net'
 import { EDR_RULE_BY_ID, EDR_RULE_CATALOG } from './edr_rule_catalog'
 import { EdrRuleHealthTracker } from './edr_rule_health'
 import { inspectProcessStart, isUserWritableExecutionPath, type EdrScriptCandidate } from './edr_rules/process_rules'
+import { inspectCredentialObservation } from './edr_rules/credential_rules'
 
 export interface EdrEngineOptions {
   maxProcesses?: number
@@ -293,6 +294,13 @@ export class EdrEngine {
     }
     this.correlateScriptCandidate(observation, node, emitted)
 
+    const targetProcessKey = typeof observation.details?.targetProcessKey === 'string'
+      ? observation.details.targetProcessKey : ''
+    const targetProcess = targetProcessKey ? this.processes.get(targetProcessKey) : undefined
+    for (const match of inspectCredentialObservation(observation, node, targetProcess)) {
+      this.evaluate(match.ruleId, observation, node, match.target, match.evidence, emitted)
+    }
+
     const target = observation.target || observation.path || ''
     if (target && /personalsafer/i.test(target) &&
         ['registry_change', 'file_write', 'file_delete', 'file_rename', 'protection_change'].includes(observation.type)) {
@@ -398,7 +406,7 @@ export class EdrEngine {
   ): void {
     const rule = this.policy.rules.find((item) => item.id === ruleId)
     if (!rule?.enabled || rule.mode === 'disabled') return
-    const excepted = this.isExcepted(rule, node)
+    const excepted = this.isExcepted(rule, node, observation, target)
     this.ruleHealth.recordEvaluation(ruleId, { timestampMs: observation.timestampMs, matched: !excepted, excepted })
     if (excepted) return
     const dedupeTarget = ruleId === 'EDR-RANSOM-001' || ruleId === 'EDR-PROC-001' || ruleId === 'EDR-PROC-002'
@@ -432,19 +440,39 @@ export class EdrEngine {
     emitted.push(finding)
   }
 
-  private isExcepted(rule: EdrRuleConfig, node: EdrProcessNode | undefined): boolean {
+  private isExcepted(rule: EdrRuleConfig, node: EdrProcessNode | undefined, observation: EdrObservation, target: string): boolean {
     if (!node) return false
     const parent = node.parentProcessKey ? this.processes.get(node.parentProcessKey) : undefined
-    return rule.exceptions.some((exception) => this.exceptionMatches(exception, node, parent))
+    return rule.exceptions.some((exception) => this.exceptionMatches(exception, node, parent, observation, target))
   }
 
-  private exceptionMatches(exception: EdrRuleException, node: EdrProcessNode, parent?: EdrProcessNode): boolean {
+  private exceptionMatches(
+    exception: EdrRuleException,
+    node: EdrProcessNode,
+    parent: EdrProcessNode | undefined,
+    observation: EdrObservation,
+    target: string,
+  ): boolean {
+    if (exception.expiresAtMs !== undefined && observation.timestampMs > exception.expiresAtMs) return false
     const checks: boolean[] = []
     if (exception.processNames?.length) checks.push(exception.processNames.some((value) => value.toLowerCase() === node.processName.toLowerCase()))
     if (exception.imagePathPrefixes?.length) checks.push(exception.imagePathPrefixes.some((value) => this.normalizePath(node.imagePath).startsWith(this.normalizePath(value))))
-    if (exception.publishers?.length) checks.push(exception.publishers.some((value) => value.toLowerCase() === (node.identity?.publisher || '').toLowerCase()))
+    if (exception.publishers?.length) checks.push(node.identity?.signatureTrusted === true &&
+      exception.publishers.some((value) => value.toLowerCase() === (node.identity?.publisher || '').toLowerCase()))
     if (exception.sha256?.length) checks.push(exception.sha256.some((value) => value.toLowerCase() === (node.identity?.sha256 || '').toLowerCase()))
     if (exception.parentProcessNames?.length) checks.push(Boolean(parent && exception.parentProcessNames.some((value) => value.toLowerCase() === parent.processName.toLowerCase())))
+    if (exception.parentImagePathPrefixes?.length) checks.push(Boolean(parent && exception.parentImagePathPrefixes
+      .some((value) => this.normalizePath(parent.imagePath).startsWith(this.normalizePath(value)))))
+    if (exception.parentPublishers?.length) checks.push(Boolean(parent?.identity?.signatureTrusted === true &&
+      exception.parentPublishers.some((value) => value.toLowerCase() === (parent.identity?.publisher || '').toLowerCase())))
+    if (exception.userSids?.length) checks.push(exception.userSids.some((value) => value.toLowerCase() === (node.identity?.userSid || '').toLowerCase()))
+    if (exception.sessionIds?.length) checks.push(exception.sessionIds.includes(node.identity?.sessionId ?? -1))
+    if (exception.commandLinePredicates?.length) {
+      const commandLine = typeof observation.details?.commandLine === 'string' ? observation.details.commandLine.toLowerCase() : ''
+      checks.push(Boolean(commandLine) && exception.commandLinePredicates.every((value) => commandLine.includes(value.toLowerCase())))
+    }
+    if (exception.targetPrefixes?.length) checks.push(exception.targetPrefixes
+      .some((value) => this.normalizePath(target).startsWith(this.normalizePath(value))))
     return checks.length >= 2 && checks.every(Boolean)
   }
 

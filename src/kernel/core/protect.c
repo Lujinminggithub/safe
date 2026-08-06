@@ -12,6 +12,7 @@
 #define PS_PROTECT_REGISTRY_ALTITUDE L"379952"
 #define PS_PROTECT_MAX_DYNAMIC_PIDS 64
 #define PS_PROTECT_MAX_SYSTEM_PIDS 256
+#define PS_PROTECT_MAX_CREDENTIAL_PIDS 8
 #define PS_PROCESS_TERMINATE         0x0001UL
 #define PS_PROCESS_CREATE_THREAD     0x0002UL
 #define PS_PROCESS_VM_OPERATION      0x0008UL
@@ -31,6 +32,12 @@
     (THREAD_TERMINATE | THREAD_SUSPEND_RESUME | THREAD_SET_CONTEXT | \
      PS_THREAD_DIRECT_IMPERSONATION)
 #define PS_EDR_REGISTRY_DIGEST_LIMIT 256
+#define PS_EDR_CREDENTIAL_DENIED_PROCESS_ACCESS \
+    (PS_PROCESS_VM_READ | PS_PROCESS_VM_WRITE | PS_PROCESS_VM_OPERATION | \
+     PS_PROCESS_CREATE_THREAD | PS_PROCESS_DUP_HANDLE)
+#define PS_EDR_CREDENTIAL_DENIED_THREAD_ACCESS \
+    (THREAD_TERMINATE | THREAD_SUSPEND_RESUME | THREAD_SET_CONTEXT | \
+     PS_THREAD_DIRECT_IMPERSONATION)
 
 NTKERNELAPI PUCHAR NTAPI PsGetProcessImageFileName(_In_ PEPROCESS Process);
 
@@ -56,6 +63,8 @@ typedef struct _PS_PROTECT_CONTEXT {
     ULONG DynamicPids[PS_PROTECT_MAX_DYNAMIC_PIDS];
     ULONG SystemPidCount;
     ULONG SystemPids[PS_PROTECT_MAX_SYSTEM_PIDS];
+    ULONG CredentialPidCount;
+    ULONG CredentialPids[PS_PROTECT_MAX_CREDENTIAL_PIDS];
     PVOID ObRegistrationHandle;
     LARGE_INTEGER RegistryCookie;
     volatile LONG RegistryRegistered;
@@ -183,6 +192,33 @@ ProtectImageIsOperatingSystem(_In_ PCUNICODE_STRING ImagePath)
         if (ProtectUnicodeContainsAt(ImagePath, offset, windowsSegment, &endChars)) return TRUE;
     }
     return FALSE;
+}
+
+static BOOLEAN
+ProtectUnicodeEndsWith(_In_ PCUNICODE_STRING Value, _In_z_ const WCHAR* Suffix)
+{
+    USHORT valueChars;
+    USHORT suffixChars = 0;
+    USHORT offset;
+    USHORT index;
+
+    if (Value == NULL || Value->Buffer == NULL) return FALSE;
+    while (Suffix[suffixChars] != L'\0') ++suffixChars;
+    valueChars = Value->Length / sizeof(WCHAR);
+    if (valueChars < suffixChars) return FALSE;
+    offset = valueChars - suffixChars;
+    for (index = 0; index < suffixChars; ++index) {
+        if (ProtectFoldPathChar(Value->Buffer[offset + index]) != ProtectFoldPathChar(Suffix[index])) return FALSE;
+    }
+    return TRUE;
+}
+
+static BOOLEAN
+ProtectImageIsCredentialTarget(_In_ PCUNICODE_STRING ImagePath)
+{
+    return ProtectImageIsOperatingSystem(ImagePath) &&
+        (ProtectUnicodeEndsWith(ImagePath, L"\\System32\\lsass.exe") ||
+         ProtectUnicodeEndsWith(ImagePath, L"\\System32\\winlogon.exe"));
 }
 
 static BOOLEAN
@@ -469,9 +505,12 @@ ProtectRegistryCallback(_In_ PVOID Context, _In_opt_ PVOID Argument1, _In_opt_ P
             "registry %s pid=%lu key=%wZ value=%wZ",
             policyAction == 2 ? "block" : "audit", processId, keyName, valueName);
     }
-    blocked = productBlocked ||
-        (policyAction == 2 && !ProtectShouldBypassDlp(processId));
     targetFamily = ProtectClassifyRegistryTarget(keyName);
+    blocked = productBlocked ||
+        (policyAction == 2 && !ProtectShouldBypassDlp(processId)) ||
+        (targetFamily == PS_EDR_REGISTRY_FAMILY_CREDENTIAL &&
+         PolicyEngineQueryEdrCredentialStoreAction() == FileActionBlock &&
+         !ProtectShouldBypassDlp(processId));
     ProtectEmitRegistryEvent(
         operation,
         targetFamily,
@@ -565,10 +604,20 @@ ProtectIsCredentialTarget(
     _In_ PEPROCESS Process
     )
 {
-    const char* name = (const char*)PsGetProcessImageFileName(Process);
-    return name != NULL &&
-        (_stricmp(name, "lsass.exe") == 0 ||
-         _stricmp(name, "winlogon.exe") == 0);
+    KIRQL oldIrql;
+    ULONG processId = HandleToULong(PsGetProcessId(Process));
+    ULONG index;
+    BOOLEAN matched = FALSE;
+
+    KeAcquireSpinLock(&gProtect.ListLock, &oldIrql);
+    for (index = 0; index < gProtect.CredentialPidCount; ++index) {
+        if (gProtect.CredentialPids[index] == processId) {
+            matched = TRUE;
+            break;
+        }
+    }
+    KeReleaseSpinLock(&gProtect.ListLock, oldIrql);
+    return matched;
 }
 
 static
@@ -626,6 +675,8 @@ ProtectEmitHandleAccessEvent(
     handleAccess.Decision = removedAccess != 0
         ? PS_EDR_HANDLE_DECISION_RIGHTS_REMOVED
         : PS_EDR_HANDLE_DECISION_OBSERVED;
+    handleAccess.TargetFlags = (CredentialTarget ? PS_EDR_HANDLE_TARGET_CREDENTIAL : 0) |
+        (ProtectedTarget ? PS_EDR_HANDLE_TARGET_PRODUCT : 0);
     if (!NT_SUCCESS(EdrRecordBuilderAppend(
             &builder,
             PsEdrRecordHandleAccess,
@@ -667,6 +718,7 @@ ProtectHandlePreOperation(_In_ PVOID RegistrationContext, _Inout_ POB_PRE_OPERAT
     UCHAR operation;
     BOOLEAN protectedTarget;
     BOOLEAN credentialTarget;
+    ULONG credentialAction;
 
     UNREFERENCED_PARAMETER(RegistrationContext);
     if (Info->KernelHandle ||
@@ -699,8 +751,16 @@ ProtectHandlePreOperation(_In_ PVOID RegistrationContext, _Inout_ POB_PRE_OPERAT
 
     protectedTarget = ProtectIsProcessProtected(targetPid);
     credentialTarget = ProtectIsCredentialTarget(targetProcess);
+    credentialAction = credentialTarget
+        ? PolicyEngineQueryEdrCredentialProcessAction()
+        : FileActionNone;
     if (objectType == PS_EDR_HANDLE_OBJECT_PROCESS && protectedTarget && ProtectShouldEnforce()) {
         *desiredAccess &= ~PS_PROTECT_DENIED_PROCESS_ACCESS;
+    }
+    if (credentialAction == FileActionBlock && !ProtectShouldBypassDlp(sourcePid)) {
+        *desiredAccess &= objectType == PS_EDR_HANDLE_OBJECT_PROCESS
+            ? ~PS_EDR_CREDENTIAL_DENIED_PROCESS_ACCESS
+            : ~PS_EDR_CREDENTIAL_DENIED_THREAD_ACCESS;
     }
     ProtectEmitHandleAccessEvent(
         sourcePid,
@@ -905,11 +965,13 @@ ProtectProcessStarted(_In_ ULONG ProcessId, _In_opt_ PCUNICODE_STRING ImagePath)
     ULONG i;
     BOOLEAN matched = FALSE;
     BOOLEAN systemProcess;
+    BOOLEAN credentialProcess;
 
     if (InterlockedCompareExchange(&gProtect.Initialized, 0, 0) == FALSE ||
         ProcessId == 0 || ImagePath == NULL || ImagePath->Buffer == NULL) return;
 
     systemProcess = ProtectImageIsOperatingSystem(ImagePath);
+    credentialProcess = ProtectImageIsCredentialTarget(ImagePath);
     KeAcquireSpinLock(&gProtect.ListLock, &oldIrql);
     for (i = 0; i < gProtect.ProcessImageCount; ++i) {
         if (ProtectUnicodePathMatches(ImagePath, gProtect.ProcessImages[i])) {
@@ -934,6 +996,15 @@ ProtectProcessStarted(_In_ ULONG ProcessId, _In_opt_ PCUNICODE_STRING ImagePath)
         }
         if (i == gProtect.SystemPidCount && gProtect.SystemPidCount < PS_PROTECT_MAX_SYSTEM_PIDS) {
             gProtect.SystemPids[gProtect.SystemPidCount++] = ProcessId;
+        }
+    }
+    if (credentialProcess) {
+        for (i = 0; i < gProtect.CredentialPidCount; ++i) {
+            if (gProtect.CredentialPids[i] == ProcessId) break;
+        }
+        if (i == gProtect.CredentialPidCount &&
+            gProtect.CredentialPidCount < PS_PROTECT_MAX_CREDENTIAL_PIDS) {
+            gProtect.CredentialPids[gProtect.CredentialPidCount++] = ProcessId;
         }
     }
     KeReleaseSpinLock(&gProtect.ListLock, oldIrql);
@@ -978,6 +1049,13 @@ ProtectProcessStopped(_In_ ULONG ProcessId)
         if (gProtect.SystemPids[i] == ProcessId) {
             gProtect.SystemPids[i] = gProtect.SystemPids[gProtect.SystemPidCount - 1];
             --gProtect.SystemPidCount;
+            break;
+        }
+    }
+    for (i = 0; i < gProtect.CredentialPidCount; ++i) {
+        if (gProtect.CredentialPids[i] == ProcessId) {
+            gProtect.CredentialPids[i] = gProtect.CredentialPids[gProtect.CredentialPidCount - 1];
+            --gProtect.CredentialPidCount;
             break;
         }
     }

@@ -217,6 +217,7 @@ export class EdrRuntime {
     const targetPath = String(this.transportRecord(event, 'target_path')?.value || imagePath)
     const endpoint = this.transportRecord(event, 'network_endpoint')
     const fileOperation = this.transportRecord(event, 'file_operation')
+    const handleAccess = this.transportRecord(event, 'handle_access')
     const eventType = event.type === 6
       ? ({ 1: 'file_create', 2: 'file_write', 3: 'file_read', 4: 'file_delete', 5: 'file_rename' } as Record<number, EdrObservationType>)[Number(fileOperation?.operation)] || type
       : type
@@ -238,6 +239,11 @@ export class EdrRuntime {
     if (capabilityId) this.engine.setCapability(capabilityId, 'active', `Validated ${eventType} event received from EDR V2 transport`, timestampMs)
     const remoteAddress = String(endpoint?.remoteAddress || '')
     const remotePort = Number(endpoint?.remotePort || 0)
+    const targetCreateTimeMs = handleAccess
+      ? this.fileTimeToUnixMs(String(handleAccess.targetCreateTime100ns || ''), 0) : 0
+    const targetProcessKey = handleAccess && Number(handleAccess.targetProcessId) > 0 && targetCreateTimeMs > 0
+      ? `${Number(handleAccess.targetProcessId)}:${targetCreateTimeMs}` : ''
+    const targetProcess = targetProcessKey ? this.engine.getProcess(targetProcessKey) : undefined
     return this.ingest({
       schemaVersion: EDR_SCHEMA_VERSION,
       type: eventType,
@@ -246,11 +252,23 @@ export class EdrRuntime {
       pid: event.processId,
       processName: 'unknown',
       path: targetPath,
-      target: remoteAddress ? `${remoteAddress}${remotePort ? `:${remotePort}` : ''}` : targetPath,
+      target: remoteAddress ? `${remoteAddress}${remotePort ? `:${remotePort}` : ''}`
+        : targetProcess?.imagePath || targetPath,
       action: this.transportOutcome(event.outcome),
       direction: String(fileOperation?.direction ?? endpoint?.direction ?? ''),
       channel: String(fileOperation?.channel ?? ''),
-      details: this.transportDetails(event),
+      details: {
+        ...this.transportDetails(event),
+        ...(handleAccess ? {
+          targetProcessKey,
+          targetProcessName: targetProcess?.processName || '',
+          targetFlags: Number(handleAccess.targetFlags || 0),
+          objectType: Number(handleAccess.objectType || 0),
+          requestedAccess: Number(handleAccess.requestedAccess || 0),
+          grantedAccess: Number(handleAccess.grantedAccess || 0),
+          removedAccess: Number(handleAccess.removedAccess || 0),
+        } : {}),
+      },
     })
   }
 

@@ -6,6 +6,7 @@ const root = resolve(__dirname, '..')
 const protocolPath = resolve(root, 'src/shared/edr_protocol.h')
 const builderHeaderPath = resolve(root, 'src/kernel/edr/edr_record_builder.h')
 const builderSourcePath = resolve(root, 'src/kernel/edr/edr_record_builder.c')
+const nativeReaderPath = resolve(root, 'src/native/src/edr/event_reader.cpp')
 
 assert(existsSync(protocolPath), 'EDR V2 protocol is missing')
 assert(existsSync(builderHeaderPath), 'EDR record builder header is missing')
@@ -14,6 +15,7 @@ assert(existsSync(builderSourcePath), 'EDR record builder source is missing')
 const protocol = readFileSync(protocolPath, 'utf8')
 const header = readFileSync(builderHeaderPath, 'utf8')
 const source = readFileSync(builderSourcePath, 'utf8')
+const nativeReader = readFileSync(nativeReaderPath, 'utf8')
 for (const token of [
   'PsEdrRecordActor = 1',
   'PsEdrRecordImagePath = 2',
@@ -30,6 +32,7 @@ for (const token of [
   'PS_EDR_STRING_ENCODING_UTF16LE',
   'typedef struct _PS_EDR_UTF16_RECORD_PREFIX',
 ]) assert(protocol.includes(token), `sensor record ABI is missing ${token}`)
+assert(nativeReader.includes('targetCredential'), 'native decoder drops credential target classification')
 
 for (const token of [
   'EdrRecordBuilderInitialize',
@@ -96,9 +99,12 @@ for (const token of [
   'RequestedAccess',
   'GrantedAccess',
   'RemovedAccess',
+  'TargetFlags',
+  'PS_EDR_HANDLE_TARGET_CREDENTIAL',
   'OB_OPERATION_HANDLE_CREATE',
   'OB_OPERATION_HANDLE_DUPLICATE',
   'ProtectEmitHandleAccessEvent',
+  'PolicyEngineQueryEdrCredentialProcessAction',
 ]) assert(protectSource.includes(token), `handle sensor is missing ${token}`)
 assert.equal(
   (protectSource.match(/ObRegisterCallbacks/g) || []).length,

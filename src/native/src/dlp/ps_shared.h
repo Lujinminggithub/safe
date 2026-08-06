@@ -370,6 +370,9 @@ typedef struct _PS_POLICY_DATA {
     ULONG  CloudNetworkFallbackBlock;
     ULONG  ContentFailureImAction;
     ULONG  ContentFailureCloudDriveAction;
+    ULONG  EdrMemoryInjectionAction;
+    ULONG  EdrCredentialProcessAction;
+    ULONG  EdrCredentialStoreAction;
 } PS_POLICY_DATA, *PPS_POLICY_DATA;
 
 static_assert(sizeof(PS_POLICY_DATA) <= PS_POLICY_DATA_CAPACITY, "PS_POLICY_DATA exceeds IOCTL payload capacity");

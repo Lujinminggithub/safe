@@ -1271,6 +1271,28 @@ PolicyEngineIsAuditEnabled(VOID)
     return enabled;
 }
 
+ULONG
+PolicyEngineQueryEdrCredentialProcessAction(VOID)
+{
+    KIRQL oldIrql;
+    ULONG action;
+    KeAcquireSpinLock(&gPolicyState.Lock, &oldIrql);
+    action = gPolicyState.Initialized ? gPolicyState.Policy.EdrCredentialProcessAction : 0;
+    KeReleaseSpinLock(&gPolicyState.Lock, oldIrql);
+    return action;
+}
+
+ULONG
+PolicyEngineQueryEdrCredentialStoreAction(VOID)
+{
+    KIRQL oldIrql;
+    ULONG action;
+    KeAcquireSpinLock(&gPolicyState.Lock, &oldIrql);
+    action = gPolicyState.Initialized ? gPolicyState.Policy.EdrCredentialStoreAction : 0;
+    KeReleaseSpinLock(&gPolicyState.Lock, oldIrql);
+    return action;
+}
+
 NTSTATUS
 PolicyEngineSetPolicy(
     _In_ PPOLICY_COMMAND Command
@@ -1298,7 +1320,10 @@ PolicyEngineSetPolicy(
         snapshot->ContentFailureLocalAction > FileActionBlock ||
         snapshot->ContentFailureVmwareAction > FileActionBlock ||
         snapshot->ContentFailureNetworkShareAction > FileActionBlock ||
-        snapshot->ContentFailureRemovableAction > FileActionBlock) {
+        snapshot->ContentFailureRemovableAction > FileActionBlock ||
+        snapshot->EdrMemoryInjectionAction > FileActionBlock ||
+        snapshot->EdrCredentialProcessAction > FileActionBlock ||
+        snapshot->EdrCredentialStoreAction > FileActionBlock) {
         return STATUS_INVALID_PARAMETER;
     }
     KeAcquireSpinLock(&gPolicyState.Lock, &oldIrql);

@@ -172,6 +172,11 @@ static Napi::Value DecodeRecords(Napi::Env env, const UCHAR* payload, ULONG payl
             record.Set("objectType", value.ObjectType);
             record.Set("operation", value.Operation);
             record.Set("decision", value.Decision);
+            record.Set("targetFlags", value.TargetFlags);
+            record.Set("targetCredential", Napi::Boolean::New(env,
+                (value.TargetFlags & PS_EDR_HANDLE_TARGET_CREDENTIAL) != 0));
+            record.Set("targetProduct", Napi::Boolean::New(env,
+                (value.TargetFlags & PS_EDR_HANDLE_TARGET_PRODUCT) != 0));
             break;
         }
         case PsEdrRecordImageLoad: {

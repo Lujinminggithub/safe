@@ -226,7 +226,7 @@ function loadAndRestore(storageInitialized = false): any {
     enabled: true,
     rootDirectory: `\\??\\${quarantineRoot}`,
   })) throw new Error('QUARANTINE_INITIALIZATION_FAILED')
-  const policyResult = applyPolicyToKernel(addon, getPersistedPolicy())
+  const policyResult = applyPolicyToKernel(addon, getPersistedPolicy(), edrRuntime?.getPolicy())
   if (!policyResult.success) throw new Error(policyResult.error || 'POLICY_RESTORE_FAILED')
   startBrokerEventPump(kernel)
   scheduleRecovery(addon)
@@ -560,7 +560,7 @@ async function dispatch(request: BrokerRequest): Promise<any> {
     case 'policy.set': {
       const { addon } = requireKernel()
       const candidate = preparePolicyUpdate(request.params?.policy)
-      const result = applyPolicyToKernel(addon, candidate)
+      const result = applyPolicyToKernel(addon, candidate, edrRuntime?.getPolicy())
       if (!result.success) throw new Error(result.error || 'POLICY_UPDATE_FAILED')
       const persisted = persistPolicy({
         ...candidate,
@@ -755,7 +755,7 @@ export async function startSystemBroker(): Promise<void> {
   }
   startPolicySource(async (policy, signedEdrPolicy) => {
     const { addon, kernel } = requireKernel()
-    const result = applyPolicyToKernel(addon, policy)
+    const result = applyPolicyToKernel(addon, policy, signedEdrPolicy)
     if (!result.success) throw new Error(result.error || 'POLICY_SOURCE_APPLY_FAILED')
     if (signedEdrPolicy) requireEdrRuntime().setPolicy(signedEdrPolicy)
     invalidateFileVerdicts()

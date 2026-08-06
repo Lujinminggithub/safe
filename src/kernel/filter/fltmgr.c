@@ -481,6 +481,42 @@ IsCreateMutationIntent(
 
 static
 BOOLEAN
+PathContainsCredentialStoreLeaf(_In_z_ PCWSTR Path, _In_z_ PCWSTR Marker)
+{
+    SIZE_T pathLength;
+    SIZE_T markerLength;
+    SIZE_T offset;
+
+    if (Path == NULL || Marker == NULL) return FALSE;
+    pathLength = wcslen(Path);
+    markerLength = wcslen(Marker);
+    if (markerLength == 0 || pathLength < markerLength) return FALSE;
+    for (offset = 0; offset + markerLength <= pathLength; ++offset) {
+        PCWSTR suffix;
+        if (_wcsnicmp(Path + offset, Marker, markerLength) != 0) continue;
+        suffix = Path + offset + markerLength;
+        if (*suffix == L'\0' || *suffix == L':' ||
+            _wcsicmp(suffix, L".LOG") == 0 ||
+            _wcsicmp(suffix, L".LOG1") == 0 ||
+            _wcsicmp(suffix, L".LOG2") == 0 ||
+            _wcsicmp(suffix, L".blf") == 0 ||
+            _wcsicmp(suffix, L".regtrans-ms") == 0) return TRUE;
+    }
+    return FALSE;
+}
+
+static
+BOOLEAN
+IsCredentialStoreFilePath(_In_z_ PCWSTR Path)
+{
+    return PathContainsCredentialStoreLeaf(Path, L"\\Windows\\System32\\config\\SAM") ||
+        PathContainsCredentialStoreLeaf(Path, L"\\Windows\\System32\\config\\SECURITY") ||
+        PathContainsCredentialStoreLeaf(Path, L"\\Windows\\System32\\config\\SYSTEM") ||
+        PathContainsCredentialStoreLeaf(Path, L"\\NTDS\\ntds.dit");
+}
+
+static
+BOOLEAN
 IsRemovableVolume(
     _In_ PCFLT_RELATED_OBJECTS FltObjects
     )
@@ -2056,6 +2092,18 @@ HandleClassifiedFileOperation(
           FlagOn(Data->Iopb->Parameters.Create.SecurityContext->DesiredAccess,
               DELETE | FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_ATTRIBUTES |
               WRITE_DAC | WRITE_OWNER)))) {
+        event->ActionResult = ActionBlocked;
+        FileEventEnqueue(event);
+        FltReleaseFileNameInformation(nameInfo);
+        FileEventFree(event);
+        Data->IoStatus.Status = STATUS_ACCESS_DENIED;
+        Data->IoStatus.Information = 0;
+        return FLT_PREOP_COMPLETE;
+    }
+
+    if (PolicyEngineQueryEdrCredentialStoreAction() == FileActionBlock &&
+        IsCredentialStoreFilePath(event->FileName) &&
+        !ProtectShouldBypassDlp(event->ProcessId)) {
         event->ActionResult = ActionBlocked;
         FileEventEnqueue(event);
         FltReleaseFileNameInformation(nameInfo);

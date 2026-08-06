@@ -45,6 +45,12 @@ BOOLEAN
 PolicyEngineIsAuditEnabled(VOID);
 
 ULONG
+PolicyEngineQueryEdrCredentialProcessAction(VOID);
+
+ULONG
+PolicyEngineQueryEdrCredentialStoreAction(VOID);
+
+ULONG
 PolicyEngineQueryRegistryAction(
     _In_ PCUNICODE_STRING KeyPath,
     _In_opt_ PCUNICODE_STRING ValueName

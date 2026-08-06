@@ -236,6 +236,11 @@ GetPolicy(const Napi::CallbackInfo& info)
     policy.Set("networkFilterEnabled", Napi::Boolean::New(env, pol->NetworkFilterEnabled != 0));
     policy.Set("auditEnabled", Napi::Boolean::New(env, pol->AuditEnabled != 0));
     policy.Set("policyGeneration", Napi::Number::New(env, pol->PolicyGeneration));
+    Napi::Object edrRuleActions = Napi::Object::New(env);
+    edrRuleActions.Set("memoryInjection", FileActionName(pol->EdrMemoryInjectionAction));
+    edrRuleActions.Set("credentialProcess", FileActionName(pol->EdrCredentialProcessAction));
+    edrRuleActions.Set("credentialStore", FileActionName(pol->EdrCredentialStoreAction));
+    policy.Set("edrRuleActions", edrRuleActions);
     Napi::Object contentInspection = Napi::Object::New(env);
     Napi::Object failureModes = Napi::Object::New(env);
     contentInspection.Set("enabled", Napi::Boolean::New(env, pol->ContentInspectionEnabled != 0));
@@ -453,6 +458,12 @@ SetPolicy(const Napi::CallbackInfo& info)
     pol.ContentFailureRemovableAction = 1;
     pol.ContentFailureImAction = 2;
     pol.ContentFailureCloudDriveAction = 2;
+    if (p.Has("edrRuleActions") && p.Get("edrRuleActions").IsObject()) {
+        Napi::Object actions = p.Get("edrRuleActions").As<Napi::Object>();
+        pol.EdrMemoryInjectionAction = PolicyActionValue(actions, "memoryInjection", 0);
+        pol.EdrCredentialProcessAction = PolicyActionValue(actions, "credentialProcess", 0);
+        pol.EdrCredentialStoreAction = PolicyActionValue(actions, "credentialStore", 0);
+    }
     if (p.Has("fileContentInspection") && p.Get("fileContentInspection").IsObject()) {
         Napi::Object content = p.Get("fileContentInspection").As<Napi::Object>();
         pol.ContentInspectionEnabled = content.Has("enabled") && content.Get("enabled").ToBoolean().Value();

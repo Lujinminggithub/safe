@@ -360,8 +360,15 @@ export function preparePolicyUpdate(policy: any): any {
   })
 }
 
-export function toKernelPolicy(policy: any): any {
+export function toKernelPolicy(policy: any, edrPolicy?: { rules?: Array<{ id: string; enabled: boolean; mode: string; exceptions?: unknown[] }> }): any {
   const normalized = normalizePolicy(policy)
+  const edrAction = (ruleId: string): 'none' | 'audit' | 'block' => {
+    const rule = edrPolicy?.rules?.find((item) => item.id === ruleId)
+    if (!rule?.enabled || rule.mode === 'disabled') return 'none'
+    // Dynamic exceptions cannot be proven in an Ob callback until the Broker
+    // registers an exact PID/create-time trust lease. Never over-block them.
+    return rule.mode === 'block' && (!Array.isArray(rule.exceptions) || rule.exceptions.length === 0) ? 'block' : 'audit'
+  }
   return {
     policyGeneration: normalized.policyGeneration,
     fileFilterEnabled: normalized.fileFilterEnabled,
@@ -389,6 +396,11 @@ export function toKernelPolicy(policy: any): any {
     blockedJsonKeys: normalized.blockedJsonKeys,
     blockedJsonPaths: normalized.blockedJsonPaths,
     blockedJsonValues: normalized.blockedJsonValues,
+    edrRuleActions: {
+      memoryInjection: edrAction('EDR-MEM-001'),
+      credentialProcess: edrAction('EDR-CRED-001'),
+      credentialStore: edrAction('EDR-CRED-002'),
+    },
   }
 }
 
@@ -439,10 +451,10 @@ export function getPolicyReadbackDifferences(requested: any, applied: any): stri
   return differences
 }
 
-export function applyPolicyToKernel(addon: any, policy: any) {
+export function applyPolicyToKernel(addon: any, policy: any, edrPolicy?: { rules?: Array<{ id: string; enabled: boolean; mode: string; exceptions?: unknown[] }> }) {
   const errors = validatePolicy(policy)
   if (errors.length > 0) return { success: false, error: errors.join('；') }
-  const kernelPolicy = toKernelPolicy(policy)
+  const kernelPolicy = toKernelPolicy(policy, edrPolicy)
   if (!addon?.dlp?.policy_manager?.setPolicy?.(kernelPolicy)) {
     return { success: false, error: 'kernel rejected policy update' }
   }
@@ -451,10 +463,14 @@ export function applyPolicyToKernel(addon: any, policy: any) {
     return { success: false, error: 'policy write succeeded but kernel readback failed' }
   }
   const appliedPolicy = transformNativePolicy(nativePolicy)
+  const differences = getPolicyReadbackDifferences(policy, appliedPolicy)
+  if (JSON.stringify(nativePolicy.edrRuleActions || {}) !== JSON.stringify(kernelPolicy.edrRuleActions || {})) {
+    return { success: false, error: 'kernel EDR policy readback mismatch' }
+  }
   return {
     success: true,
     policy: appliedPolicy,
-    differences: getPolicyReadbackDifferences(policy, appliedPolicy),
+    differences,
   }
 }
 

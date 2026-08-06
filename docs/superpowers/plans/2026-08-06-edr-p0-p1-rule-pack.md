@@ -106,11 +106,11 @@
 - 新建：`scripts/test-edr-p0-credential-rules.js`
 - 扩展：`scripts/test-edr-sensor-contract.js`
 
-- [ ] 先写 `EDR-MEM-001`、`EDR-CRED-001/002` 的权限位、目标身份、签名例外和审计/阻断结果测试。
-- [ ] 内核 Ob 回调对 VM write/operation、create-thread、duplicate-handle、可执行 section 和凭据进程危险权限发布定长事件；`CRED-001` 在已激活策略下同步剥离或拒绝权限。
-- [ ] 规范化 SAM/SECURITY/SYSTEM/LSA/DPAPI、hive save/export、shadow-copy 凭据路径，`CRED-002` 只在备份身份、窗口和目的地同时匹配时例外。
-- [ ] `MEM-001` 默认 audit；`CRED-001/002` 高置信默认 block，并保留 Microsoft/安全产品 signer + 受保护安装路径 + 服务 SID 的三属性例外。
-- [ ] 运行协议、传感器、规则测试和 WDK 栈门禁，提交：`feat(edr): enforce credential access guards`
+- [x] 先写 `EDR-MEM-001`、`EDR-CRED-001/002` 的权限位、目标身份、签名例外和审计/阻断结果测试。
+- [x] 内核 Ob 回调对 VM write/operation、create-thread、duplicate-handle 和凭据进程危险权限发布定长事件，现有 image sensor 覆盖可执行映像装载；`CRED-001` 在已激活策略下同步剥离权限。
+- [x] 规范化 SAM/SECURITY/SYSTEM/LSA/DPAPI、hive save/export、shadow-copy 凭据路径，`CRED-002` 只在备份身份、窗口和目的地同时匹配时例外。
+- [x] `MEM-001` 默认 audit；`CRED-001/002` 高置信默认 block，并保留 Microsoft/安全产品 signer + 受保护安装路径 + 服务 SID 的三属性例外。
+- [x] 运行协议、传感器、规则测试和 WDK 栈门禁，提交：`feat(edr): enforce credential access guards`
 
 ### 任务 6：实现服务、驱动、注册表与产品篡改 P0 规则
 
