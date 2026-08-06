@@ -46,6 +46,7 @@ Napi::Object InitIdentityResolverAddon(Napi::Env env, Napi::Object exports);
 Napi::Object InitEndpointControlAddon(Napi::Env env, Napi::Object exports);
 Napi::Object InitEdrProcessSensorAddon(Napi::Env env, Napi::Object exports);
 Napi::Object InitEdrEventReaderAddon(Napi::Env env, Napi::Object exports);
+Napi::Object InitEdrLocalSensorAddon(Napi::Env env, Napi::Object exports);
 
 // Forward declarations for audit sub-module initializers.
 // "audit" is also a nested namespace (audit.file_audit, audit.net_audit).
@@ -128,6 +129,9 @@ Napi::Object InitEdrAddon(Napi::Env env, Napi::Object exports) {
     Napi::Object eventReader = Napi::Object::New(env);
     InitEdrEventReaderAddon(env, eventReader);
     exports.Set("event_reader", eventReader);
+    Napi::Object localSensor = Napi::Object::New(env);
+    InitEdrLocalSensorAddon(env, localSensor);
+    exports.Set("local_sensor", localSensor);
     return exports;
 }
 

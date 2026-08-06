@@ -19,6 +19,7 @@
         "src/dlp/endpoint_control.cpp",
         "src/edr/process_sensor.cpp",
         "src/edr/event_reader.cpp",
+        "src/edr/local_sensor.cpp",
         "src/audit/file_audit.cpp",
         "src/audit/net_audit.cpp",
         "src/common/event_buffer.cpp",
@@ -51,6 +52,11 @@
             ,"-lcfgmgr32.lib"
             ,"-lwinspool.lib"
             ,"-lshell32.lib"
+            ,"-ltaskschd.lib"
+            ,"-lwbemuuid.lib"
+            ,"-lnetapi32.lib"
+            ,"-lole32.lib"
+            ,"-loleaut32.lib"
           ],
           "msvs_settings": {
             "VCCLCompilerTool": {

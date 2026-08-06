@@ -107,6 +107,15 @@ export class EdrRuntime {
     })
   }
 
+  ingestLocalObservation(observation: EdrObservation): EdrFinding[] {
+    if (!['task_change', 'wmi_activity', 'account_change'].includes(observation?.type)) return []
+    return this.ingest({
+      ...observation,
+      schemaVersion: EDR_SCHEMA_VERSION,
+      timestampMs: Number.isFinite(observation.timestampMs) ? observation.timestampMs : Date.now(),
+    })
+  }
+
   ingestTransportEvent(event: EdrTransportEvent): EdrFinding[] {
     const types: Record<number, EdrObservationType> = {
       1: 'process_start',

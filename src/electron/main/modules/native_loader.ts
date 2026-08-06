@@ -8,6 +8,7 @@
 import { join } from 'path'
 import { existsSync } from 'fs'
 import { isPackagedRuntime, runtimeResourcesPath } from './runtime'
+import type { EdrLocalSensorSnapshot } from './edr_local_sensors'
 
 // 原生插件的导出接口
 export interface NativeAddon {
@@ -101,6 +102,9 @@ export interface NativeAddon {
     }
   }
   edr?: {
+    local_sensor?: {
+      captureSnapshot: () => Promise<EdrLocalSensorSnapshot>
+    }
     process_sensor?: {
       enumerateProcesses: () => Array<{
         pid: number

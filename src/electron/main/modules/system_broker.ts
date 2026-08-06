@@ -15,6 +15,7 @@ import { isPackagedRuntime, quitRuntime, runtimeResourcesPath } from './runtime'
 import { resolveProcessIdentity } from './process_identity'
 import { EdrRuntime } from './edr_runtime'
 import { EdrIngestion } from './edr_ingestion'
+import { EdrLocalSensors, type EdrLocalSensorSnapshot } from './edr_local_sensors'
 import type { EdrQueueStats, EdrTransportEvent } from './edr_types'
 import {
   getPolicySourceStatus,
@@ -37,6 +38,7 @@ let localSystemIdentity: boolean | null = null
 let recoveryStarted = false
 let edrRuntime: EdrRuntime | null = null
 let edrIngestion: EdrIngestion | null = null
+let edrLocalSensors: EdrLocalSensors | null = null
 const brokerFileEvents: any[] = []
 const brokerNetEvents: any[] = []
 const MAX_BROKER_EVENTS = 512
@@ -640,6 +642,23 @@ function startEdrRuntime(storageRoot?: string): void {
   })
   edrRuntime.setCapability('event_transport', 'unsupported', 'Waiting for the EDR V2 driver transport')
   edrRuntime.start()
+  const unsupportedSnapshot = (details: string): EdrLocalSensorSnapshot => ({
+    tasks: { state: 'unsupported', details, items: [] },
+    wmi: { state: 'unsupported', details, items: [] },
+    accounts: { state: 'unsupported', details, items: [] },
+  })
+  edrLocalSensors = new EdrLocalSensors({
+    capture: async () => {
+      const capture = getAddon()?.edr?.local_sensor?.captureSnapshot
+      return capture ? capture() : unsupportedSnapshot('EDR native local sensor is unavailable')
+    },
+    setCapability: (id, state, details) => edrRuntime?.setCapability(id, state, details),
+  })
+  edrLocalSensors.start((observations) => {
+    const runtime = edrRuntime
+    if (!runtime) return
+    for (const observation of observations) logEdrFindings(runtime.ingestLocalObservation(observation))
+  })
 }
 
 function respond(socket: Socket, response: BrokerResponse): void {
@@ -719,6 +738,8 @@ export async function startSystemBroker(): Promise<void> {
     edrRuntime?.stop()
     edrRuntime = null
     edrIngestion = null
+    edrLocalSensors?.stop()
+    edrLocalSensors = null
     try { server.close() } catch {}
     throw error
   }
@@ -743,6 +764,8 @@ export async function startSystemBroker(): Promise<void> {
 }
 
 export async function stopSystemBroker(): Promise<void> {
+  edrLocalSensors?.stop()
+  edrLocalSensors = null
   edrRuntime?.stop()
   edrRuntime = null
   edrIngestion = null
