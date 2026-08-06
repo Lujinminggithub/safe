@@ -113,6 +113,10 @@ export interface NativeAddon {
       }>
     }
     event_reader?: {
+      decodeEventPayload: (payload: Buffer) => {
+        records: Array<Record<string, unknown>>
+        unknownRecordCount: number
+      }
       readEventBatch: () => {
         available: boolean
         errorCode: number
@@ -129,7 +133,8 @@ export interface NativeAddon {
           parentProcessId: number
           policyGeneration: number
           bootIdHash: string
-          payload: Buffer
+          records: Array<Record<string, unknown>>
+          unknownRecordCount: number
         }>
       }
       getQueueStats: () => {

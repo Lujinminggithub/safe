@@ -23,6 +23,7 @@ for (const token of [
   'EDR_EVENT_BATCH_INVALID',
   'readEventBatch',
   'getQueueStats',
+  'decodeEventPayload',
 ]) {
   assert(source.includes(token), `native EDR reader contract is missing ${token}`)
 }
@@ -30,6 +31,7 @@ assert(entry.includes('InitEdrEventReaderAddon'), 'native entry does not registe
 assert(binding.includes('src/edr/event_reader.cpp'), 'binding.gyp does not compile the EDR event reader')
 assert(loader.includes('readEventBatch'), 'NativeAddon type does not expose readEventBatch')
 assert(loader.includes('getQueueStats'), 'NativeAddon type does not expose getQueueStats')
+assert(loader.includes('decodeEventPayload'), 'NativeAddon type does not expose decodeEventPayload')
 
 const candidates = [
   join(root, 'src/native/build/Release/personal_safer.node'),
@@ -40,6 +42,7 @@ if (addonPath) {
   const addon = require(addonPath)
   assert.equal(typeof addon.edr?.event_reader?.readEventBatch, 'function', 'built addon is stale: readEventBatch is missing')
   assert.equal(typeof addon.edr?.event_reader?.getQueueStats, 'function', 'built addon is stale: getQueueStats is missing')
+  assert.equal(typeof addon.edr?.event_reader?.decodeEventPayload, 'function', 'built addon is stale: decodeEventPayload is missing')
   const batch = addon.edr.event_reader.readEventBatch()
   assert.equal(typeof batch.available, 'boolean', 'readEventBatch omitted availability')
   assert.equal(typeof batch.errorCode, 'number', 'readEventBatch omitted errorCode')

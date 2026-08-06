@@ -1,7 +1,7 @@
-import { join } from 'node:path'
+import { join, win32 } from 'node:path'
 import { EdrEngine, createDefaultEdrPolicy } from './edr_engine'
 import { EdrStore } from './edr_store'
-import { EDR_SCHEMA_VERSION, type EdrFinding, type EdrObservation, type EdrObservationType, type EdrPolicy, type EdrProcessIdentity, type EdrProcessSnapshot, type EdrStatus, type EdrTransportEvent } from './edr_types'
+import { EDR_SCHEMA_VERSION, type EdrFinding, type EdrObservation, type EdrObservationType, type EdrPolicy, type EdrProcessIdentity, type EdrProcessSnapshot, type EdrStatus, type EdrTransportEvent, type EdrTransportRecord } from './edr_types'
 
 export interface EdrRuntimeOptions {
   store?: EdrStore
@@ -16,6 +16,7 @@ export class EdrRuntime {
   private readonly store: EdrStore
   private timer: NodeJS.Timeout | null = null
   private processBaselineEstablished = false
+  private kernelProcessLifecycleActive = false
 
   constructor(private readonly options: EdrRuntimeOptions) {
     const storageRoot = options.storageRoot || join(process.env.ProgramData || 'C:\\ProgramData', 'PersonalSafer', 'edr')
@@ -44,6 +45,9 @@ export class EdrRuntime {
     try {
       const snapshots = this.options.processProvider()
       const started = this.engine.reconcileProcesses(snapshots, observedAtMs)
+      if (this.kernelProcessLifecycleActive) {
+        this.engine.setCapability('process_snapshot', 'active', 'Kernel lifecycle events are authoritative; polling is loss correction', observedAtMs)
+      }
       const emitted: EdrFinding[] = []
       const evaluateStarts = this.processBaselineEstablished || this.options.evaluateInitialSnapshot === true
       this.processBaselineEstablished = true
@@ -119,24 +123,79 @@ export class EdrRuntime {
     }
     const type = types[event.type]
     if (!type) return []
+    const actor = this.transportRecord(event, 'actor')
+    const createTimeMs = this.fileTimeToUnixMs(event.processCreateTime100ns, 0)
+    if (!actor || Number(actor.processId) !== event.processId ||
+        Number(actor.parentProcessId) !== event.parentProcessId ||
+        String(actor.processCreateTime100ns) !== event.processCreateTime100ns || createTimeMs <= 0) {
+      this.engine.setCapability('event_transport', 'degraded', 'Rejected an EDR V2 event with inconsistent actor identity')
+      return []
+    }
+    const timestampMs = this.fileTimeToUnixMs(event.wallClockTime100ns)
+    const processKey = `${event.processId}:${createTimeMs}`
+    const imagePath = String(this.transportRecord(event, 'image_path')?.value || '')
+    if (type === 'process_start') {
+      this.kernelProcessLifecycleActive = true
+      const node = this.engine.observeProcessStart({
+        pid: event.processId,
+        parentPid: event.parentProcessId,
+        createTimeMs,
+        imagePath,
+        processName: win32.basename(imagePath) || 'unknown',
+        available: true,
+      }, timestampMs)
+      const identity = this.options.identityResolver?.(node.pid, node.processName, node.createTimeMs)
+      if (identity && identity.available !== false && (!identity.createTimeMs || identity.createTimeMs === node.createTimeMs)) {
+        this.engine.enrichProcess(node.processKey, identity)
+      }
+      return this.ingest({
+        schemaVersion: EDR_SCHEMA_VERSION,
+        type,
+        timestampMs,
+        processKey: node.processKey,
+        pid: node.pid,
+        processName: node.processName,
+        path: node.imagePath,
+        details: this.transportDetails(event),
+      })
+    }
+    if (type === 'process_exit') {
+      this.kernelProcessLifecycleActive = true
+      const node = this.engine.observeProcessExit(event.processId, createTimeMs, timestampMs)
+      if (!node) return []
+      return this.ingest({
+        schemaVersion: EDR_SCHEMA_VERSION,
+        type,
+        timestampMs,
+        processKey: node.processKey,
+        pid: node.pid,
+        processName: node.processName,
+        action: this.transportOutcome(event.outcome),
+        details: this.transportDetails(event),
+      })
+    }
+
+    const targetPath = String(this.transportRecord(event, 'target_path')?.value || imagePath)
+    const endpoint = this.transportRecord(event, 'network_endpoint')
+    const fileOperation = this.transportRecord(event, 'file_operation')
+    const eventType = event.type === 6
+      ? ({ 1: 'file_create', 2: 'file_write', 3: 'file_read', 4: 'file_delete', 5: 'file_rename' } as Record<number, EdrObservationType>)[Number(fileOperation?.operation)] || type
+      : type
+    const remoteAddress = String(endpoint?.remoteAddress || '')
+    const remotePort = Number(endpoint?.remotePort || 0)
     return this.ingest({
       schemaVersion: EDR_SCHEMA_VERSION,
-      type,
-      timestampMs: this.fileTimeToUnixMs(event.wallClockTime100ns),
+      type: eventType,
+      timestampMs,
+      processKey,
       pid: event.processId,
       processName: 'unknown',
-      action: String(event.outcome),
-      details: {
-        source: 'kernel_v2',
-        sequence: event.sequence,
-        priority: event.priority,
-        flags: event.flags,
-        parentProcessId: event.parentProcessId,
-        processCreateTime100ns: event.processCreateTime100ns,
-        policyGeneration: event.policyGeneration,
-        bootIdHash: event.bootIdHash,
-        payloadBytes: event.payload.length,
-      },
+      path: targetPath,
+      target: remoteAddress ? `${remoteAddress}${remotePort ? `:${remotePort}` : ''}` : targetPath,
+      action: this.transportOutcome(event.outcome),
+      direction: String(fileOperation?.direction ?? endpoint?.direction ?? ''),
+      channel: String(fileOperation?.channel ?? ''),
+      details: this.transportDetails(event),
     })
   }
 
@@ -220,15 +279,38 @@ export class EdrRuntime {
     return Number.isFinite(event?.timestampMs) && event.timestampMs > 0 ? event.timestampMs : Date.now()
   }
 
-  private fileTimeToUnixMs(value: string): number {
+  private transportRecord(event: EdrTransportEvent, kind: string): EdrTransportRecord | undefined {
+    return Array.isArray(event.records) ? event.records.find((record) => record?.kind === kind) : undefined
+  }
+
+  private transportDetails(event: EdrTransportEvent): Record<string, unknown> {
+    return {
+      source: 'kernel_v2',
+      sequence: event.sequence,
+      priority: event.priority,
+      flags: event.flags,
+      parentProcessId: event.parentProcessId,
+      processCreateTime100ns: event.processCreateTime100ns,
+      policyGeneration: event.policyGeneration,
+      bootIdHash: event.bootIdHash,
+      unknownRecordCount: event.unknownRecordCount,
+      records: event.records,
+    }
+  }
+
+  private transportOutcome(outcome: number): string {
+    return ['observed', 'allowed', 'blocked', 'failed'][outcome] || 'unknown'
+  }
+
+  private fileTimeToUnixMs(value: string, fallback = Date.now()): number {
     try {
       const ticks = BigInt(value)
       const epoch = 116444736000000000n
-      if (ticks <= epoch) return Date.now()
+      if (ticks <= epoch) return fallback
       const milliseconds = (ticks - epoch) / 10000n
-      return milliseconds <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(milliseconds) : Date.now()
+      return milliseconds <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(milliseconds) : fallback
     } catch {
-      return Date.now()
+      return fallback
     }
   }
 }

@@ -162,6 +162,53 @@ export class EdrEngine {
     return started
   }
 
+  observeProcessStart(snapshot: EdrProcessSnapshot, observedAtMs = Date.now()): EdrProcessNode {
+    const normalized = {
+      ...snapshot,
+      pid: Math.trunc(snapshot.pid),
+      parentPid: Math.trunc(snapshot.parentPid || 0),
+      createTimeMs: Math.trunc(snapshot.createTimeMs),
+    }
+    const key = processKey(normalized)
+    for (const candidate of this.processes.values()) {
+      if (candidate.pid === normalized.pid && candidate.processKey !== key && candidate.state === 'running') {
+        candidate.state = 'exited'
+        candidate.exitTimeMs = observedAtMs
+        candidate.lastSeenMs = observedAtMs
+      }
+    }
+    const existing = this.processes.get(key)
+    if (existing) {
+      Object.assign(existing, normalized, { state: 'running', lastSeenMs: observedAtMs, exitTimeMs: null })
+      return existing
+    }
+    const parent = Array.from(this.processes.values())
+      .filter((candidate) => candidate.pid === normalized.parentPid && candidate.createTimeMs <= normalized.createTimeMs)
+      .sort((left, right) => right.createTimeMs - left.createTimeMs)[0]
+    const node: EdrProcessNode = {
+      ...normalized,
+      processKey: key,
+      parentProcessKey: parent?.processKey || null,
+      state: 'running',
+      firstSeenMs: observedAtMs,
+      lastSeenMs: observedAtMs,
+      exitTimeMs: null,
+    }
+    this.processes.set(key, node)
+    this.updateCapability('process_snapshot', 'active', 'Kernel process lifecycle events are authoritative', observedAtMs)
+    this.pruneProcesses()
+    return node
+  }
+
+  observeProcessExit(pid: number, createTimeMs: number, observedAtMs = Date.now()): EdrProcessNode | undefined {
+    const node = this.processes.get(`${Math.trunc(pid)}:${Math.trunc(createTimeMs)}`)
+    if (!node) return undefined
+    node.state = 'exited'
+    node.exitTimeMs = observedAtMs
+    node.lastSeenMs = observedAtMs
+    return node
+  }
+
   getProcess(key: string): EdrProcessNode | undefined {
     return this.processes.get(key)
   }

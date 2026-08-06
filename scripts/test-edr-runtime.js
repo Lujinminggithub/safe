@@ -128,6 +128,59 @@ function main() {
     const conflicting = runtime.getPolicy()
     conflicting.rules[0].enabled = !conflicting.rules[0].enabled
     assert.throws(() => runtime.setPolicy(conflicting), /GENERATION_CONFLICT/)
+
+    const fileTimeEpoch = 116444736000000000n
+    const transportEvent = (type, pid, createTimeMs, sequence, records) => ({
+      type,
+      priority: 1,
+      outcome: 0,
+      flags: 0,
+      sequence: String(sequence),
+      monotonicTime100ns: String(sequence * 100n),
+      wallClockTime100ns: String(fileTimeEpoch + BigInt(createTimeMs) * 10000n),
+      processCreateTime100ns: String(fileTimeEpoch + BigInt(createTimeMs) * 10000n),
+      processId: pid,
+      parentProcessId: 1,
+      policyGeneration: 1,
+      bootIdHash: '9',
+      records,
+      unknownRecordCount: 0,
+    })
+    const actorRecord = (pid, createTimeMs) => ({
+      type: 1,
+      flags: 0,
+      kind: 'actor',
+      processId: pid,
+      parentProcessId: 1,
+      processCreateTime100ns: String(fileTimeEpoch + BigInt(createTimeMs) * 10000n),
+      parentCreateTime100ns: '0',
+    })
+    const kernelRuntime = new EdrRuntime({
+      store: new EdrStore(join(storageRoot, 'kernel-processes'), 3),
+      processProvider: () => [],
+      identityResolver: () => ({ signatureTrusted: false }),
+    })
+    const firstKernelStart = kernelRuntime.ingestTransportEvent(transportEvent(1, 777, 40_000, 1n, [
+      actorRecord(777, 40_000),
+      { type: 2, flags: 0, kind: 'image_path', value: 'C:\\Users\\Alice\\Downloads\\first.exe' },
+    ]))
+    assert(firstKernelStart.some((item) => item.processKey === '777:40000'), 'kernel process start was not authoritative')
+    kernelRuntime.pollProcesses(45_000)
+    assert(kernelRuntime.getStatus().capabilities.some((item) =>
+      item.id === 'process_snapshot' && item.state === 'active'), 'polling correction downgraded the authoritative kernel process sensor')
+    kernelRuntime.ingestTransportEvent(transportEvent(2, 777, 40_000, 2n, [actorRecord(777, 40_000)]))
+    const reusedKernelStart = kernelRuntime.ingestTransportEvent(transportEvent(1, 777, 50_000, 3n, [
+      actorRecord(777, 50_000),
+      { type: 2, flags: 0, kind: 'image_path', value: 'C:\\Users\\Alice\\Downloads\\second.exe' },
+    ]))
+    assert(reusedKernelStart.some((item) => item.processKey === '777:50000'), 'PID reuse was not represented as a new process instance')
+    assert(!reusedKernelStart.some((item) => item.processKey === '777:40000'), 'PID reuse was correlated to the exited process instance')
+    const mismatchedActor = actorRecord(777, 50_000)
+    mismatchedActor.parentProcessId = 99
+    assert.equal(kernelRuntime.ingestTransportEvent(transportEvent(3, 777, 50_000, 4n, [mismatchedActor])).length, 0,
+      'event with a mismatched actor parent was accepted')
+    assert(kernelRuntime.getStatus().capabilities.some((item) =>
+      item.id === 'event_transport' && item.state === 'degraded'), 'actor mismatch did not degrade transport health')
     process.stdout.write('EDR runtime tests passed.\n')
   } finally {
     rmSync(storageRoot, { recursive: true, force: true })

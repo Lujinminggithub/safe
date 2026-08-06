@@ -150,7 +150,15 @@ export interface EdrTransportEvent {
   parentProcessId: number
   policyGeneration: number
   bootIdHash: string
-  payload: Buffer
+  records: EdrTransportRecord[]
+  unknownRecordCount: number
+}
+
+export interface EdrTransportRecord {
+  type: number
+  flags: number
+  kind: string
+  [field: string]: string | number | boolean
 }
 
 export interface EdrQueueStats {

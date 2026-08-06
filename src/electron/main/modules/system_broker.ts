@@ -294,10 +294,14 @@ function drainEdrTransport(): void {
     }
     publishEdrTransportHealth(stats)
   } catch (error: any) {
+    const message = error?.message || String(error)
+    if (message.includes('EDR_EVENT_BATCH_INVALID') || message.includes('EDR_EVENT_RECORD_INVALID')) {
+      edrIngestion.markMalformed()
+    }
     edrRuntime.setCapability(
       'event_transport',
       'degraded',
-      `EDR V2 event drain failed: ${error?.message || String(error)}`,
+      `EDR V2 event drain failed: ${message}`,
     )
   }
 }

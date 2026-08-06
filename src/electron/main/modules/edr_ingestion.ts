@@ -40,6 +40,10 @@ export class EdrIngestion {
     }
   }
 
+  markMalformed(): void {
+    this.malformed += 1n
+  }
+
   health(stats: EdrQueueStats | null | undefined): EdrTransportHealth {
     const metrics = {
       lastSequence: this.lastSequence.toString(),
@@ -71,4 +75,3 @@ export class EdrIngestion {
     }
   }
 }
-

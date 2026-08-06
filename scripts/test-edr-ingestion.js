@@ -69,6 +69,19 @@ function main() {
     assert.equal(new EdrIngestion().health(null).state, 'unsupported')
     assert.equal(new EdrIngestion().health({ available: false, errorCode: 6 }).state, 'degraded')
 
+    const malformed = new EdrIngestion()
+    malformed.markMalformed()
+    const malformedHealth = malformed.health({
+      available: true,
+      errorCode: 0,
+      criticalDropped: '0',
+      normalDropped: '0',
+      criticalDepth: 0,
+      normalDepth: 0,
+    })
+    assert.equal(malformedHealth.state, 'degraded')
+    assert.equal(malformedHealth.metrics.malformed, '1')
+
     process.stdout.write('EDR ingestion tests passed.\n')
   } finally {
     rmSync(outputRoot, { recursive: true, force: true })
