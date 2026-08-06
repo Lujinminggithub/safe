@@ -49,8 +49,8 @@ function main() {
     let findings = observe(engine, { targetProcessKey: '20:200', targetProcessName: 'lsass.exe',
       targetFlags: 1, objectType: 1, requestedAccess: 0x0038, grantedAccess: 0x0038, removedAccess: 0 })
     assert(findings.some((item) => item.ruleId === 'EDR-MEM-001'), 'cross-process injection rights were not detected')
-    assert(findings.some((item) => item.ruleId === 'EDR-CRED-001' && item.mode === 'audit'),
-      'observed credential access must not be reported as blocked')
+    assert(findings.some((item) => item.ruleId === 'EDR-CRED-001' && item.mode === 'block' && item.evidence.operationBlocked === false),
+      'signed block intent was lost when the kernel reported an allowed credential operation')
 
     findings = observe(engine, { targetProcessKey: '20:200', targetProcessName: 'lsass.exe',
       targetFlags: 1, objectType: 1, requestedAccess: 0x0010, grantedAccess: 0, removedAccess: 0x0010 }, 'blocked', 31_000)

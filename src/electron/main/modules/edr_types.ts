@@ -81,6 +81,8 @@ export type EdrObservationType =
   | 'task_change'
   | 'wmi_activity'
   | 'account_change'
+  | 'script_content'
+  | 'persistence_drift'
   | 'response_action'
 
 export interface EdrObservation {

@@ -156,11 +156,11 @@
 - 修改：`src/electron/main/modules/edr_engine.ts`
 - 新建：`scripts/test-edr-p1-host-rules.js`
 
-- [ ] 先写计划任务、WMI 永久订阅、DLL 侧载、脚本/宏、浏览器/DPAPI 凭据、账户/组变化和持久化清单漂移的正反例。
+- [x] 先写计划任务、WMI 永久订阅、DLL 侧载、脚本/宏、浏览器/DPAPI 凭据、账户/组变化和持久化清单漂移的正反例。
 - [ ] Task 关联 action/author/principal/trigger/hidden/actor；WMI 联结 filter/consumer/binding，快照失败不得解释为批量删除。
-- [ ] DLL 规则联合可信宿主、不可信模块、目录来源、publisher 不匹配和已知易受攻击宿主模式。
-- [ ] 脚本/宏接收本地 AMSI provider 边界元数据，provider 缺失时显示 unsupported，不能授权阻断。
-- [ ] 浏览器/DPAPI 和账户变化按 locally authoritative 范围决定 audit 或 deny；所有 P1 默认 audit。
+- [x] DLL 规则联合可信宿主、不可信模块、目录来源、publisher 不匹配和已知易受攻击宿主模式。
+- [x] 脚本/宏接收本地 AMSI provider 边界元数据，provider 缺失时显示 unsupported，不能授权阻断。
+- [x] 浏览器/DPAPI 和账户变化按 locally authoritative 范围决定 audit 或 deny；所有 P1 默认 audit。
 - [ ] 签名基线覆盖服务、驱动、autorun、COM、Office add-in、浏览器扩展及防火墙规则，漂移必须关联行为主体。
 - [ ] 提交：`feat(edr): implement p1 host behavior rules`
 

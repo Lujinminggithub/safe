@@ -18,6 +18,7 @@ import { EdrRuleHealthTracker } from './edr_rule_health'
 import { inspectProcessStart, isUserWritableExecutionPath, type EdrScriptCandidate } from './edr_rules/process_rules'
 import { inspectCredentialObservation } from './edr_rules/credential_rules'
 import { inspectPersistenceObservation } from './edr_rules/persistence_rules'
+import { inspectP1HostObservation } from './edr_rules/p1_host_rules'
 import { normalizeRegistryTarget } from './edr_registry_normalizer'
 import { EdrRansomwareInspector } from './edr_rules/ransomware_rules'
 
@@ -119,7 +120,11 @@ export class EdrEngine {
       { id: 'network_sensor', name: 'Network sensor', state: 'degraded', details: 'Awaiting WFP event source', lastUpdatedMs: now },
       { id: 'process_handle_sensor', name: 'Process handle sensor', state: 'unsupported', details: 'Kernel event contract not implemented', lastUpdatedMs: now },
       { id: 'image_load_sensor', name: 'Image load sensor', state: 'unsupported', details: 'Kernel event contract not implemented', lastUpdatedMs: now },
-      { id: 'task_wmi_sensor', name: 'Task and WMI sensor', state: 'unsupported', details: 'Sensor not implemented', lastUpdatedMs: now },
+      { id: 'scheduled_task_sensor', name: 'Scheduled task sensor', state: 'unsupported', details: 'Awaiting local sensor snapshot', lastUpdatedMs: now },
+      { id: 'wmi_sensor', name: 'WMI subscription sensor', state: 'unsupported', details: 'Awaiting local sensor snapshot', lastUpdatedMs: now },
+      { id: 'account_sensor', name: 'Account change sensor', state: 'unsupported', details: 'Awaiting local sensor snapshot', lastUpdatedMs: now },
+      { id: 'amsi_sensor', name: 'AMSI metadata provider', state: 'unsupported', details: 'Local AMSI provider is not installed', lastUpdatedMs: now },
+      { id: 'local_persistence_sensors', name: 'Persistence baseline sensors', state: 'unsupported', details: 'Awaiting signed local baseline', lastUpdatedMs: now },
     ]
   }
 
@@ -323,6 +328,9 @@ export class EdrEngine {
     }
 
     for (const match of this.ransomwareInspector.inspect(observation, node, this.policy)) {
+      this.evaluate(match.ruleId, observation, node, match.target, match.evidence, emitted)
+    }
+    for (const match of inspectP1HostObservation(observation, node)) {
       this.evaluate(match.ruleId, observation, node, match.target, match.evidence, emitted)
     }
 

@@ -138,7 +138,7 @@ export class EdrRuntime {
   }
 
   ingestLocalObservation(observation: EdrObservation): EdrFinding[] {
-    if (!['task_change', 'wmi_activity', 'account_change'].includes(observation?.type)) return []
+    if (!['task_change', 'wmi_activity', 'account_change', 'script_content', 'persistence_drift'].includes(observation?.type)) return []
     return this.ingest({
       ...observation,
       schemaVersion: EDR_SCHEMA_VERSION,
