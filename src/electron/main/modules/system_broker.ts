@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { closeSync, mkdirSync, openSync, readdirSync, rmSync, writeSync } from 'node:fs'
 import { unlink } from 'node:fs/promises'
 import { spawnSync } from 'node:child_process'
-import { availableParallelism } from 'node:os'
+import { availableParallelism, hostname } from 'node:os'
 import { IndependentTaskPool } from './independent_task_pool'
 import { BROKER_PIPE_PATH, BROKER_PROTOCOL_VERSION, type BrokerRequest, type BrokerResponse } from './broker_protocol'
 import { getAddon, isAddonLoaded } from './native_loader'
@@ -23,6 +23,12 @@ import { EdrResponseCoordinator } from './edr_response_coordinator'
 import { EdrResponseAdapter } from './edr_response_adapter'
 import { EdrRecoveryExecutor } from './edr_recovery'
 import type { EdrFinding, EdrObservation, EdrQueueStats, EdrResponseRecord, EdrTransportEvent } from './edr_types'
+import {
+  assertAgentSummaryParams,
+  createAgentSummary,
+  mapFindingToUserEvent,
+  parseAgentEventsLimit,
+} from './agent_view'
 import {
   getPolicySourceStatus,
   refreshPolicySource,
@@ -591,6 +597,32 @@ async function dispatch(request: BrokerRequest): Promise<any> {
         edr: edrRuntime?.getStatus() || null,
       }
     }
+    case 'agent.summary': {
+      assertAgentSummaryParams(request.params)
+      const addon = getAddon()
+      const connection = addon?.dlp?.kernel_comm?.getConnectionState?.() || null
+      const protectionState = connection?.connected === true
+        ? addon?.dlp?.kernel_comm?.getProtectionState?.() || null
+        : null
+      const sourceStatus = getPolicySourceStatus()
+      const edrStatus = edrRuntime?.getStatus() || null
+      const managementConnected = sourceStatus.enabled === true && sourceStatus.running === true &&
+        sourceStatus.lastSuccessAt !== null && sourceStatus.lastError === null
+      return createAgentSummary({
+        serviceRunning: true,
+        driverHealthy: isAddonLoaded() && connection?.connected === true && connection?.canControl === true,
+        maintenanceActive: protectionState?.enabled === true && protectionState?.locked === false,
+        hasAttention: Boolean((edrStatus?.findingsBySeverity.critical || 0) + (edrStatus?.findingsBySeverity.high || 0)),
+        managementConfigured: sourceStatus.enabled,
+        managementConnected,
+        lastSyncAt: sourceStatus.lastSuccessAt,
+        deviceName: hostname(),
+        version: process.env.npm_package_version || '1.0.0.1',
+        eventCount: edrStatus?.findingCount || 0,
+      })
+    }
+    case 'agent.events':
+      return requireEdrRuntime().getFindings(parseAgentEventsLimit(request.params)).map(mapFindingToUserEvent)
     case 'driver.load':
       return loadAndRestore()
     case 'driver.unload': {

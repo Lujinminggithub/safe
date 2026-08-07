@@ -4,6 +4,8 @@ export const BROKER_REQUEST_TIMEOUT_MS = 10_000
 
 export type BrokerMethod =
   | 'health'
+  | 'agent.summary'
+  | 'agent.events'
   | 'driver.load'
   | 'driver.unload'
   | 'driver.status'
