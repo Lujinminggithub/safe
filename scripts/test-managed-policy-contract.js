@@ -36,12 +36,26 @@ function validEnvelope() {
     generation: 7,
     issuedAt: '2026-08-07T11:59:00.000Z',
     expiresAt: '2026-08-14T12:00:00.000Z',
-    minimumAgentVersion: '2.4.0-rc.1+managed',
-    agent: { nested: { z: 1, a: 2, value: 'must-remain' }, channels: ['stable', 'preview'] },
-    protection: { enabled: true },
+    minimumAgentVersion: '1.0.0.1',
+    agent: {
+      collection: { processes: true, files: true, network: true, securityEvents: true },
+      retention: { eventDays: 30, maxBytes: 1048576 },
+      upload: { enabled: true, batchSize: 100, intervalSeconds: 300 },
+      update: { channel: 'stable', automatic: true },
+      notifications: { enabled: true, minimumSeverity: 'warning', displaySeconds: 30 },
+    },
+    protection: { enabled: true, value: 'must-remain' },
     detections: { rules: ['one', 'two'] },
-    responses: { isolate: false },
-    management: { intervalSeconds: 300 },
+    responses: {
+      defaults: { actions: ['terminate_process'], maxTargets: 10, timeoutMs: 30000, failureMode: 'audit' },
+      rules: [{ ruleId: 'rule-1', actions: ['isolate_network'], maxTargets: 1, timeoutMs: 10000, failureMode: 'deny' }],
+    },
+    management: {
+      endpoints: [{ id: 'primary', httpsUrl: 'https://console.example', websocketUrl: 'wss://console.example/agent/v1/control', priority: 1 }],
+      tls: { minimumVersion: '1.2', requireMutualTls: true, trustAnchorIds: ['root-1', 'root-2'] },
+      connection: { heartbeatSeconds: 30, pollIntervalSeconds: 300, requestTimeoutMs: 15000, maxBackoffSeconds: 300 },
+      bypass: { addresses: ['10.0.0.1'], ports: [443] },
+    },
     signature: { algorithm: 'ed25519', keyId: 'key-2026-08', value: Buffer.from('signature').toString('base64') },
   }
 }
@@ -82,13 +96,68 @@ function main() {
 
     assert.deepEqual(validateManagedPolicyEnvelope(validEnvelope(), nowMs), [])
 
+    const unknownEnvelopeFields = [
+      ['privateKey', (value) => { value.privateKey = 'private' }],
+      ['signature.privateKey', (value) => { value.signature.privateKey = 'private' }],
+      ['agent.secret', (value) => { value.agent.secret = 'private' }],
+      ['agent.notifications.secret', (value) => { value.agent.notifications.secret = 'private' }],
+      ['responses.defaults.secret', (value) => { value.responses.defaults.secret = 'private' }],
+      ['responses.rules[0].secret', (value) => { value.responses.rules[0].secret = 'private' }],
+      ['management.apiToken', (value) => { value.management.apiToken = 'private' }],
+      ['management.connection.secret', (value) => { value.management.connection.secret = 'private' }],
+      ['agent.prototype', (value) => {
+        Object.defineProperty(value.agent, 'prototype', {
+          value: 'private', enumerable: true, configurable: true, writable: true,
+        })
+      }],
+      ['agent.constructor', (value) => {
+        Object.defineProperty(value.agent, 'constructor', {
+          value: 'private', enumerable: true, configurable: true, writable: true,
+        })
+      }],
+      ['management.__proto__', (value) => {
+        Object.defineProperty(value.management, '__proto__', {
+          value: 'private', enumerable: true, configurable: true, writable: true,
+        })
+      }],
+    ]
+    for (const [path, mutate] of unknownEnvelopeFields) {
+      const value = validEnvelope()
+      mutate(value)
+      assert(validateManagedPolicyEnvelope(value, nowMs).includes('MANAGED_POLICY_FIELD_UNKNOWN:' + path),
+        'unknown managed field was accepted: ' + path)
+    }
+    const unboundedUnknown = validEnvelope()
+    unboundedUnknown.agent['x'.repeat(1000) + '\nprivate'] = true
+    const unboundedError = validateManagedPolicyEnvelope(unboundedUnknown, nowMs)
+      .find((error) => error.startsWith('MANAGED_POLICY_FIELD_UNKNOWN:'))
+    assert(unboundedError)
+    assert(unboundedError.length <= 256)
+    assert.equal(unboundedError.includes('\n'), false)
+
+    assertRejected(validateManagedPolicyEnvelope,
+      (value) => { value.agent.notifications = [] }, 'MANAGED_POLICY_AGENT_INVALID')
+    assertRejected(validateManagedPolicyEnvelope,
+      (value) => { value.agent.upload.batchSize = '100' }, 'MANAGED_POLICY_AGENT_INVALID')
+    assertRejected(validateManagedPolicyEnvelope,
+      (value) => { value.responses.rules = {} }, 'MANAGED_POLICY_RESPONSES_INVALID')
+    assertRejected(validateManagedPolicyEnvelope,
+      (value) => { value.responses.rules[0].actions = 'isolate_network' }, 'MANAGED_POLICY_RESPONSES_INVALID')
+    assertRejected(validateManagedPolicyEnvelope,
+      (value) => { value.management.endpoints = {} }, 'MANAGED_POLICY_MANAGEMENT_INVALID')
+    assertRejected(validateManagedPolicyEnvelope,
+      (value) => { value.management.connection.heartbeatSeconds = '30' }, 'MANAGED_POLICY_MANAGEMENT_INVALID')
+    assertRejected(validateManagedPolicyEnvelope,
+      (value) => { value.minimumAgentVersion = '999999999999999999999.0.0.0' },
+      'MANAGED_POLICY_MINIMUM_AGENT_VERSION_INVALID')
+
     const reordered = Object.fromEntries(Object.entries(validEnvelope()).reverse())
-    reordered.agent = { channels: ['stable', 'preview'], nested: { a: 2, value: 'must-remain', z: 1 } }
+    reordered.agent = structuredClone(validEnvelope().agent)
     assert.deepEqual(canonicalManagedPolicyPayload(validEnvelope()), canonicalManagedPolicyPayload(reordered),
       'object key order changed the canonical payload')
 
     const reversedArray = validEnvelope()
-    reversedArray.agent.channels.reverse()
+    reversedArray.management.tls.trustAnchorIds.reverse()
     assert.notDeepEqual(canonicalManagedPolicyPayload(validEnvelope()), canonicalManagedPolicyPayload(reversedArray),
       'array order did not change the canonical payload')
 
@@ -99,7 +168,7 @@ function main() {
       'signature.value was included in the canonical payload')
     const parsedPayload = JSON.parse(firstPayload)
     assert.deepEqual(parsedPayload.signature, { algorithm: 'ed25519', keyId: 'key-2026-08' })
-    assert.equal(parsedPayload.agent.nested.value, 'must-remain',
+    assert.equal(parsedPayload.protection.value, 'must-remain',
       'nested properties named value must remain in the payload')
 
     assertRejected(validateManagedPolicyEnvelope, (value) => { value.schemaVersion = 2 }, 'MANAGED_POLICY_SCHEMA_VERSION_INVALID')
@@ -136,11 +205,11 @@ function main() {
     assertRejected(validateManagedPolicyEnvelope, (value) => { value.signature.value = Buffer.alloc(8193).toString('base64') }, 'MANAGED_POLICY_SIGNATURE_VALUE_TOO_LARGE')
 
     const belowLimit = validEnvelope()
-    belowLimit.agent.payload = '界'.repeat(1_300_000)
+    belowLimit.agent.update.channel = '界'.repeat(1_300_000)
     assert(Buffer.byteLength(JSON.stringify(belowLimit), 'utf8') < 4 * 1024 * 1024)
     assert.deepEqual(validateManagedPolicyEnvelope(belowLimit, nowMs), [])
     const aboveLimit = validEnvelope()
-    aboveLimit.agent.payload = '界'.repeat(1_400_000)
+    aboveLimit.agent.update.channel = '界'.repeat(1_400_000)
     assert(Buffer.byteLength(JSON.stringify(aboveLimit), 'utf8') > 4 * 1024 * 1024)
     assert(validateManagedPolicyEnvelope(aboveLimit, nowMs).includes('MANAGED_POLICY_ENVELOPE_TOO_LARGE'))
 
@@ -199,15 +268,14 @@ function main() {
       envelope.expiresAt = new Date(currentTime + 7 * 24 * 60 * 60_000).toISOString()
       envelope.protection = { ...getDefaultPolicy(), policyGeneration: envelope.generation }
       envelope.detections = { ...createDefaultEdrPolicy(), policyGeneration: envelope.generation }
-      envelope.management = { intervalSeconds: 300, nested: { enabled: true } }
-      envelope.agent = { channel: 'stable', nested: { enabled: true } }
+      envelope.minimumAgentVersion = '1.0.0.1'
       return envelope
     }
     const envelope = runtimeEnvelope()
     const originalEnvelope = structuredClone(envelope)
-    const projection = projectManagedPolicyEnvelope(envelope)
+    const projection = projectManagedPolicyEnvelope(envelope, '1.0.0.1')
     assert.deepEqual(Object.keys(projection).sort(), [
-      'agent', 'edrPolicy', 'generation', 'management', 'protectionPolicy',
+      'agent', 'edrPolicy', 'generation', 'management', 'protectionPolicy', 'responses',
     ])
     assert.equal(projection.generation, envelope.generation)
     assert.equal(projection.protectionPolicy.policyGeneration, envelope.generation)
@@ -219,15 +287,25 @@ function main() {
       assert.equal('tenantId' in policy, false)
       assert.equal('deviceId' in policy, false)
     }
-    projection.management.nested.enabled = false
-    projection.agent.nested.enabled = false
-    assert.equal(envelope.management.nested.enabled, true)
-    assert.equal(envelope.agent.nested.enabled, true)
+    projection.management.connection.heartbeatSeconds = 60
+    projection.agent.notifications.enabled = false
+    assert.equal(envelope.management.connection.heartbeatSeconds, 30)
+    assert.equal(envelope.agent.notifications.enabled, true)
     assert.deepEqual(envelope, originalEnvelope, 'projection modified the managed envelope')
+    assert.equal(/apiToken|privateKey|secret/.test(JSON.stringify(projection)), false)
+
+    assert.doesNotThrow(() => projectManagedPolicyEnvelope(runtimeEnvelope(), '1.0.0.2'))
+    assert.doesNotThrow(() => projectManagedPolicyEnvelope(runtimeEnvelope(), '1.0.1'))
+    assert.equal(captureError(() => projectManagedPolicyEnvelope(runtimeEnvelope(), '1.0.0.0')).message,
+      'MANAGED_POLICY_AGENT_VERSION_UNSUPPORTED')
+    assert.equal(captureError(() => projectManagedPolicyEnvelope(runtimeEnvelope(), '1.0.0-beta')).message,
+      'MANAGED_POLICY_CURRENT_AGENT_VERSION_INVALID')
+    assert.equal(captureError(() => projectManagedPolicyEnvelope(runtimeEnvelope(), '1.0.0.1extra')).message,
+      'MANAGED_POLICY_CURRENT_AGENT_VERSION_INVALID')
 
     const invalidEnvelope = runtimeEnvelope()
     invalidEnvelope.schemaVersion = 2
-    assert.throws(() => projectManagedPolicyEnvelope(invalidEnvelope),
+    assert.throws(() => projectManagedPolicyEnvelope(invalidEnvelope, '1.0.0.1'),
       /MANAGED_POLICY_ENVELOPE_INVALID:MANAGED_POLICY_SCHEMA_VERSION_INVALID/)
 
     const protectionUnknownFields = [
@@ -262,13 +340,13 @@ function main() {
     for (const [path, mutate] of protectionUnknownFields) {
       const value = runtimeEnvelope()
       mutate(value)
-      assert.equal(captureError(() => projectManagedPolicyEnvelope(value), path).message,
+      assert.equal(captureError(() => projectManagedPolicyEnvelope(value, '1.0.0.1'), path).message,
         `MANAGED_POLICY_PROTECTION_FIELD_UNKNOWN:${path}`)
     }
 
     const invalidProtection = runtimeEnvelope()
     invalidProtection.protection.fileActions.create = 'invalid'
-    const protectionError = captureError(() => projectManagedPolicyEnvelope(invalidProtection))
+    const protectionError = captureError(() => projectManagedPolicyEnvelope(invalidProtection, '1.0.0.1'))
     assert.equal(protectionError.message, 'MANAGED_POLICY_PROTECTION_INVALID')
     assert(protectionError.cause instanceof Error)
     assert.match(protectionError.cause.message, /Invalid file action: create/)
@@ -276,7 +354,7 @@ function main() {
     const protectionBeforeDetections = runtimeEnvelope()
     protectionBeforeDetections.protection.fileActions.create = 'invalid'
     protectionBeforeDetections.detections.apiToken = 'private'
-    assert.equal(captureError(() => projectManagedPolicyEnvelope(protectionBeforeDetections)).message,
+    assert.equal(captureError(() => projectManagedPolicyEnvelope(protectionBeforeDetections, '1.0.0.1')).message,
       'MANAGED_POLICY_PROTECTION_INVALID')
 
     const detectionUnknownFields = [
@@ -301,46 +379,46 @@ function main() {
     for (const [path, mutate] of detectionUnknownFields) {
       const value = runtimeEnvelope()
       mutate(value)
-      assert.equal(captureError(() => projectManagedPolicyEnvelope(value), path).message,
+      assert.equal(captureError(() => projectManagedPolicyEnvelope(value, '1.0.0.1'), path).message,
         `MANAGED_POLICY_DETECTIONS_FIELD_UNKNOWN:${path}`)
     }
 
     const missingRulePack = runtimeEnvelope()
     delete missingRulePack.detections.rules
-    const missingRulePackError = captureError(() => projectManagedPolicyEnvelope(missingRulePack))
+    const missingRulePackError = captureError(() => projectManagedPolicyEnvelope(missingRulePack, '1.0.0.1'))
     assert.equal(missingRulePackError.message, 'MANAGED_POLICY_DETECTIONS_INVALID')
     assert.equal(missingRulePackError.cause.message, 'EDR_POLICY_INVALID')
     const incompleteRulePack = runtimeEnvelope()
     incompleteRulePack.detections.rules.pop()
-    const incompleteRulePackError = captureError(() => projectManagedPolicyEnvelope(incompleteRulePack))
+    const incompleteRulePackError = captureError(() => projectManagedPolicyEnvelope(incompleteRulePack, '1.0.0.1'))
     assert.equal(incompleteRulePackError.message, 'MANAGED_POLICY_DETECTIONS_INVALID')
     assert.equal(incompleteRulePackError.cause.message, 'EDR_POLICY_INVALID')
 
     const protectionMismatch = runtimeEnvelope()
     protectionMismatch.protection.policyGeneration--
-    assert.throws(() => projectManagedPolicyEnvelope(protectionMismatch),
+    assert.throws(() => projectManagedPolicyEnvelope(protectionMismatch, '1.0.0.1'),
       /MANAGED_POLICY_PROTECTION_GENERATION_MISMATCH/)
     const missingProtectionGeneration = runtimeEnvelope()
     delete missingProtectionGeneration.protection.policyGeneration
-    assert.throws(() => projectManagedPolicyEnvelope(missingProtectionGeneration),
+    assert.throws(() => projectManagedPolicyEnvelope(missingProtectionGeneration, '1.0.0.1'),
       /MANAGED_POLICY_PROTECTION_GENERATION_MISMATCH/)
     const detectionMismatch = runtimeEnvelope()
     detectionMismatch.detections.policyGeneration--
-    assert.throws(() => projectManagedPolicyEnvelope(detectionMismatch),
+    assert.throws(() => projectManagedPolicyEnvelope(detectionMismatch, '1.0.0.1'),
       /MANAGED_POLICY_DETECTION_GENERATION_MISMATCH/)
     const missingDetectionGeneration = runtimeEnvelope()
     delete missingDetectionGeneration.detections.policyGeneration
-    assert.throws(() => projectManagedPolicyEnvelope(missingDetectionGeneration),
+    assert.throws(() => projectManagedPolicyEnvelope(missingDetectionGeneration, '1.0.0.1'),
       /MANAGED_POLICY_DETECTION_GENERATION_MISMATCH/)
 
     for (const field of ['management', 'agent']) {
       const inheritedValue = runtimeEnvelope()
       inheritedValue[field] = Object.create({ polluted: true })
-      assert.throws(() => projectManagedPolicyEnvelope(inheritedValue),
+      assert.throws(() => projectManagedPolicyEnvelope(inheritedValue, '1.0.0.1'),
         /MANAGED_POLICY_ENVELOPE_INVALID:MANAGED_POLICY_NON_JSON_VALUE/)
       const nonJsonValue = runtimeEnvelope()
       nonJsonValue[field].invalid = undefined
-      assert.throws(() => projectManagedPolicyEnvelope(nonJsonValue),
+      assert.throws(() => projectManagedPolicyEnvelope(nonJsonValue, '1.0.0.1'),
         /MANAGED_POLICY_ENVELOPE_INVALID:MANAGED_POLICY_NON_JSON_VALUE/)
     }
 

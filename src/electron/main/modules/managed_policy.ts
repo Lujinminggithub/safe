@@ -2,6 +2,70 @@ import { isProxy } from 'node:util/types'
 
 export type ManagedSignatureAlgorithm = 'ed25519' | 'rsa-sha256'
 
+export interface ManagedAgentPolicy {
+  readonly collection?: {
+    readonly processes?: boolean
+    readonly files?: boolean
+    readonly network?: boolean
+    readonly securityEvents?: boolean
+  }
+  readonly retention?: {
+    readonly eventDays?: number
+    readonly maxBytes?: number
+  }
+  readonly upload?: {
+    readonly enabled?: boolean
+    readonly batchSize?: number
+    readonly intervalSeconds?: number
+  }
+  readonly update?: {
+    readonly channel?: string
+    readonly automatic?: boolean
+  }
+  readonly notifications?: {
+    readonly enabled?: boolean
+    readonly minimumSeverity?: string
+    readonly displaySeconds?: number
+  }
+}
+
+export interface ManagedResponseRulePolicy {
+  readonly ruleId?: string
+  readonly actions?: readonly string[]
+  readonly maxTargets?: number
+  readonly timeoutMs?: number
+  readonly failureMode?: string
+}
+
+export interface ManagedResponsesPolicy {
+  readonly defaults?: Omit<ManagedResponseRulePolicy, 'ruleId'>
+  readonly rules?: readonly ManagedResponseRulePolicy[]
+}
+
+export interface ManagedManagementPolicy {
+  readonly endpoints?: readonly {
+    readonly id?: string
+    readonly httpsUrl?: string
+    readonly websocketUrl?: string
+    readonly priority?: number
+  }[]
+  readonly tls?: {
+    readonly minimumVersion?: string
+    readonly requireMutualTls?: boolean
+    readonly trustAnchorIds?: readonly string[]
+  }
+  readonly connection?: {
+    readonly heartbeatSeconds?: number
+    readonly pollIntervalSeconds?: number
+    readonly requestTimeoutMs?: number
+    readonly maxBackoffSeconds?: number
+  }
+  readonly bypass?: {
+    readonly addresses?: readonly string[]
+    readonly ports?: readonly number[]
+  }
+}
+
 export interface ManagedPolicyEnvelope {
   schemaVersion: 1
   tenantId: string
@@ -10,11 +74,11 @@ export interface ManagedPolicyEnvelope {
   issuedAt: string
   expiresAt: string
   minimumAgentVersion: string
-  agent: Record<string, unknown>
+  agent: ManagedAgentPolicy
   protection: Record<string, unknown>
   detections: Record<string, unknown>
-  responses: Record<string, unknown>
-  management: Record<string, unknown>
+  responses: ManagedResponsesPolicy
+  management: ManagedManagementPolicy
   signature: {
     algorithm: ManagedSignatureAlgorithm
     keyId: string
@@ -27,7 +91,7 @@ const MAX_IDENTIFIER_LENGTH = 128
 const MAX_SIGNATURE_BYTES = 8192
 const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000
 const MAX_VALIDITY_MS = 30 * 24 * 60 * 60 * 1000
-const VERSION_PATTERN = /^[A-Za-z0-9.+-]{1,64}$/
+const VERSION_PATTERN = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*))?$/
 const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/
 const ISO_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|([+-])(\d{2}):(\d{2}))$/
 
@@ -39,6 +103,164 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 function isBoundedIdentifier(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0 && value.length <= MAX_IDENTIFIER_LENGTH
+}
+
+const ENVELOPE_FIELDS = [
+  'schemaVersion', 'tenantId', 'deviceId', 'generation', 'issuedAt', 'expiresAt', 'minimumAgentVersion',
+  'agent', 'protection', 'detections', 'responses', 'management', 'signature',
+] as const
+const SIGNATURE_FIELDS = ['algorithm', 'keyId', 'value'] as const
+const AGENT_FIELDS = ['collection', 'retention', 'upload', 'update', 'notifications'] as const
+const AGENT_COLLECTION_FIELDS = ['processes', 'files', 'network', 'securityEvents'] as const
+const AGENT_RETENTION_FIELDS = ['eventDays', 'maxBytes'] as const
+const AGENT_UPLOAD_FIELDS = ['enabled', 'batchSize', 'intervalSeconds'] as const
+const AGENT_UPDATE_FIELDS = ['channel', 'automatic'] as const
+const AGENT_NOTIFICATION_FIELDS = ['enabled', 'minimumSeverity', 'displaySeconds'] as const
+const RESPONSE_FIELDS = ['defaults', 'rules'] as const
+const RESPONSE_RULE_FIELDS = ['ruleId', 'actions', 'maxTargets', 'timeoutMs', 'failureMode'] as const
+const RESPONSE_DEFAULT_FIELDS = ['actions', 'maxTargets', 'timeoutMs', 'failureMode'] as const
+const MANAGEMENT_FIELDS = ['endpoints', 'tls', 'connection', 'bypass'] as const
+const MANAGEMENT_ENDPOINT_FIELDS = ['id', 'httpsUrl', 'websocketUrl', 'priority'] as const
+const MANAGEMENT_TLS_FIELDS = ['minimumVersion', 'requireMutualTls', 'trustAnchorIds'] as const
+const MANAGEMENT_CONNECTION_FIELDS = [
+  'heartbeatSeconds', 'pollIntervalSeconds', 'requestTimeoutMs', 'maxBackoffSeconds',
+] as const
+const MANAGEMENT_BYPASS_FIELDS = ['addresses', 'ports'] as const
+const MAX_SCHEMA_ERROR_LENGTH = 256
+
+function safeUnknownPath(path: string, field: string): string {
+  const segment = /^[A-Za-z0-9_-]{1,64}$/.test(field) ? field : '<unknown>'
+  const result = path ? path + '.' + segment : segment
+  return result.slice(0, MAX_SCHEMA_ERROR_LENGTH - 'MANAGED_POLICY_FIELD_UNKNOWN:'.length)
+}
+
+function addUnknownFields(
+  value: unknown,
+  allowedFields: readonly string[],
+  path: string,
+  add: (code: string) => void,
+): void {
+  if (!isPlainObject(value)) return
+  const allowed = new Set(allowedFields)
+  for (const field of Object.keys(value)) {
+    if (!allowed.has(field)) add('MANAGED_POLICY_FIELD_UNKNOWN:' + safeUnknownPath(path, field))
+  }
+}
+
+function validateEnvelopeSchema(value: Record<string, unknown>, add: (code: string) => void): void {
+  addUnknownFields(value, ENVELOPE_FIELDS, '', add)
+  addUnknownFields(value.signature, SIGNATURE_FIELDS, 'signature', add)
+
+  const agent = isPlainObject(value.agent) ? value.agent : undefined
+  addUnknownFields(agent, AGENT_FIELDS, 'agent', add)
+  addUnknownFields(agent?.collection, AGENT_COLLECTION_FIELDS, 'agent.collection', add)
+  addUnknownFields(agent?.retention, AGENT_RETENTION_FIELDS, 'agent.retention', add)
+  addUnknownFields(agent?.upload, AGENT_UPLOAD_FIELDS, 'agent.upload', add)
+  addUnknownFields(agent?.update, AGENT_UPDATE_FIELDS, 'agent.update', add)
+  addUnknownFields(agent?.notifications, AGENT_NOTIFICATION_FIELDS, 'agent.notifications', add)
+
+  const responses = isPlainObject(value.responses) ? value.responses : undefined
+  addUnknownFields(responses, RESPONSE_FIELDS, 'responses', add)
+  addUnknownFields(responses?.defaults, RESPONSE_DEFAULT_FIELDS, 'responses.defaults', add)
+  if (Array.isArray(responses?.rules)) {
+    responses.rules.forEach((rule, index) => {
+      addUnknownFields(rule, RESPONSE_RULE_FIELDS, 'responses.rules[' + index + ']', add)
+    })
+  }
+
+  const management = isPlainObject(value.management) ? value.management : undefined
+  addUnknownFields(management, MANAGEMENT_FIELDS, 'management', add)
+  if (Array.isArray(management?.endpoints)) {
+    management.endpoints.forEach((endpoint, index) => {
+      addUnknownFields(endpoint, MANAGEMENT_ENDPOINT_FIELDS, 'management.endpoints[' + index + ']', add)
+    })
+  }
+  addUnknownFields(management?.tls, MANAGEMENT_TLS_FIELDS, 'management.tls', add)
+  addUnknownFields(management?.connection, MANAGEMENT_CONNECTION_FIELDS, 'management.connection', add)
+  addUnknownFields(management?.bypass, MANAGEMENT_BYPASS_FIELDS, 'management.bypass', add)
+}
+
+function hasOnlyOptionalTypes(
+  value: unknown,
+  booleanFields: readonly string[] = [],
+  numberFields: readonly string[] = [],
+  stringFields: readonly string[] = [],
+): boolean {
+  if (!isPlainObject(value)) return false
+  return booleanFields.every((field) => value[field] === undefined || typeof value[field] === 'boolean') &&
+    numberFields.every((field) => value[field] === undefined ||
+      (typeof value[field] === 'number' && Number.isFinite(value[field]))) &&
+    stringFields.every((field) => value[field] === undefined || typeof value[field] === 'string')
+}
+
+function isStringArray(value: unknown): boolean {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string')
+}
+
+function isNumberArray(value: unknown): boolean {
+  return Array.isArray(value) && value.every((item) => typeof item === 'number' && Number.isFinite(item))
+}
+
+function isManagedAgentPolicy(value: unknown): boolean {
+  if (!isPlainObject(value)) return false
+  return (value.collection === undefined ||
+      hasOnlyOptionalTypes(value.collection, AGENT_COLLECTION_FIELDS)) &&
+    (value.retention === undefined ||
+      hasOnlyOptionalTypes(value.retention, [], AGENT_RETENTION_FIELDS)) &&
+    (value.upload === undefined ||
+      hasOnlyOptionalTypes(value.upload, ['enabled'], ['batchSize', 'intervalSeconds'])) &&
+    (value.update === undefined ||
+      hasOnlyOptionalTypes(value.update, ['automatic'], [], ['channel'])) &&
+    (value.notifications === undefined ||
+      hasOnlyOptionalTypes(value.notifications, ['enabled'], ['displaySeconds'], ['minimumSeverity']))
+}
+
+function isManagedResponseRule(value: unknown, allowRuleId: boolean): boolean {
+  if (!isPlainObject(value)) return false
+  return (!allowRuleId || value.ruleId === undefined || typeof value.ruleId === 'string') &&
+    (value.actions === undefined || isStringArray(value.actions)) &&
+    (value.maxTargets === undefined || (typeof value.maxTargets === 'number' && Number.isFinite(value.maxTargets))) &&
+    (value.timeoutMs === undefined || (typeof value.timeoutMs === 'number' && Number.isFinite(value.timeoutMs))) &&
+    (value.failureMode === undefined || typeof value.failureMode === 'string')
+}
+
+function isManagedResponsesPolicy(value: unknown): boolean {
+  if (!isPlainObject(value)) return false
+  return (value.defaults === undefined || isManagedResponseRule(value.defaults, false)) &&
+    (value.rules === undefined || (Array.isArray(value.rules) &&
+      value.rules.every((rule) => isManagedResponseRule(rule, true))))
+}
+
+function isManagedManagementPolicy(value: unknown): boolean {
+  if (!isPlainObject(value)) return false
+  const endpointsValid = value.endpoints === undefined || (Array.isArray(value.endpoints) &&
+    value.endpoints.every((endpoint) => hasOnlyOptionalTypes(endpoint, [], ['priority'],
+      ['id', 'httpsUrl', 'websocketUrl'])))
+  const tls = isPlainObject(value.tls) ? value.tls : undefined
+  const tlsValid = value.tls === undefined || (!!tls &&
+    hasOnlyOptionalTypes(tls, ['requireMutualTls'], [], ['minimumVersion']) &&
+    (tls.trustAnchorIds === undefined || isStringArray(tls.trustAnchorIds)))
+  const connectionValid = value.connection === undefined ||
+    hasOnlyOptionalTypes(value.connection, [], MANAGEMENT_CONNECTION_FIELDS)
+  const bypass = isPlainObject(value.bypass) ? value.bypass : undefined
+  const bypassValid = value.bypass === undefined || (!!bypass &&
+    (bypass.addresses === undefined || isStringArray(bypass.addresses)) &&
+    (bypass.ports === undefined || isNumberArray(bypass.ports)))
+  return endpointsValid && tlsValid && connectionValid && bypassValid
+}
+
+export function compareManagedAgentVersions(left: string, right: string): number | null {
+  if (!VERSION_PATTERN.test(left) || !VERSION_PATTERN.test(right)) return null
+  const leftParts = left.split('.').map(Number)
+  const rightParts = right.split('.').map(Number)
+  while (leftParts.length < 4) leftParts.push(0)
+  while (rightParts.length < 4) rightParts.push(0)
+  for (let index = 0; index < 4; index++) {
+    if (!Number.isSafeInteger(leftParts[index]) || !Number.isSafeInteger(rightParts[index])) return null
+    if (leftParts[index] < rightParts[index]) return -1
+    if (leftParts[index] > rightParts[index]) return 1
+  }
+  return 0
 }
 
 function parseIsoDate(value: unknown): number | null {
@@ -153,6 +375,8 @@ export function validateManagedPolicyEnvelope(value: unknown, nowMs = Date.now()
       return [...errors]
     }
 
+    validateEnvelopeSchema(value, add)
+
     if (value.schemaVersion !== 1) add('MANAGED_POLICY_SCHEMA_VERSION_INVALID')
     if (!isBoundedIdentifier(value.tenantId)) add('MANAGED_POLICY_TENANT_ID_INVALID')
     if (!isBoundedIdentifier(value.deviceId)) add('MANAGED_POLICY_DEVICE_ID_INVALID')
@@ -171,7 +395,8 @@ export function validateManagedPolicyEnvelope(value: unknown, nowMs = Date.now()
       if (expiresAtMs - issuedAtMs > MAX_VALIDITY_MS) add('MANAGED_POLICY_VALIDITY_TOO_LONG')
     }
 
-    if (typeof value.minimumAgentVersion !== 'string' || !VERSION_PATTERN.test(value.minimumAgentVersion)) {
+    if (typeof value.minimumAgentVersion !== 'string' ||
+        compareManagedAgentVersions(value.minimumAgentVersion, value.minimumAgentVersion) === null) {
       add('MANAGED_POLICY_MINIMUM_AGENT_VERSION_INVALID')
     }
 
@@ -179,6 +404,10 @@ export function validateManagedPolicyEnvelope(value: unknown, nowMs = Date.now()
     for (const field of objectFields) {
       if (!isPlainObject(value[field])) add(`MANAGED_POLICY_${field.toUpperCase()}_INVALID`)
     }
+
+    if (!isManagedAgentPolicy(value.agent)) add('MANAGED_POLICY_AGENT_INVALID')
+    if (!isManagedResponsesPolicy(value.responses)) add('MANAGED_POLICY_RESPONSES_INVALID')
+    if (!isManagedManagementPolicy(value.management)) add('MANAGED_POLICY_MANAGEMENT_INVALID')
 
     if (!isPlainObject(value.signature)) {
       add('MANAGED_POLICY_SIGNATURE_INVALID')

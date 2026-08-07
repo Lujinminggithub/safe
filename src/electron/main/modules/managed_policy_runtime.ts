@@ -1,14 +1,23 @@
 import { EdrEngine } from './edr_engine'
 import type { EdrPolicy } from './edr_types'
-import { type ManagedPolicyEnvelope, validateManagedPolicyEnvelope } from './managed_policy'
+import {
+  compareManagedAgentVersions,
+  type ManagedAgentPolicy,
+  type ManagedManagementPolicy,
+  type ManagedPolicyEnvelope,
+  type ManagedResponseRulePolicy,
+  type ManagedResponsesPolicy,
+  validateManagedPolicyEnvelope,
+} from './managed_policy'
 import { normalizePolicy, validatePolicy } from './policy_store'
 
 export interface ManagedPolicyRuntimeProjection {
   generation: number
   protectionPolicy: any
   edrPolicy: EdrPolicy
-  management: Record<string, unknown>
-  agent: Record<string, unknown>
+  management: ManagedManagementPolicy
+  agent: ManagedAgentPolicy
+  responses: ManagedResponsesPolicy
 }
 
 const PROTECTION_FIELDS = [
@@ -164,13 +173,109 @@ function externalError(code: string, cause: unknown): Error {
   return new Error(code, { cause: cause instanceof Error ? cause : new Error(code) })
 }
 
+function projectAgentPolicy(source: ManagedAgentPolicy): ManagedAgentPolicy {
+  return structuredClone({
+    ...(source.collection === undefined ? {} : {
+      collection: {
+        processes: source.collection.processes,
+        files: source.collection.files,
+        network: source.collection.network,
+        securityEvents: source.collection.securityEvents,
+      },
+    }),
+    ...(source.retention === undefined ? {} : {
+      retention: {
+        eventDays: source.retention.eventDays,
+        maxBytes: source.retention.maxBytes,
+      },
+    }),
+    ...(source.upload === undefined ? {} : {
+      upload: {
+        enabled: source.upload.enabled,
+        batchSize: source.upload.batchSize,
+        intervalSeconds: source.upload.intervalSeconds,
+      },
+    }),
+    ...(source.update === undefined ? {} : {
+      update: {
+        channel: source.update.channel,
+        automatic: source.update.automatic,
+      },
+    }),
+    ...(source.notifications === undefined ? {} : {
+      notifications: {
+        enabled: source.notifications.enabled,
+        minimumSeverity: source.notifications.minimumSeverity,
+        displaySeconds: source.notifications.displaySeconds,
+      },
+    }),
+  })
+}
+
+function projectResponseRule(source: ManagedResponsesPolicy['defaults'] | ManagedResponseRulePolicy): ManagedResponseRulePolicy {
+  if (!source) return {}
+  return structuredClone({
+    ...('ruleId' in source && source.ruleId !== undefined ? { ruleId: source.ruleId } : {}),
+    actions: source.actions,
+    maxTargets: source.maxTargets,
+    timeoutMs: source.timeoutMs,
+    failureMode: source.failureMode,
+  })
+}
+
+function projectResponsesPolicy(source: ManagedResponsesPolicy): ManagedResponsesPolicy {
+  return structuredClone({
+    ...(source.defaults === undefined ? {} : { defaults: projectResponseRule(source.defaults) }),
+    ...(source.rules === undefined ? {} : { rules: source.rules.map(projectResponseRule) }),
+  })
+}
+
+function projectManagementPolicy(source: ManagedManagementPolicy): ManagedManagementPolicy {
+  return structuredClone({
+    ...(source.endpoints === undefined ? {} : {
+      endpoints: source.endpoints.map((endpoint) => ({
+        id: endpoint.id,
+        httpsUrl: endpoint.httpsUrl,
+        websocketUrl: endpoint.websocketUrl,
+        priority: endpoint.priority,
+      })),
+    }),
+    ...(source.tls === undefined ? {} : {
+      tls: {
+        minimumVersion: source.tls.minimumVersion,
+        requireMutualTls: source.tls.requireMutualTls,
+        trustAnchorIds: source.tls.trustAnchorIds === undefined ? undefined : [...source.tls.trustAnchorIds],
+      },
+    }),
+    ...(source.connection === undefined ? {} : {
+      connection: {
+        heartbeatSeconds: source.connection.heartbeatSeconds,
+        pollIntervalSeconds: source.connection.pollIntervalSeconds,
+        requestTimeoutMs: source.connection.requestTimeoutMs,
+        maxBackoffSeconds: source.connection.maxBackoffSeconds,
+      },
+    }),
+    ...(source.bypass === undefined ? {} : {
+      bypass: {
+        addresses: source.bypass.addresses === undefined ? undefined : [...source.bypass.addresses],
+        ports: source.bypass.ports === undefined ? undefined : [...source.bypass.ports],
+      },
+    }),
+  })
+}
+
 export function projectManagedPolicyEnvelope(
   envelope: ManagedPolicyEnvelope,
+  currentAgentVersion: string,
 ): ManagedPolicyRuntimeProjection {
   const envelopeErrors = validateManagedPolicyEnvelope(envelope)
   if (envelopeErrors.length > 0) {
     throw new Error(`MANAGED_POLICY_ENVELOPE_INVALID:${envelopeErrors.join(',')}`)
   }
+
+  const versionComparison = compareManagedAgentVersions(currentAgentVersion, envelope.minimumAgentVersion)
+  if (versionComparison === null) throw new Error('MANAGED_POLICY_CURRENT_AGENT_VERSION_INVALID')
+  if (versionComparison < 0) throw new Error('MANAGED_POLICY_AGENT_VERSION_UNSUPPORTED')
 
   if (envelope.protection.policyGeneration !== envelope.generation) {
     throw new Error('MANAGED_POLICY_PROTECTION_GENERATION_MISMATCH')
@@ -210,11 +315,12 @@ export function projectManagedPolicyEnvelope(
     throw new Error('MANAGED_POLICY_DETECTION_GENERATION_MISMATCH')
   }
 
-  return structuredClone({
+  return {
     generation: envelope.generation,
     protectionPolicy,
     edrPolicy: normalizedDetections,
-    management: envelope.management,
-    agent: envelope.agent,
-  })
+    management: projectManagementPolicy(envelope.management),
+    agent: projectAgentPolicy(envelope.agent),
+    responses: projectResponsesPolicy(envelope.responses),
+  }
 }
