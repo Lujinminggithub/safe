@@ -14,14 +14,15 @@ import { parseProtectionMaintenanceArgs, runProtectionMaintenance } from './modu
 import { isSystemBrokerMode, startSystemBroker, stopSystemBroker } from './modules/system_broker'
 import { requestBroker } from './modules/broker_client'
 import { SecurityAlertBridge } from './modules/security_alert_bridge'
-import { createTray, setMainWindow } from './tray'
+import { ProductWindowLifecycle } from './modules/product_window_lifecycle'
+import { createTray } from './tray'
 import { createMainWindow } from './window'
 
 const selfCheckArgs = parseSelfCheckArgs()
 const deliverySelfCheckArgs = parseDeliverySelfCheckArgs()
 const protectionMaintenanceArgs = parseProtectionMaintenanceArgs()
 const systemBrokerMode = isSystemBrokerMode()
-let securityAlertBridge: SecurityAlertBridge | null = null
+let productWindowLifecycle: ProductWindowLifecycle<BrowserWindow> | null = null
 
 function installDriverCert(): void {
   try {
@@ -93,8 +94,8 @@ process.on('unhandledRejection', (reason: any) => {
 })
 
 app.on('before-quit', () => {
-  securityAlertBridge?.stop()
-  securityAlertBridge = null
+  productWindowLifecycle?.quit()
+  productWindowLifecycle = null
   BrowserWindow.getAllWindows().forEach((window) => {
     ;(window as any)._isQuitting = true
   })
@@ -167,39 +168,34 @@ if (gotTheLock) {
       return
     }
 
-    const mainWindow = createMainWindow()
     registerProductHandlers()
 
-    securityAlertBridge = new SecurityAlertBridge({
-      requestEvents: () => requestBroker('agent.events', { limit: 200 }),
-      getTarget: () => {
-        if (mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return null
-        return { send: (channel, alert) => mainWindow.webContents.send(channel, alert) }
+    productWindowLifecycle = new ProductWindowLifecycle({
+      createWindow: createMainWindow,
+      createAlertBridge: (window) => new SecurityAlertBridge({
+        requestEvents: () => requestBroker('agent.events', { limit: 200 }),
+        getTarget: () => {
+          if (window.isDestroyed() || window.webContents.isDestroyed()) return null
+          return { send: (channel, alert) => window.webContents.send(channel, alert) }
+        },
+      }),
+      bindTray: (window) => {
+        try {
+          createTray(window)
+        } catch (error) {
+          console.error('[Tray] create tray failed:', error)
+        }
+      },
+      onWindowLoaded: () => {
+        setTimeout(() => {
+          void autoLoadDriver()
+        }, 0)
       },
     })
-    mainWindow.once('closed', () => {
-      securityAlertBridge?.stop()
-      securityAlertBridge = null
-    })
-
-    try {
-      createTray(mainWindow)
-      setMainWindow(mainWindow)
-    } catch (error) {
-      console.error('[Tray] create tray failed:', error)
-    }
-
-    mainWindow.webContents.once('did-finish-load', () => {
-      securityAlertBridge?.start()
-      setTimeout(() => {
-        void autoLoadDriver()
-      }, 0)
-    })
+    productWindowLifecycle.create()
 
     app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) {
-        createMainWindow()
-      }
+      productWindowLifecycle?.activate(BrowserWindow.getAllWindows().length > 0)
     })
   })
 }

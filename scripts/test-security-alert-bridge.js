@@ -55,7 +55,7 @@ async function main() {
   assert(productMain.includes("from './modules/security_alert_bridge'"), 'product main does not import the alert bridge')
   assert(productMain.includes("requestBroker('agent.events', { limit: 200 })"),
     'product main does not feed alerts from the read-only agent event path')
-  assert(productMain.includes("mainWindow.webContents.send(channel, alert)"),
+  assert(productMain.includes("window.webContents.send(channel, alert)"),
     'product main has no security alert producer')
   let current = [event('history', { outcome: 'blocked' })]
   let fail = false

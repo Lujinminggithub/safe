@@ -8,6 +8,21 @@ export function setMainWindow(win: BrowserWindow): void {
   mainWindow = win
 }
 
+function showMainWindow(): void {
+  if (!mainWindow) return
+  mainWindow.show()
+  mainWindow.focus()
+}
+
+function bindWindowClose(window: BrowserWindow): void {
+  window.on('close', (event) => {
+    if (!(window as any)._isQuitting) {
+      event.preventDefault()
+      window.hide()
+    }
+  })
+}
+
 function loadTrayIcon(): Electron.NativeImage {
   const assetDirectory = app.isPackaged
     ? join(process.resourcesPath, 'assets')
@@ -23,6 +38,10 @@ function loadTrayIcon(): Electron.NativeImage {
 }
 
 export function createTray(window: BrowserWindow): void {
+  mainWindow = window
+  bindWindowClose(window)
+  if (tray) return
+
   // 创建托盘图标
   tray = new Tray(loadTrayIcon())
   tray.setToolTip('PersonalSafer - 个人PC安全管理')
@@ -31,41 +50,22 @@ export function createTray(window: BrowserWindow): void {
   const contextMenu = Menu.buildFromTemplate([
     {
       label: '打开主窗口',
-      click: () => {
-        if (window) {
-          window.show()
-          window.focus()
-        }
-      }
+      click: showMainWindow,
     },
     { type: 'separator' },
     {
       label: '系统监控',
       click: () => {
-        if (window) {
-          window.show()
-          window.focus()
-          // 可以通过 IPC 通知渲染进程切换到监控页
-        }
+        showMainWindow()
       }
     },
     {
       label: 'DLP 状态',
-      click: () => {
-        if (window) {
-          window.show()
-          window.focus()
-        }
-      }
+      click: showMainWindow,
     },
     {
       label: '审计日志',
-      click: () => {
-        if (window) {
-          window.show()
-          window.focus()
-        }
-      }
+      click: showMainWindow,
     },
     { type: 'separator' },
     {
@@ -83,7 +83,9 @@ export function createTray(window: BrowserWindow): void {
       label: '退出',
       click: () => {
         // 彻底退出应用：先标记退出，避免 close 被 preventDefault 拦截导致进程残留
-        ;(window as any)._isQuitting = true
+        if (mainWindow) {
+          ;(mainWindow as any)._isQuitting = true
+        }
         tray?.destroy()
         tray = null
         app.quit()
@@ -95,24 +97,12 @@ export function createTray(window: BrowserWindow): void {
 
   // 双击托盘图标显示窗口
   tray.on('double-click', () => {
-    if (window) {
-      window.show()
-      window.focus()
-    }
+    showMainWindow()
   })
 
   // 右键点击托盘图标显示菜单
   tray.on('right-click', () => {
     tray?.popUpContextMenu(contextMenu)
-  })
-
-  // 监听窗口关闭事件，最小化到托盘
-  window.on('close', (event) => {
-    // 检查是否通过"退出"菜单关闭
-    if (!(window as any)._isQuitting) {
-      event.preventDefault()
-      window.hide()
-    }
   })
 }
 
@@ -132,4 +122,5 @@ export function destroyTray(): void {
     tray.destroy()
     tray = null
   }
+  mainWindow = null
 }
