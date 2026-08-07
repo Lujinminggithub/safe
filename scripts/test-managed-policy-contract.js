@@ -60,6 +60,15 @@ function assertNonJsonRejected(validate, canonicalize, invalidValue) {
   assert.throws(() => canonicalize(envelope), /MANAGED_POLICY_NON_JSON_VALUE/)
 }
 
+function captureError(operation, label = 'operation') {
+  try {
+    operation()
+  } catch (error) {
+    return error
+  }
+  assert.fail(`expected ${label} to throw`)
+}
+
 function main() {
   const outputRoot = mkdtempSync(join(tmpdir(), 'personalsafer-managed-policy-'))
   try {
@@ -201,6 +210,8 @@ function main() {
     assert.equal(projection.generation, envelope.generation)
     assert.equal(projection.protectionPolicy.policyGeneration, envelope.generation)
     assert.equal(projection.edrPolicy.policyGeneration, envelope.generation)
+    assert.equal(envelope.protection.applicationControl.autoDiscoverSyncDirectories, true)
+    assert.equal(projection.protectionPolicy.applicationControl.autoDiscoverSyncDirectories, false)
     for (const policy of [projection.protectionPolicy, projection.edrPolicy]) {
       assert.equal('signature' in policy, false)
       assert.equal('tenantId' in policy, false)
@@ -217,23 +228,91 @@ function main() {
     assert.throws(() => projectManagedPolicyEnvelope(invalidEnvelope),
       /MANAGED_POLICY_ENVELOPE_INVALID:MANAGED_POLICY_SCHEMA_VERSION_INVALID/)
 
-    const unknownProtectionField = runtimeEnvelope()
-    unknownProtectionField.protection.signature = 'leak'
-    assert.throws(() => projectManagedPolicyEnvelope(unknownProtectionField),
-      /MANAGED_POLICY_PROTECTION_FIELD_UNKNOWN:signature/)
+    const protectionUnknownFields = [
+      ['futureField', (value) => { value.protection.futureField = true }],
+      ['fileActions.futureAction', (value) => { value.protection.fileActions.futureAction = 'block' }],
+      ['applicationControl.__proto__', (value) => {
+        Object.defineProperty(value.protection.applicationControl, '__proto__', {
+          value: 'private', enumerable: true, configurable: true, writable: true,
+        })
+      }],
+      ['fileContentInspection.ocr.apiToken', (value) => { value.protection.fileContentInspection.ocr.apiToken = 'private' }],
+      ['endpointControls.usb.apiToken', (value) => { value.protection.endpointControls.usb.apiToken = 'private' }],
+      ['unifiedRules[0].apiToken', (value) => {
+        value.protection.unifiedRules.push({ id: 'rule-1', action: 'audit', subjects: {}, apiToken: 'private' })
+      }],
+      ['unifiedRules[0].subjects.apiToken', (value) => {
+        value.protection.unifiedRules.push({ id: 'rule-1', action: 'audit', subjects: { apiToken: 'private' } })
+      }],
+      ['endpointControls.registry.targets[0].apiToken', (value) => {
+        value.protection.endpointControls.registry.targets.push({ path: 'HKLM\\Software', action: 'audit', apiToken: 'private' })
+      }],
+      ['fileContentInspection.dictionaries[0].apiToken', (value) => {
+        value.protection.fileContentInspection.dictionaries.push({ id: 'd1', terms: ['one'], apiToken: 'private' })
+      }],
+      ['fileContentInspection.edmRecords[0].apiToken', (value) => {
+        value.protection.fileContentInspection.edmRecords.push({ id: 'e1', fields: ['one', 'two'], apiToken: 'private' })
+      }],
+      ['fileContentInspection.labels[0].apiToken', (value) => {
+        value.protection.fileContentInspection.labels.push({ id: 'l1', patterns: ['one'], apiToken: 'private' })
+      }],
+    ]
+    for (const [path, mutate] of protectionUnknownFields) {
+      const value = runtimeEnvelope()
+      mutate(value)
+      assert.equal(captureError(() => projectManagedPolicyEnvelope(value), path).message,
+        `MANAGED_POLICY_PROTECTION_FIELD_UNKNOWN:${path}`)
+    }
 
     const invalidProtection = runtimeEnvelope()
     invalidProtection.protection.fileActions.create = 'invalid'
-    assert.throws(() => projectManagedPolicyEnvelope(invalidProtection), /MANAGED_POLICY_PROTECTION_INVALID:/)
+    const protectionError = captureError(() => projectManagedPolicyEnvelope(invalidProtection))
+    assert.equal(protectionError.message, 'MANAGED_POLICY_PROTECTION_INVALID')
+    assert(protectionError.cause instanceof Error)
+    assert.match(protectionError.cause.message, /Invalid file action: create/)
+
+    const protectionBeforeDetections = runtimeEnvelope()
+    protectionBeforeDetections.protection.fileActions.create = 'invalid'
+    protectionBeforeDetections.detections.apiToken = 'private'
+    assert.equal(captureError(() => projectManagedPolicyEnvelope(protectionBeforeDetections)).message,
+      'MANAGED_POLICY_PROTECTION_INVALID')
+
+    const detectionUnknownFields = [
+      ['apiToken', (value) => { value.detections.apiToken = 'private' }],
+      ['management', (value) => { value.detections.management = { token: 'private' } }],
+      ['rules[0].apiToken', (value) => { value.detections.rules[0].apiToken = 'private' }],
+      ['rules[0].exceptions[0].apiToken', (value) => {
+        value.detections.rules[0].exceptions.push({
+          id: 'exception-1', processNames: ['cmd.exe'], publishers: ['Example'], apiToken: 'private',
+        })
+      }],
+      ['managementEndpoints[0].apiToken', (value) => {
+        value.detections.managementEndpoints.push({
+          id: 'management-1', purpose: 'management', family: 'ipv4', address: '127.0.0.1', prefixLength: 32,
+          protocol: 'tcp', port: 443, expiresAtMs: value.detections.issuedAtMs + 60_000, apiToken: 'private',
+        })
+      }],
+      ['responseAuthorizations[0].apiToken', (value) => {
+        value.detections.responseAuthorizations[0].apiToken = 'private'
+      }],
+    ]
+    for (const [path, mutate] of detectionUnknownFields) {
+      const value = runtimeEnvelope()
+      mutate(value)
+      assert.equal(captureError(() => projectManagedPolicyEnvelope(value), path).message,
+        `MANAGED_POLICY_DETECTIONS_FIELD_UNKNOWN:${path}`)
+    }
 
     const missingRulePack = runtimeEnvelope()
     delete missingRulePack.detections.rules
-    assert.throws(() => projectManagedPolicyEnvelope(missingRulePack),
-      /MANAGED_POLICY_DETECTIONS_INVALID:EDR_POLICY_INVALID/)
+    const missingRulePackError = captureError(() => projectManagedPolicyEnvelope(missingRulePack))
+    assert.equal(missingRulePackError.message, 'MANAGED_POLICY_DETECTIONS_INVALID')
+    assert.equal(missingRulePackError.cause.message, 'EDR_POLICY_INVALID')
     const incompleteRulePack = runtimeEnvelope()
     incompleteRulePack.detections.rules.pop()
-    assert.throws(() => projectManagedPolicyEnvelope(incompleteRulePack),
-      /MANAGED_POLICY_DETECTIONS_INVALID:EDR_POLICY_INVALID/)
+    const incompleteRulePackError = captureError(() => projectManagedPolicyEnvelope(incompleteRulePack))
+    assert.equal(incompleteRulePackError.message, 'MANAGED_POLICY_DETECTIONS_INVALID')
+    assert.equal(incompleteRulePackError.cause.message, 'EDR_POLICY_INVALID')
 
     const protectionMismatch = runtimeEnvelope()
     protectionMismatch.protection.policyGeneration--

@@ -1,7 +1,6 @@
 import { EdrEngine } from './edr_engine'
 import type { EdrPolicy } from './edr_types'
 import { type ManagedPolicyEnvelope, validateManagedPolicyEnvelope } from './managed_policy'
-import { getDefaultPolicy } from './mock_data'
 import { normalizePolicy, validatePolicy } from './policy_store'
 
 export interface ManagedPolicyRuntimeProjection {
@@ -12,10 +11,157 @@ export interface ManagedPolicyRuntimeProjection {
   agent: Record<string, unknown>
 }
 
-const PROTECTION_FIELDS = new Set(Object.keys(normalizePolicy(getDefaultPolicy())))
+const PROTECTION_FIELDS = [
+  'policyGeneration', 'fileFilterEnabled', 'networkFilterEnabled', 'auditEnabled', 'unifiedRules',
+  'endpointControls', 'applicationControl', 'httpsInspection', 'fileActions', 'networkActions',
+  'blockedPorts', 'fileContentInspection', 'fileExtensions', 'processBlacklist', 'processWhitelist',
+  'blockedDomains', 'blockedUrls', 'blockedFtpCommands', 'blockedFtpPaths', 'blockedFtpContentPatterns',
+  'blockedHttpHeaders', 'blockedHttpTrailers', 'blockedHttpBodyPatterns', 'blockedJsonKeys',
+  'blockedJsonPaths', 'blockedJsonValues',
+] as const
+const ENDPOINT_CONTROL_FIELDS = ['usb', 'print', 'clipboard', 'screenshot', 'registry'] as const
+const USB_FIELDS = ['enabled', 'blockUnlisted', 'allowedInstanceIds', 'allowedVidPids', 'allowedSerialNumbers'] as const
+const PRINT_FIELDS = ['enabled', 'blockedPrinterNames', 'blockedDocumentPatterns', 'inspectDocumentFiles', 'blockWhenContentUnavailable'] as const
+const CLIPBOARD_FIELDS = ['enabled', 'blockedTextPatterns', 'inspectFiles', 'blockImages', 'blockFiles'] as const
+const SCREENSHOT_FIELDS = ['enabled', 'block'] as const
+const REGISTRY_FIELDS = ['enabled', 'targets'] as const
+const REGISTRY_TARGET_FIELDS = ['path', 'valueName', 'action'] as const
+const APPLICATION_CONTROL_FIELDS = [
+  'enabled', 'imProcessNames', 'imTrustedPublishers', 'cloudProcessNames', 'cloudTrustedPublishers',
+  'syncDirectories', 'autoDiscoverSyncDirectories', 'imNetworkFallbackBlock', 'cloudNetworkFallbackBlock',
+] as const
+const HTTPS_INSPECTION_FIELDS = ['compatibilityMode', 'bypassDomains', 'bypassProcessNames'] as const
+const FILE_ACTION_FIELDS = ['create', 'write', 'read', 'delete', 'rename', 'vmwareInbound'] as const
+const NETWORK_ACTION_FIELDS = ['http', 'https', 'ftp'] as const
+const FILE_CONTENT_INSPECTION_FIELDS = [
+  'enabled', 'maxBytes', 'timeoutMs', 'verdictTtlSeconds', 'failureMode', 'failureModeByChannel',
+  'brokerTimeoutSeconds', 'matchAction', 'keywords', 'regexPatterns', 'limits', 'ocr', 'dictionaries',
+  'edmRecords', 'idmHashes', 'labels',
+] as const
+const FAILURE_MODE_CHANNEL_FIELDS = ['local', 'vmware', 'networkShare', 'removable', 'im', 'cloudDrive'] as const
+const CONTENT_LIMIT_FIELDS = [
+  'maxSourceBytes', 'maxExpandedBytes', 'maxExtractedTextChars', 'maxArchiveEntries', 'maxArchiveDepth',
+  'maxCompressionRatio', 'maxPdfPages', 'maxImageBytes',
+] as const
+const OCR_FIELDS = ['enabled', 'languages', 'minConfidence'] as const
+const DICTIONARY_FIELDS = ['id', 'name', 'terms', 'minMatches'] as const
+const EDM_RECORD_FIELDS = ['id', 'fields', 'minFieldMatches'] as const
+const LABEL_FIELDS = ['id', 'name', 'level', 'patterns', 'minMatches'] as const
+const UNIFIED_RULE_FIELDS = [
+  'id', 'name', 'enabled', 'priority', 'subjects', 'channels', 'directions', 'classifications',
+  'minimumClassificationLevel', 'action',
+] as const
+const SUBJECT_FIELDS = [
+  'userSids', 'userNames', 'groupSids', 'groupNames', 'sessionIds', 'processNames', 'publishers',
+  'processHashes', 'integrityLevels', 'signatureTrusted',
+] as const
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+const EDR_POLICY_FIELDS = [
+  'schemaVersion', 'policyGeneration', 'rulePackVersion', 'issuedAtMs', 'expiresAtMs', 'ransomwareWindowMs',
+  'ransomwareDistinctFileThreshold', 'ransomwareDistinctDirectoryThreshold', 'scriptChainWindowMs',
+  'archiveExfilWindowMs', 'lateralMovementWindowMs', 'c2ObservationWindowMs', 'incidentCooldownMs',
+  'vulnerableDriverSha256', 'managementEndpoints', 'responseAuthorizations', 'rules',
+] as const
+const EDR_RULE_FIELDS = [
+  'id', 'name', 'version', 'enabled', 'mode', 'severity', 'response', 'blockSupported',
+  'requiredCapabilities', 'failureMode', 'authorizedActions', 'exceptions',
+] as const
+const EDR_EXCEPTION_FIELDS = [
+  'id', 'expiresAtMs', 'processNames', 'imagePathPrefixes', 'publishers', 'sha256', 'parentProcessNames',
+  'parentImagePathPrefixes', 'parentPublishers', 'userSids', 'sessionIds', 'commandLinePredicates', 'targetPrefixes',
+] as const
+const EDR_MANAGEMENT_ENDPOINT_FIELDS = [
+  'id', 'purpose', 'family', 'address', 'prefixLength', 'protocol', 'port', 'expiresAtMs',
+] as const
+const EDR_RESPONSE_AUTHORIZATION_FIELDS = [
+  'ruleId', 'actions', 'maxProcessTreeTargets', 'deadlineMs', 'requireManagementBypass',
+] as const
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined
+}
+
+function assertKnownFields(
+  value: unknown,
+  fields: readonly string[],
+  path: string,
+  errorCode: string,
+): void {
+  const object = record(value)
+  if (!object) return
+  const known = new Set(fields)
+  for (const field of Object.keys(object)) {
+    if (!known.has(field)) throw new Error(`${errorCode}:${path ? `${path}.` : ''}${field}`)
+  }
+}
+
+function arrayItems(value: unknown, visit: (item: unknown, index: number) => void): void {
+  if (Array.isArray(value)) value.forEach(visit)
+}
+
+function assertProtectionSchema(policy: Record<string, unknown>): void {
+  const code = 'MANAGED_POLICY_PROTECTION_FIELD_UNKNOWN'
+  assertKnownFields(policy, PROTECTION_FIELDS, '', code)
+  const endpointControls = record(policy.endpointControls)
+  assertKnownFields(endpointControls, ENDPOINT_CONTROL_FIELDS, 'endpointControls', code)
+  assertKnownFields(endpointControls?.usb, USB_FIELDS, 'endpointControls.usb', code)
+  assertKnownFields(endpointControls?.print, PRINT_FIELDS, 'endpointControls.print', code)
+  assertKnownFields(endpointControls?.clipboard, CLIPBOARD_FIELDS, 'endpointControls.clipboard', code)
+  assertKnownFields(endpointControls?.screenshot, SCREENSHOT_FIELDS, 'endpointControls.screenshot', code)
+  assertKnownFields(endpointControls?.registry, REGISTRY_FIELDS, 'endpointControls.registry', code)
+  arrayItems(record(endpointControls?.registry)?.targets, (item, index) => {
+    assertKnownFields(item, REGISTRY_TARGET_FIELDS, `endpointControls.registry.targets[${index}]`, code)
+  })
+
+  assertKnownFields(policy.applicationControl, APPLICATION_CONTROL_FIELDS, 'applicationControl', code)
+  assertKnownFields(policy.httpsInspection, HTTPS_INSPECTION_FIELDS, 'httpsInspection', code)
+  assertKnownFields(policy.fileActions, FILE_ACTION_FIELDS, 'fileActions', code)
+  assertKnownFields(policy.networkActions, NETWORK_ACTION_FIELDS, 'networkActions', code)
+
+  const content = record(policy.fileContentInspection)
+  assertKnownFields(content, FILE_CONTENT_INSPECTION_FIELDS, 'fileContentInspection', code)
+  assertKnownFields(content?.failureModeByChannel, FAILURE_MODE_CHANNEL_FIELDS, 'fileContentInspection.failureModeByChannel', code)
+  assertKnownFields(content?.limits, CONTENT_LIMIT_FIELDS, 'fileContentInspection.limits', code)
+  assertKnownFields(content?.ocr, OCR_FIELDS, 'fileContentInspection.ocr', code)
+  arrayItems(content?.dictionaries, (item, index) => {
+    assertKnownFields(item, DICTIONARY_FIELDS, `fileContentInspection.dictionaries[${index}]`, code)
+  })
+  arrayItems(content?.edmRecords, (item, index) => {
+    assertKnownFields(item, EDM_RECORD_FIELDS, `fileContentInspection.edmRecords[${index}]`, code)
+  })
+  arrayItems(content?.labels, (item, index) => {
+    assertKnownFields(item, LABEL_FIELDS, `fileContentInspection.labels[${index}]`, code)
+  })
+
+  arrayItems(policy.unifiedRules, (item, index) => {
+    const path = `unifiedRules[${index}]`
+    assertKnownFields(item, UNIFIED_RULE_FIELDS, path, code)
+    assertKnownFields(record(item)?.subjects, SUBJECT_FIELDS, `${path}.subjects`, code)
+  })
+}
+
+function assertDetectionSchema(policy: Record<string, unknown>): void {
+  const code = 'MANAGED_POLICY_DETECTIONS_FIELD_UNKNOWN'
+  assertKnownFields(policy, EDR_POLICY_FIELDS, '', code)
+  arrayItems(policy.rules, (item, index) => {
+    const path = `rules[${index}]`
+    assertKnownFields(item, EDR_RULE_FIELDS, path, code)
+    arrayItems(record(item)?.exceptions, (exception, exceptionIndex) => {
+      assertKnownFields(exception, EDR_EXCEPTION_FIELDS, `${path}.exceptions[${exceptionIndex}]`, code)
+    })
+  })
+  arrayItems(policy.managementEndpoints, (item, index) => {
+    assertKnownFields(item, EDR_MANAGEMENT_ENDPOINT_FIELDS, `managementEndpoints[${index}]`, code)
+  })
+  arrayItems(policy.responseAuthorizations, (item, index) => {
+    assertKnownFields(item, EDR_RESPONSE_AUTHORIZATION_FIELDS, `responseAuthorizations[${index}]`, code)
+  })
+}
+
+function externalError(code: string, cause: unknown): Error {
+  return new Error(code, { cause: cause instanceof Error ? cause : new Error(code) })
 }
 
 export function projectManagedPolicyEnvelope(
@@ -33,23 +179,28 @@ export function projectManagedPolicyEnvelope(
     throw new Error('MANAGED_POLICY_DETECTION_GENERATION_MISMATCH')
   }
 
-  for (const field of Object.keys(envelope.protection)) {
-    if (!PROTECTION_FIELDS.has(field)) {
-      throw new Error(`MANAGED_POLICY_PROTECTION_FIELD_UNKNOWN:${field}`)
-    }
+  assertProtectionSchema(envelope.protection)
+
+  const managedProtection = structuredClone(envelope.protection)
+  managedProtection.applicationControl = {
+    ...(managedProtection.applicationControl as Record<string, unknown> | undefined),
+    autoDiscoverSyncDirectories: false,
+  }
+  let protectionPolicy: any
+  try {
+    const protectionErrors = validatePolicy(managedProtection)
+    if (protectionErrors.length > 0) throw new Error(protectionErrors.join(','))
+    protectionPolicy = normalizePolicy(managedProtection)
+  } catch (error) {
+    throw externalError('MANAGED_POLICY_PROTECTION_INVALID', error)
   }
 
-  const protectionErrors = validatePolicy(envelope.protection)
-  if (protectionErrors.length > 0) {
-    throw new Error(`MANAGED_POLICY_PROTECTION_INVALID:${protectionErrors.join(',')}`)
-  }
-  const protectionPolicy = normalizePolicy(envelope.protection)
-
+  assertDetectionSchema(envelope.detections)
   let normalizedDetections: EdrPolicy
   try {
     normalizedDetections = new EdrEngine({ policy: envelope.detections as unknown as EdrPolicy }).getPolicy()
   } catch (error) {
-    throw new Error(`MANAGED_POLICY_DETECTIONS_INVALID:${errorMessage(error)}`)
+    throw externalError('MANAGED_POLICY_DETECTIONS_INVALID', error)
   }
 
   if (protectionPolicy.policyGeneration !== envelope.generation) {
@@ -59,17 +210,10 @@ export function projectManagedPolicyEnvelope(
     throw new Error('MANAGED_POLICY_DETECTION_GENERATION_MISMATCH')
   }
 
-  const {
-    signature: _signature,
-    tenantId: _tenantId,
-    deviceId: _deviceId,
-    ...edrPolicy
-  } = normalizedDetections as EdrPolicy & Record<string, unknown>
-
   return structuredClone({
     generation: envelope.generation,
     protectionPolicy,
-    edrPolicy: edrPolicy as unknown as EdrPolicy,
+    edrPolicy: normalizedDetections,
     management: envelope.management,
     agent: envelope.agent,
   })
