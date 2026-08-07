@@ -2,17 +2,19 @@ const { strict: assert } = require('assert')
 const { rmSync } = require('fs')
 const { join, resolve } = require('path')
 const { spawnSync } = require('child_process')
+const { createCompiledModuleResolver } = require('./lib/compiled-module-path')
 
 const root = resolve(__dirname, '..')
 const electronRoot = join(root, 'src', 'electron')
 const outputRoot = join(electronRoot, '.edr-p1-host-rules-test-build')
 const compiler = join(electronRoot, 'node_modules', 'typescript', 'bin', 'tsc')
 const sources = ['edr_types.ts', 'edr_engine.ts', 'edr_rules/p1_host_rules.ts'].map((name) => join(electronRoot, 'main', 'modules', name))
+const compiledModule = createCompiledModuleResolver(outputRoot, electronRoot)
 
 function compile() {
   rmSync(outputRoot, { recursive: true, force: true })
   const result = spawnSync(process.execPath, [compiler, '--target', 'ES2022', '--module', 'commonjs', '--moduleResolution', 'node',
-    '--strict', '--skipLibCheck', '--outDir', outputRoot, ...sources], { cwd: electronRoot, encoding: 'utf8' })
+    '--strict', '--skipLibCheck', '--rootDir', electronRoot, '--outDir', outputRoot, ...sources], { cwd: electronRoot, encoding: 'utf8' })
   if (result.status !== 0) throw new Error(`P1 host rule compilation failed:\n${result.stdout}${result.stderr}`)
 }
 
@@ -23,7 +25,7 @@ function observation(type, overrides = {}) {
 function main() {
   try {
     compile()
-    const { inspectP1HostObservation } = require(join(outputRoot, 'edr_rules', 'p1_host_rules.js'))
+    const { inspectP1HostObservation } = require(compiledModule('main/modules/edr_rules/p1_host_rules.ts'))
     const actor = { pid: 42, parentPid: 1, createTimeMs: 1000, processKey: '42:1000', parentProcessKey: null,
       imagePath: 'C:\\Temp\\actor.exe', processName: 'actor.exe', available: true, state: 'running', firstSeenMs: 1000,
       lastSeenMs: 10_000, exitTimeMs: null, identity: { signatureTrusted: false, publisher: 'Unknown' } }

@@ -3,6 +3,7 @@ const { mkdtempSync, readFileSync, rmSync } = require('node:fs')
 const { tmpdir } = require('node:os')
 const { join, resolve } = require('node:path')
 const { spawnSync } = require('node:child_process')
+const { createCompiledModuleResolver } = require('./lib/compiled-module-path')
 
 const root = resolve(__dirname, '..')
 const electronRoot = join(root, 'src', 'electron')
@@ -55,10 +56,10 @@ function main() {
   const outputRoot = mkdtempSync(join(tmpdir(), 'personalsafer-agent-view-'))
   try {
     compile(outputRoot)
-    const compiledModuleRoot = join(outputRoot, 'main', 'modules')
-    const view = require(join(compiledModuleRoot, 'agent_view.js'))
-    const { EDR_CAPABILITY_IDS } = require(join(compiledModuleRoot, 'edr_types.js'))
-    const { EDR_RULE_CATALOG } = require(join(compiledModuleRoot, 'edr_rule_catalog.js'))
+    const compiledModule = createCompiledModuleResolver(outputRoot, electronRoot)
+    const view = require(compiledModule('main/modules/agent_view.ts'))
+    const { EDR_CAPABILITY_IDS } = require(compiledModule('main/modules/edr_types.ts'))
+    const { EDR_RULE_CATALOG } = require(compiledModule('main/modules/edr_rule_catalog.ts'))
 
     assert(Array.isArray(EDR_CAPABILITY_IDS), 'shared EDR capability IDs are unavailable')
     assert(EDR_CAPABILITY_IDS.includes('registry_sensor'), 'registry_sensor missing from shared capability IDs')

@@ -2,6 +2,7 @@ const { strict: assert } = require('assert')
 const { rmSync } = require('fs')
 const { join, resolve } = require('path')
 const { spawnSync } = require('child_process')
+const { createCompiledModuleResolver } = require('./lib/compiled-module-path')
 
 const root = resolve(__dirname, '..')
 const electronRoot = join(root, 'src', 'electron')
@@ -9,11 +10,12 @@ const outputRoot = join(electronRoot, '.edr-p1-sequence-test-build')
 const compiler = join(electronRoot, 'node_modules', 'typescript', 'bin', 'tsc')
 const sources = ['edr_types.ts', 'edr_network_profile.ts', 'edr_rules/p1_sequence_rules.ts']
   .map((name) => join(electronRoot, 'main', 'modules', name))
+const compiledModule = createCompiledModuleResolver(outputRoot, electronRoot)
 
 function compile() {
   rmSync(outputRoot, { recursive: true, force: true })
   const result = spawnSync(process.execPath, [compiler, '--target', 'ES2022', '--module', 'commonjs',
-    '--moduleResolution', 'node', '--strict', '--skipLibCheck', '--outDir', outputRoot, ...sources],
+    '--moduleResolution', 'node', '--strict', '--skipLibCheck', '--rootDir', electronRoot, '--outDir', outputRoot, ...sources],
   { cwd: electronRoot, encoding: 'utf8' })
   if (result.status !== 0) throw new Error('P1 sequence compilation failed:\n' + result.stdout + result.stderr)
 }
@@ -25,7 +27,7 @@ function observation(type, timestampMs, target = '', details = {}, path = '') {
 function main() {
   try {
     compile()
-    const { EdrP1SequenceInspector } = require(join(outputRoot, 'edr_rules', 'p1_sequence_rules.js'))
+    const { EdrP1SequenceInspector } = require(compiledModule('main/modules/edr_rules/p1_sequence_rules.ts'))
     const node = { pid: 50, parentPid: 1, createTimeMs: 1000, processKey: '50:1000',
       processName: 'payload.exe', imagePath: 'C:\\Users\\Alice\\payload.exe', state: 'running',
       identity: { signatureTrusted: false } }

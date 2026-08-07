@@ -2,6 +2,7 @@ const { strict: assert } = require('assert')
 const { existsSync, readFileSync, rmSync } = require('fs')
 const { join, resolve } = require('path')
 const { spawnSync } = require('child_process')
+const { createCompiledModuleResolver } = require('./lib/compiled-module-path')
 
 const root = resolve(__dirname, '..')
 const electronRoot = join(root, 'src', 'electron')
@@ -9,6 +10,7 @@ const outputRoot = join(electronRoot, '.edr-rule-matrix-test-build')
 const compiler = join(electronRoot, 'node_modules', 'typescript', 'bin', 'tsc')
 const catalogSource = join(electronRoot, 'main', 'modules', 'edr_rule_catalog.ts')
 const typesSource = join(electronRoot, 'main', 'modules', 'edr_types.ts')
+const compiledModule = createCompiledModuleResolver(outputRoot, electronRoot)
 const coverage = {
   'scripts/test-edr-p0-process-rules.js': ['EDR-PROC-001', 'EDR-PROC-002', 'EDR-PROC-003'],
   'scripts/test-edr-p0-credential-rules.js': ['EDR-MEM-001', 'EDR-CRED-001', 'EDR-CRED-002'],
@@ -22,10 +24,10 @@ function main() {
   try {
     rmSync(outputRoot, { recursive: true, force: true })
     const result = spawnSync(process.execPath, [compiler, '--target', 'ES2022', '--module', 'commonjs',
-      '--moduleResolution', 'node', '--strict', '--skipLibCheck', '--outDir', outputRoot, typesSource, catalogSource],
+      '--moduleResolution', 'node', '--strict', '--skipLibCheck', '--rootDir', electronRoot, '--outDir', outputRoot, typesSource, catalogSource],
     { cwd: electronRoot, encoding: 'utf8' })
     if (result.status !== 0) throw new Error('EDR matrix compilation failed:\n' + result.stdout + result.stderr)
-    const { EDR_RULE_CATALOG } = require(join(outputRoot, 'edr_rule_catalog.js'))
+    const { EDR_RULE_CATALOG } = require(compiledModule('main/modules/edr_rule_catalog.ts'))
     assert.equal(EDR_RULE_CATALOG.length, 24, 'matrix must cover all 13 P0 and 11 P1 rules')
     const covered = new Set()
     for (const [relativePath, ruleIds] of Object.entries(coverage)) {

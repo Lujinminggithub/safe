@@ -3,17 +3,19 @@ const { appendFileSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFil
 const { tmpdir } = require('os')
 const { join, resolve } = require('path')
 const { spawnSync } = require('child_process')
+const { createCompiledModuleResolver } = require('./lib/compiled-module-path')
 
 const root = resolve(__dirname, '..')
 const electronRoot = join(root, 'src', 'electron')
 const outputRoot = join(electronRoot, '.edr-response-store-test-build')
 const compiler = join(electronRoot, 'node_modules', 'typescript', 'bin', 'tsc')
 const sources = ['edr_types.ts', 'edr_response_store.ts'].map((name) => join(electronRoot, 'main', 'modules', name))
+const compiledModule = createCompiledModuleResolver(outputRoot, electronRoot)
 
 function compile() {
   rmSync(outputRoot, { recursive: true, force: true })
   const result = spawnSync(process.execPath, [compiler, '--target', 'ES2022', '--module', 'commonjs',
-    '--moduleResolution', 'node', '--strict', '--skipLibCheck', '--outDir', outputRoot, ...sources],
+    '--moduleResolution', 'node', '--strict', '--skipLibCheck', '--rootDir', electronRoot, '--outDir', outputRoot, ...sources],
   { cwd: electronRoot, encoding: 'utf8' })
   if (result.status !== 0) throw new Error(`EDR response store compilation failed:\n${result.stdout}${result.stderr}`)
 }
@@ -40,7 +42,7 @@ function main() {
   const storageRoot = mkdtempSync(join(tmpdir(), 'personalsafer-edr-responses-'))
   try {
     compile()
-    const { EdrResponseStore } = require(join(outputRoot, 'edr_response_store.js'))
+    const { EdrResponseStore } = require(compiledModule('main/modules/edr_response_store.ts'))
     const store = new EdrResponseStore(storageRoot)
     store.appendTransition(response('requested'))
     store.appendTransition(response('authorized'))

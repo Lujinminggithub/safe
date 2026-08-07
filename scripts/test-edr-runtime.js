@@ -3,6 +3,7 @@ const { existsSync, mkdtempSync, rmSync, writeFileSync } = require('fs')
 const { tmpdir } = require('os')
 const { join, resolve } = require('path')
 const { spawnSync } = require('child_process')
+const { createCompiledModuleResolver } = require('./lib/compiled-module-path')
 
 const root = resolve(__dirname, '..')
 const electronRoot = join(root, 'src', 'electron')
@@ -16,6 +17,7 @@ const sources = [
   'edr_incident_store.ts',
   'edr_runtime.ts',
 ].map((name) => join(electronRoot, 'main', 'modules', name))
+const compiledModule = createCompiledModuleResolver(outputRoot, electronRoot)
 
 function compileRuntime() {
   rmSync(outputRoot, { recursive: true, force: true })
@@ -26,6 +28,7 @@ function compileRuntime() {
     '--moduleResolution', 'node',
     '--strict',
     '--skipLibCheck',
+    '--rootDir', electronRoot,
     '--outDir', outputRoot,
     ...sources,
   ], { cwd: electronRoot, encoding: 'utf8' })
@@ -38,11 +41,11 @@ async function main() {
     assert(existsSync(sources[2]), 'edr_store.ts is missing')
     assert(existsSync(sources[3]), 'edr_runtime.ts is missing')
     compileRuntime()
-    const { EdrStore } = require(join(outputRoot, 'edr_store.js'))
-    const { EdrEventStore } = require(join(outputRoot, 'edr_event_store.js'))
-    const { EdrIncidentStore } = require(join(outputRoot, 'edr_incident_store.js'))
-    const { EdrRuntime } = require(join(outputRoot, 'edr_runtime.js'))
-    const { createDefaultEdrPolicy } = require(join(outputRoot, 'edr_engine.js'))
+    const { EdrStore } = require(compiledModule('main/modules/edr_store.ts'))
+    const { EdrEventStore } = require(compiledModule('main/modules/edr_event_store.ts'))
+    const { EdrIncidentStore } = require(compiledModule('main/modules/edr_incident_store.ts'))
+    const { EdrRuntime } = require(compiledModule('main/modules/edr_runtime.ts'))
+    const { createDefaultEdrPolicy } = require(compiledModule('main/modules/edr_engine.ts'))
 
     let snapshots = [{
       pid: 900,

@@ -2,6 +2,7 @@ const { strict: assert } = require('assert')
 const { readFileSync, rmSync } = require('fs')
 const { join, resolve } = require('path')
 const { spawnSync } = require('child_process')
+const { createCompiledModuleResolver } = require('./lib/compiled-module-path')
 
 const root = resolve(__dirname, '..')
 const electronRoot = join(root, 'src/electron')
@@ -11,6 +12,7 @@ const sources = [
   join(electronRoot, 'main/modules/edr_types.ts'),
   join(electronRoot, 'main/modules/edr_ingestion.ts'),
 ]
+const compiledModule = createCompiledModuleResolver(outputRoot, electronRoot)
 
 function compile() {
   rmSync(outputRoot, { recursive: true, force: true })
@@ -21,6 +23,7 @@ function compile() {
     '--moduleResolution', 'node',
     '--strict',
     '--skipLibCheck',
+    '--rootDir', electronRoot,
     '--outDir', outputRoot,
     ...sources,
   ], { cwd: electronRoot, encoding: 'utf8' })
@@ -33,7 +36,7 @@ function main() {
     assert(broker.includes('drainEdrTransport'), 'broker does not drain the EDR V2 transport')
     assert(broker.includes("setCapability('event_transport'"), 'broker does not publish EDR transport health')
     compile()
-    const { EdrIngestion } = require(join(outputRoot, 'edr_ingestion.js'))
+    const { EdrIngestion } = require(compiledModule('main/modules/edr_ingestion.ts'))
     const ingestion = new EdrIngestion()
 
     assert.deepEqual(ingestion.accept({ sequence: '1' }), { accepted: true, lost: 0 })

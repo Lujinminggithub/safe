@@ -4,11 +4,13 @@ const { mkdtempSync, rmSync } = require('fs')
 const { tmpdir } = require('os')
 const { join, resolve } = require('path')
 const { spawnSync } = require('child_process')
+const { createCompiledModuleResolver } = require('./lib/compiled-module-path')
 
 const root = resolve(__dirname, '..')
 const electronRoot = join(root, 'src', 'electron')
 const outputRoot = mkdtempSync(join(tmpdir(), 'personalsafer-product-ipc-'))
 const compiler = join(electronRoot, 'node_modules', 'typescript', 'bin', 'tsc')
+const compiledModule = createCompiledModuleResolver(outputRoot, electronRoot)
 
 function compileRegistry() {
   const result = spawnSync(process.execPath, [
@@ -44,7 +46,7 @@ async function main() {
   }
 
   try {
-    const { registerProductHandlers } = require(join(outputRoot, 'main', 'ipc', 'product_handler_registry.js'))
+    const { registerProductHandlers } = require(compiledModule('main/ipc/product_handler_registry.ts'))
     const handles = new Map()
     const listeners = new Map()
     const calls = []

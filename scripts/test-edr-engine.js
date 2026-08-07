@@ -2,6 +2,7 @@ const { strict: assert } = require('assert')
 const { existsSync, rmSync } = require('fs')
 const { join, resolve } = require('path')
 const { spawnSync } = require('child_process')
+const { createCompiledModuleResolver } = require('./lib/compiled-module-path')
 
 const root = resolve(__dirname, '..')
 const electronRoot = join(root, 'src', 'electron')
@@ -11,6 +12,7 @@ const sources = [
   join(electronRoot, 'main', 'modules', 'edr_types.ts'),
   join(electronRoot, 'main', 'modules', 'edr_engine.ts'),
 ]
+const compiledModule = createCompiledModuleResolver(outputRoot, electronRoot)
 
 function compileEngine() {
   rmSync(outputRoot, { recursive: true, force: true })
@@ -35,7 +37,7 @@ function main() {
     assert(existsSync(sources[0]), 'edr_types.ts is missing')
     assert(existsSync(sources[1]), 'edr_engine.ts is missing')
     compileEngine()
-    const { EdrEngine, createDefaultEdrPolicy } = require(join(outputRoot, 'main', 'modules', 'edr_engine.js'))
+    const { EdrEngine, createDefaultEdrPolicy } = require(compiledModule('main/modules/edr_engine.ts'))
     const engine = new EdrEngine({ maxProcesses: 3, maxFindings: 20 })
 
     engine.reconcileProcesses([

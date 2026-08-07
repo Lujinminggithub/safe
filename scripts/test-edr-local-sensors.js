@@ -2,6 +2,7 @@ const { strict: assert } = require('assert')
 const { existsSync, rmSync } = require('fs')
 const { join, resolve } = require('path')
 const { spawnSync } = require('child_process')
+const { createCompiledModuleResolver } = require('./lib/compiled-module-path')
 
 const root = resolve(__dirname, '..')
 const electronRoot = join(root, 'src', 'electron')
@@ -10,11 +11,12 @@ const compiler = join(electronRoot, 'node_modules', 'typescript', 'bin', 'tsc')
 const sources = ['edr_types.ts', 'edr_signed_baseline.ts', 'edr_local_sensors.ts'].map((name) => join(electronRoot, 'main', 'modules', name))
 const runtimeSource = join(electronRoot, 'main', 'modules', 'edr_runtime.ts')
 const brokerSource = join(electronRoot, 'main', 'modules', 'system_broker.ts')
+const compiledModule = createCompiledModuleResolver(outputRoot, electronRoot)
 
 function compile() {
   rmSync(outputRoot, { recursive: true, force: true })
   const result = spawnSync(process.execPath, [compiler, '--target', 'ES2022', '--module', 'commonjs',
-    '--moduleResolution', 'node', '--strict', '--skipLibCheck', '--outDir', outputRoot, ...sources],
+    '--moduleResolution', 'node', '--strict', '--skipLibCheck', '--rootDir', electronRoot, '--outDir', outputRoot, ...sources],
   { cwd: electronRoot, encoding: 'utf8' })
   if (result.status !== 0) throw new Error(`EDR local sensor compilation failed:\n${result.stdout}${result.stderr}`)
 }
@@ -23,7 +25,7 @@ async function main() {
   try {
     assert(existsSync(sources[1]), 'edr_local_sensors.ts is missing')
     compile()
-    const { EdrLocalSensors } = require(join(outputRoot, 'edr_local_sensors.js'))
+    const { EdrLocalSensors } = require(compiledModule('main/modules/edr_local_sensors.ts'))
     const persistence = (serviceDigest = '1', recovery = false) => ['service', 'driver', 'autorun', 'com', 'office_addin', 'browser_extension', 'firewall_rule']
       .map((family, index) => ({ id: `${family}:item`, family, digest: (family === 'service' ? serviceDigest : String(index + 1)).repeat(64),
         ...(family === 'service' && recovery ? { recoveryBlob: Buffer.from('sealed').toString('base64'),

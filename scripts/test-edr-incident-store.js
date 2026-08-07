@@ -3,17 +3,19 @@ const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require('fs')
 const { tmpdir } = require('os')
 const { join, resolve } = require('path')
 const { spawnSync } = require('child_process')
+const { createCompiledModuleResolver } = require('./lib/compiled-module-path')
 
 const root = resolve(__dirname, '..')
 const electronRoot = join(root, 'src', 'electron')
 const outputRoot = join(electronRoot, '.edr-incident-store-test-build')
 const compiler = join(electronRoot, 'node_modules', 'typescript', 'bin', 'tsc')
 const sources = ['edr_types.ts', 'edr_incident_store.ts'].map((name) => join(electronRoot, 'main', 'modules', name))
+const compiledModule = createCompiledModuleResolver(outputRoot, electronRoot)
 
 function compile() {
   rmSync(outputRoot, { recursive: true, force: true })
   const result = spawnSync(process.execPath, [compiler, '--target', 'ES2022', '--module', 'commonjs',
-    '--moduleResolution', 'node', '--strict', '--skipLibCheck', '--outDir', outputRoot, ...sources],
+    '--moduleResolution', 'node', '--strict', '--skipLibCheck', '--rootDir', electronRoot, '--outDir', outputRoot, ...sources],
   { cwd: electronRoot, encoding: 'utf8' })
   if (result.status !== 0) throw new Error(`EDR incident store compilation failed:\n${result.stdout}${result.stderr}`)
 }
@@ -41,7 +43,7 @@ function main() {
   const storageRoot = mkdtempSync(join(tmpdir(), 'personalsafer-edr-incidents-'))
   try {
     compile()
-    const { EdrIncidentStore } = require(join(outputRoot, 'edr_incident_store.js'))
+    const { EdrIncidentStore } = require(compiledModule('main/modules/edr_incident_store.ts'))
     const store = new EdrIncidentStore(storageRoot, { now: () => 30_000, incidentWindowMs: 60_000, maxIncidents: 10 })
     const first = store.recordFindings([finding('f1', 10_000)])[0]
     const merged = store.recordFindings([finding('f2', 20_000, '42:1000', 'critical')])[0]

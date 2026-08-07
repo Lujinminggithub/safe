@@ -3,17 +3,19 @@ const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require('fs')
 const { tmpdir } = require('os')
 const { join, resolve } = require('path')
 const { spawnSync } = require('child_process')
+const { createCompiledModuleResolver } = require('./lib/compiled-module-path')
 
 const root = resolve(__dirname, '..')
 const electronRoot = join(root, 'src', 'electron')
 const outputRoot = join(electronRoot, '.edr-recovery-test-build')
 const compiler = join(electronRoot, 'node_modules', 'typescript', 'bin', 'tsc')
 const sources = ['edr_types.ts', 'edr_response_store.ts', 'edr_recovery.ts'].map((name) => join(electronRoot, 'main', 'modules', name))
+const compiledModule = createCompiledModuleResolver(outputRoot, electronRoot)
 
 function compile() {
   rmSync(outputRoot, { recursive: true, force: true })
   const result = spawnSync(process.execPath, [compiler, '--target', 'ES2022', '--module', 'commonjs', '--moduleResolution', 'node',
-    '--strict', '--skipLibCheck', '--outDir', outputRoot, ...sources], { cwd: electronRoot, encoding: 'utf8' })
+    '--strict', '--skipLibCheck', '--rootDir', electronRoot, '--outDir', outputRoot, ...sources], { cwd: electronRoot, encoding: 'utf8' })
   if (result.status !== 0) throw new Error(`EDR recovery compilation failed:\n${result.stdout}${result.stderr}`)
 }
 
@@ -21,8 +23,8 @@ async function main() {
   const storageRoot = mkdtempSync(join(tmpdir(), 'personalsafer-edr-recovery-'))
   try {
     compile()
-    const { EdrResponseStore } = require(join(outputRoot, 'edr_response_store.js'))
-    const { EdrRecoveryExecutor } = require(join(outputRoot, 'edr_recovery.js'))
+    const { EdrResponseStore } = require(compiledModule('main/modules/edr_response_store.ts'))
+    const { EdrRecoveryExecutor } = require(compiledModule('main/modules/edr_recovery.ts'))
     const store = new EdrResponseStore(join(storageRoot, 'journal'))
     const quarantineRoot = join(storageRoot, 'quarantine')
     const source = join(storageRoot, 'sample.bin')

@@ -2,24 +2,26 @@ const { strict: assert } = require('assert')
 const { readFileSync, rmSync } = require('fs')
 const { join, resolve } = require('path')
 const { spawnSync } = require('child_process')
+const { createCompiledModuleResolver } = require('./lib/compiled-module-path')
 
 const root = resolve(__dirname, '..')
 const electronRoot = join(root, 'src', 'electron')
 const outputRoot = join(electronRoot, '.edr-process-identity-test-build')
 const compiler = join(electronRoot, 'node_modules', 'typescript', 'bin', 'tsc')
 const sources = ['runtime.ts', 'native_loader.ts', 'process_identity.ts'].map((name) => join(electronRoot, 'main', 'modules', name))
+const compiledModule = createCompiledModuleResolver(outputRoot, electronRoot)
 
 function compile() {
   rmSync(outputRoot, { recursive: true, force: true })
   const result = spawnSync(process.execPath, [compiler, '--target', 'ES2022', '--module', 'commonjs', '--moduleResolution', 'node',
-    '--strict', '--skipLibCheck', '--outDir', outputRoot, ...sources], { cwd: electronRoot, encoding: 'utf8' })
+    '--strict', '--skipLibCheck', '--rootDir', electronRoot, '--outDir', outputRoot, ...sources], { cwd: electronRoot, encoding: 'utf8' })
   if (result.status !== 0) throw new Error(`EDR process identity compilation failed:\n${result.stdout}${result.stderr}`)
 }
 
 function main() {
   try {
     compile()
-    const nativeLoader = require(join(outputRoot, 'native_loader.js'))
+    const nativeLoader = require(compiledModule('main/modules/native_loader.ts'))
     let actualCreateTimeMs = 2000
     let calls = 0
     nativeLoader.getAddon = () => ({
@@ -29,7 +31,7 @@ function main() {
           groupSids: [], signatureTrusted: true, publisher: 'Trusted Vendor', sha256: 'a'.repeat(64) }
       } } },
     })
-    const identity = require(join(outputRoot, 'process_identity.js'))
+    const identity = require(compiledModule('main/modules/process_identity.ts'))
 
     let resolved = identity.resolveProcessIdentityForProcessKey(42, 'sample.exe', '42:1000')
     assert.equal(resolved.available, false, 'native PID-reuse mismatch was trusted by the TypeScript boundary')

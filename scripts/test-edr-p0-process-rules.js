@@ -2,6 +2,7 @@ const { strict: assert } = require('assert')
 const { rmSync } = require('fs')
 const { join, resolve } = require('path')
 const { spawnSync } = require('child_process')
+const { createCompiledModuleResolver } = require('./lib/compiled-module-path')
 
 const root = resolve(__dirname, '..')
 const electronRoot = join(root, 'src', 'electron')
@@ -9,11 +10,12 @@ const outputRoot = join(electronRoot, '.edr-p0-process-rules-test-build')
 const compiler = join(electronRoot, 'node_modules', 'typescript', 'bin', 'tsc')
 const sources = ['edr_types.ts', 'edr_rule_catalog.ts', 'edr_rule_health.ts', 'edr_command_line.ts', 'edr_rules/process_rules.ts', 'edr_engine.ts']
   .map((name) => join(electronRoot, 'main', 'modules', name))
+const compiledModule = createCompiledModuleResolver(outputRoot, electronRoot)
 
 function compile() {
   rmSync(outputRoot, { recursive: true, force: true })
   const result = spawnSync(process.execPath, [compiler, '--target', 'ES2022', '--module', 'commonjs', '--moduleResolution', 'node',
-    '--strict', '--skipLibCheck', '--outDir', outputRoot, ...sources], { cwd: electronRoot, encoding: 'utf8' })
+    '--strict', '--skipLibCheck', '--rootDir', electronRoot, '--outDir', outputRoot, ...sources], { cwd: electronRoot, encoding: 'utf8' })
   if (result.status !== 0) throw new Error(`EDR P0 process rule compilation failed:\n${result.stdout}${result.stderr}`)
 }
 
@@ -25,8 +27,8 @@ function start(engine, processKey, pid, timestampMs, commandLine = '') {
 function main() {
   try {
     compile()
-    const { tokenizeWindowsCommandLine, inspectScriptCommandLine } = require(join(outputRoot, 'edr_command_line.js'))
-    const { EdrEngine, createDefaultEdrPolicy } = require(join(outputRoot, 'edr_engine.js'))
+    const { tokenizeWindowsCommandLine, inspectScriptCommandLine } = require(compiledModule('main/modules/edr_command_line.ts'))
+    const { EdrEngine, createDefaultEdrPolicy } = require(compiledModule('main/modules/edr_engine.ts'))
 
     assert.deepEqual(tokenizeWindowsCommandLine('powershell.exe -NoP -EncodedCommand "SQBFAFgA"'),
       ['powershell.exe', '-NoP', '-EncodedCommand', 'SQBFAFgA'])

@@ -2,6 +2,7 @@ const { strict: assert } = require('assert')
 const { existsSync, rmSync } = require('fs')
 const { join, resolve } = require('path')
 const { spawnSync } = require('child_process')
+const { createCompiledModuleResolver } = require('./lib/compiled-module-path')
 
 const root = resolve(__dirname, '..')
 const electronRoot = join(root, 'src', 'electron')
@@ -9,11 +10,12 @@ const outputRoot = join(electronRoot, '.edr-rule-catalog-test-build')
 const compiler = join(electronRoot, 'node_modules', 'typescript', 'bin', 'tsc')
 const sources = ['edr_types.ts', 'edr_rule_catalog.ts', 'edr_rule_health.ts', 'edr_engine.ts']
   .map((name) => join(electronRoot, 'main', 'modules', name))
+const compiledModule = createCompiledModuleResolver(outputRoot, electronRoot)
 
 function compile() {
   rmSync(outputRoot, { recursive: true, force: true })
   const result = spawnSync(process.execPath, [compiler, '--target', 'ES2022', '--module', 'commonjs', '--moduleResolution', 'node',
-    '--strict', '--skipLibCheck', '--outDir', outputRoot, ...sources], { cwd: electronRoot, encoding: 'utf8' })
+    '--strict', '--skipLibCheck', '--rootDir', electronRoot, '--outDir', outputRoot, ...sources], { cwd: electronRoot, encoding: 'utf8' })
   if (result.status !== 0) throw new Error(`EDR rule catalog compilation failed:\n${result.stdout}${result.stderr}`)
 }
 
@@ -22,9 +24,9 @@ function main() {
     assert(existsSync(sources[1]), 'edr_rule_catalog.ts is missing')
     assert(existsSync(sources[2]), 'edr_rule_health.ts is missing')
     compile()
-    const { EDR_RULE_CATALOG } = require(join(outputRoot, 'edr_rule_catalog.js'))
-    const { EdrRuleHealthTracker } = require(join(outputRoot, 'edr_rule_health.js'))
-    const { createDefaultEdrPolicy } = require(join(outputRoot, 'edr_engine.js'))
+    const { EDR_RULE_CATALOG } = require(compiledModule('main/modules/edr_rule_catalog.ts'))
+    const { EdrRuleHealthTracker } = require(compiledModule('main/modules/edr_rule_health.ts'))
+    const { createDefaultEdrPolicy } = require(compiledModule('main/modules/edr_engine.ts'))
 
     assert.equal(EDR_RULE_CATALOG.length, 24, 'catalog does not contain all P0/P1 rules')
     assert.equal(EDR_RULE_CATALOG.filter((rule) => rule.stage === 'P0').length, 13)

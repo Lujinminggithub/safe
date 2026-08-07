@@ -3,17 +3,19 @@ const { appendFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSy
 const { tmpdir } = require('os')
 const { join, resolve } = require('path')
 const { spawnSync } = require('child_process')
+const { createCompiledModuleResolver } = require('./lib/compiled-module-path')
 
 const root = resolve(__dirname, '..')
 const electronRoot = join(root, 'src', 'electron')
 const outputRoot = join(electronRoot, '.edr-event-store-test-build')
 const compiler = join(electronRoot, 'node_modules', 'typescript', 'bin', 'tsc')
 const sources = ['edr_types.ts', 'edr_event_store.ts'].map((name) => join(electronRoot, 'main', 'modules', name))
+const compiledModule = createCompiledModuleResolver(outputRoot, electronRoot)
 
 function compile() {
   rmSync(outputRoot, { recursive: true, force: true })
   const result = spawnSync(process.execPath, [compiler, '--target', 'ES2022', '--module', 'commonjs',
-    '--moduleResolution', 'node', '--strict', '--skipLibCheck', '--outDir', outputRoot, ...sources],
+    '--moduleResolution', 'node', '--strict', '--skipLibCheck', '--rootDir', electronRoot, '--outDir', outputRoot, ...sources],
   { cwd: electronRoot, encoding: 'utf8' })
   if (result.status !== 0) throw new Error(`EDR event store compilation failed:\n${result.stdout}${result.stderr}`)
 }
@@ -26,7 +28,11 @@ async function main() {
   const storageRoot = mkdtempSync(join(tmpdir(), 'personalsafer-edr-events-'))
   try {
     compile()
-    const { EdrEventStore } = require(join(outputRoot, 'edr_event_store.js'))
+    assert.throws(() => compiledModule('main/modules/missing-test-module.ts'),
+      (error) => error.message.includes('COMPILED_MODULE_NOT_FOUND:')
+        && error.message.includes('missing-test-module.ts') && error.message.includes('missing-test-module.js'),
+      'missing compiled module error does not identify the source and expected output')
+    const { EdrEventStore } = require(compiledModule(join(electronRoot, 'main', 'modules', 'edr_event_store.ts')))
     let now = Date.UTC(2026, 7, 6, 1)
     const store = new EdrEventStore(storageRoot, { now: () => now, maxSegmentBytes: 700, maxQueue: 8 })
     assert.deepEqual(store.enqueue(observation(now)), { accepted: true, sequence: '1' })

@@ -3,6 +3,7 @@ const { mkdtempSync, rmSync } = require('fs')
 const { tmpdir } = require('os')
 const { join, resolve } = require('path')
 const { spawnSync } = require('child_process')
+const { createCompiledModuleResolver } = require('./lib/compiled-module-path')
 
 const root = resolve(__dirname, '..')
 const electronRoot = join(root, 'src', 'electron')
@@ -11,11 +12,12 @@ const compiler = join(electronRoot, 'node_modules', 'typescript', 'bin', 'tsc')
 const sources = [
   'edr_types.ts', 'edr_engine.ts', 'edr_response_store.ts', 'edr_response_coordinator.ts', 'edr_response_adapter.ts',
 ].map((name) => join(electronRoot, 'main', 'modules', name))
+const compiledModule = createCompiledModuleResolver(outputRoot, electronRoot)
 
 function compile() {
   rmSync(outputRoot, { recursive: true, force: true })
   const result = spawnSync(process.execPath, [compiler, '--target', 'ES2022', '--module', 'commonjs', '--moduleResolution', 'node',
-    '--strict', '--skipLibCheck', '--outDir', outputRoot, ...sources], { cwd: electronRoot, encoding: 'utf8' })
+    '--strict', '--skipLibCheck', '--rootDir', electronRoot, '--outDir', outputRoot, ...sources], { cwd: electronRoot, encoding: 'utf8' })
   if (result.status !== 0) throw new Error(`EDR response integration compilation failed:\n${result.stdout}${result.stderr}`)
 }
 
@@ -25,10 +27,10 @@ async function main() {
     compile()
     assert(require('fs').readFileSync(sources[4], 'utf8').includes("finding.evidence.rollbackSupported === true"),
       'response adapter schedules persistence rollback without complete recovery evidence')
-    const { createDefaultEdrPolicy } = require(join(outputRoot, 'edr_engine.js'))
-    const { EdrResponseStore } = require(join(outputRoot, 'edr_response_store.js'))
-    const { EdrResponseCoordinator } = require(join(outputRoot, 'edr_response_coordinator.js'))
-    const { EdrResponseAdapter } = require(join(outputRoot, 'edr_response_adapter.js'))
+    const { createDefaultEdrPolicy } = require(compiledModule('main/modules/edr_engine.ts'))
+    const { EdrResponseStore } = require(compiledModule('main/modules/edr_response_store.ts'))
+    const { EdrResponseCoordinator } = require(compiledModule('main/modules/edr_response_coordinator.ts'))
+    const { EdrResponseAdapter } = require(compiledModule('main/modules/edr_response_adapter.ts'))
     const policy = createDefaultEdrPolicy()
     policy.policyGeneration = 19
     policy.managementEndpoints = [{ id: 'management', purpose: 'management', family: 'ipv4', address: '203.0.113.10',

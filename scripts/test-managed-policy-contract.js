@@ -3,6 +3,7 @@ const { mkdtempSync, rmSync } = require('node:fs')
 const { tmpdir } = require('node:os')
 const { join, resolve } = require('node:path')
 const { spawnSync } = require('node:child_process')
+const { createCompiledModuleResolver } = require('./lib/compiled-module-path')
 
 const root = resolve(__dirname, '..')
 const electronRoot = join(root, 'src', 'electron')
@@ -23,7 +24,7 @@ const nowMs = Date.parse('2026-08-07T12:00:00.000Z')
 
 function compile(outputRoot) {
   const result = spawnSync(process.execPath, [compiler, '--target', 'ES2022', '--module', 'commonjs', '--moduleResolution', 'node',
-    '--strict', '--skipLibCheck', '--outDir', outputRoot, ...sources], { cwd: electronRoot, encoding: 'utf8' })
+    '--strict', '--skipLibCheck', '--rootDir', electronRoot, '--outDir', outputRoot, ...sources], { cwd: electronRoot, encoding: 'utf8' })
   if (result.status !== 0) throw new Error(`managed policy contract compilation failed:\n${result.stdout}${result.stderr}`)
 }
 
@@ -71,12 +72,13 @@ function captureError(operation, label = 'operation') {
 
 function main() {
   const outputRoot = mkdtempSync(join(tmpdir(), 'personalsafer-managed-policy-'))
+  const compiledModule = createCompiledModuleResolver(outputRoot, electronRoot)
   try {
     compile(outputRoot)
-    const { canonicalManagedPolicyPayload, validateManagedPolicyEnvelope } = require(join(outputRoot, 'managed_policy.js'))
-    const { projectManagedPolicyEnvelope } = require(join(outputRoot, 'managed_policy_runtime.js'))
-    const { getDefaultPolicy } = require(join(outputRoot, 'mock_data.js'))
-    const { createDefaultEdrPolicy } = require(join(outputRoot, 'edr_engine.js'))
+    const { canonicalManagedPolicyPayload, validateManagedPolicyEnvelope } = require(compiledModule('main/modules/managed_policy.ts'))
+    const { projectManagedPolicyEnvelope } = require(compiledModule('main/modules/managed_policy_runtime.ts'))
+    const { getDefaultPolicy } = require(compiledModule('main/modules/mock_data.ts'))
+    const { createDefaultEdrPolicy } = require(compiledModule('main/modules/edr_engine.ts'))
 
     assert.deepEqual(validateManagedPolicyEnvelope(validEnvelope(), nowMs), [])
 

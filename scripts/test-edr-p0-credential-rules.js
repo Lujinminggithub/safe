@@ -2,6 +2,7 @@ const { strict: assert } = require('assert')
 const { readFileSync, rmSync } = require('fs')
 const { join, resolve } = require('path')
 const { spawnSync } = require('child_process')
+const { createCompiledModuleResolver } = require('./lib/compiled-module-path')
 
 const root = resolve(__dirname, '..')
 const electronRoot = join(root, 'src', 'electron')
@@ -10,11 +11,12 @@ const compiler = join(electronRoot, 'node_modules', 'typescript', 'bin', 'tsc')
 const sources = ['edr_types.ts', 'edr_rule_catalog.ts', 'edr_rule_health.ts', 'edr_command_line.ts',
   'edr_rules/process_rules.ts', 'edr_rules/credential_rules.ts', 'edr_engine.ts']
   .map((name) => join(electronRoot, 'main', 'modules', name))
+const compiledModule = createCompiledModuleResolver(outputRoot, electronRoot)
 
 function compile() {
   rmSync(outputRoot, { recursive: true, force: true })
   const result = spawnSync(process.execPath, [compiler, '--target', 'ES2022', '--module', 'commonjs',
-    '--moduleResolution', 'node', '--strict', '--skipLibCheck', '--outDir', outputRoot, ...sources],
+    '--moduleResolution', 'node', '--strict', '--skipLibCheck', '--rootDir', electronRoot, '--outDir', outputRoot, ...sources],
   { cwd: electronRoot, encoding: 'utf8' })
   if (result.status !== 0) throw new Error(`EDR credential rule compilation failed:\n${result.stdout}${result.stderr}`)
 }
@@ -27,8 +29,8 @@ function observe(engine, details, action = 'observed', timestampMs = 300) {
 function main() {
   try {
     compile()
-    const rules = require(join(outputRoot, 'edr_rules', 'credential_rules.js'))
-    const { EdrEngine, createDefaultEdrPolicy } = require(join(outputRoot, 'edr_engine.js'))
+    const rules = require(compiledModule('main/modules/edr_rules/credential_rules.ts'))
+    const { EdrEngine, createDefaultEdrPolicy } = require(compiledModule('main/modules/edr_engine.ts'))
 
     assert(rules.isProcessInjectionAccess(0x0028), 'VM_OPERATION + VM_WRITE was not classified as injection access')
     assert(rules.isProcessInjectionAccess(0x0002), 'CREATE_THREAD was not classified as injection access')

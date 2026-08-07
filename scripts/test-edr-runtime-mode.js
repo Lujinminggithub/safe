@@ -3,6 +3,7 @@ const { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } = require(
 const { tmpdir } = require('os')
 const { join, resolve } = require('path')
 const { spawnSync } = require('child_process')
+const { createCompiledModuleResolver } = require('./lib/compiled-module-path')
 
 const root = resolve(__dirname, '..')
 const electronRoot = join(root, 'src', 'electron')
@@ -10,11 +11,12 @@ const outputRoot = join(electronRoot, '.edr-runtime-mode-test-build')
 const compiler = join(electronRoot, 'node_modules', 'typescript', 'bin', 'tsc')
 const sources = ['mock_data.ts', 'policy_matrix.ts', 'runtime.ts', 'policy_store.ts']
   .map((name) => join(electronRoot, 'main', 'modules', name))
+const compiledModule = createCompiledModuleResolver(outputRoot, electronRoot)
 
 function compile() {
   rmSync(outputRoot, { recursive: true, force: true })
   const result = spawnSync(process.execPath, [compiler, '--target', 'ES2022', '--module', 'commonjs',
-    '--moduleResolution', 'node', '--strict', '--skipLibCheck', '--outDir', outputRoot, ...sources],
+    '--moduleResolution', 'node', '--strict', '--skipLibCheck', '--rootDir', electronRoot, '--outDir', outputRoot, ...sources],
   { cwd: electronRoot, encoding: 'utf8' })
   if (result.status !== 0) throw new Error(`EDR runtime mode compilation failed:\n${result.stdout}${result.stderr}`)
 }
@@ -47,8 +49,8 @@ function main() {
   process.env.PS_POLICY_STORAGE_ROOT = storageRoot
   try {
     compile()
-    const { getDefaultPolicy } = require(join(outputRoot, 'mock_data.js'))
-    const store = require(join(outputRoot, 'policy_store.js'))
+    const { getDefaultPolicy } = require(compiledModule('main/modules/mock_data.ts'))
+    const store = require(compiledModule('main/modules/policy_store.ts'))
     const legacyPolicy = getDefaultPolicy()
     legacyPolicy.policyGeneration = 27
     legacyPolicy.endpointControls.clipboard.enabled = true
