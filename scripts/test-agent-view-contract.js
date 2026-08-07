@@ -142,6 +142,32 @@ function main() {
       assert(!JSON.stringify(mapped).includes('secret-token'))
     }
 
+    const internalValueCases = [
+      { processName: 'EDR-CRED-001.exe', target: 'baidu.com', hidden: 'EDR-CRED-001.exe' },
+      { processName: 'C:\\tmp\\EDR-PROC-002.exe', target: 'baidu.com', hidden: 'EDR-PROC-002.exe' },
+      { processName: 'process_handle_sensor', target: 'baidu.com', hidden: 'process_handle_sensor' },
+      { processName: 'file_sensor.exe', target: 'baidu.com', hidden: 'file_sensor.exe' },
+      { processName: 'safe.exe', target: 'EDR-CRED-001', hidden: 'EDR-CRED-001' },
+      { processName: 'safe.exe', target: 'EDR-RANSOM-002', hidden: 'EDR-RANSOM-002' },
+      { processName: 'safe.exe', target: 'process_handle_sensor', hidden: 'process_handle_sensor' },
+      { processName: 'safe.exe', target: 'event_transport', hidden: 'event_transport' },
+      { processName: 'safe.exe', target: 'C:\\tmp\\{"rawJson":"private"}.txt', hidden: 'rawJson' },
+    ]
+    for (const { processName, target, hidden } of internalValueCases) {
+      const mapped = view.mapFindingToUserEvent(finding({ processName, target }))
+      assert(mapped)
+      const output = JSON.stringify(mapped)
+      assert(!output.includes(hidden), `${hidden} leaked through user event`)
+      assert(!output.includes('private'), `private JSON value leaked through user event: ${output}`)
+      if (processName !== 'safe.exe') assert.equal(mapped.application, 'Unknown application')
+      if (target !== 'baidu.com') assert.equal(mapped.target, 'This device')
+    }
+    for (const normalTarget of ['C:\\tmp\\[draft] report.docx', 'C:\\tmp\\[2026]\\report.docx']) {
+      const mapped = view.mapFindingToUserEvent(finding({ processName: 'safe.exe', target: normalTarget }))
+      assert(mapped)
+      assert.equal(mapped.target, normalTarget)
+    }
+
     const baseSummary = {
       serviceRunning: true,
       driverHealthy: true,

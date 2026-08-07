@@ -74,14 +74,65 @@ function ownDataValue(value: unknown, key: string): unknown {
   }
 }
 
-const INTERNAL_MARKER = /rule\s*id|evidence|att&ck|\bt\d{4}(?:\.\d{3})?\b|policy\s*generation|policygeneration|capabilit(?:y|ies)/iu
+const INTERNAL_MARKER = /rule\s*id|evidence|att&ck|\bt\d{4}(?:\.\d{3})?\b|policy\s*generation|policygeneration|capabilit(?:y|ies)|\bedr-[a-z0-9]+-\d{3}\b/iu
 const CONTROL_CHARACTER = /[\u0000-\u001f\u007f-\u009f]/u
 const APPLICATION_NAME = /^[\p{L}\p{N} ._()+-]+$/u
 const GENERAL_TARGET = /^[\p{L}\p{N} ._()+-]+$/u
+const INTERNAL_CAPABILITY_IDS = new Set([
+  'process_snapshot', 'file_sensor', 'network_sensor', 'process_handle_sensor', 'image_load_sensor',
+  'scheduled_task_sensor', 'wmi_sensor', 'account_sensor', 'amsi_sensor', 'local_persistence_sensors',
+  'signed_persistence_baseline', 'event_transport', 'process_response', 'file_quarantine',
+  'network_isolation', 'persistence_recovery', 'response_store', 'finding_store', 'policy_store',
+  'incident_store', 'event_reorder_buffer', 'command_line_sensor', 'event_store',
+])
+
+function containsInternalIdentifier(value: string): boolean {
+  if (INTERNAL_MARKER.test(value)) return true
+  return value.toLowerCase().split(/[^a-z0-9_]+/u).some((token) => INTERNAL_CAPABILITY_IDS.has(token))
+}
+
+function containsJsonStructure(value: string): boolean {
+  for (let start = 0; start < value.length; start += 1) {
+    const opener = value[start]
+    if (opener !== '{' && opener !== '[') continue
+    const stack: string[] = []
+    let quoted = false
+    let escaped = false
+    for (let index = start; index < value.length; index += 1) {
+      const character = value[index]
+      if (quoted) {
+        if (escaped) escaped = false
+        else if (character === '\\') escaped = true
+        else if (character === '"') quoted = false
+        continue
+      }
+      if (character === '"') {
+        quoted = true
+        continue
+      }
+      if (character === '{' || character === '[') stack.push(character)
+      else if (character === '}' || character === ']') {
+        const expected = character === '}' ? '{' : '['
+        if (stack.pop() !== expected) break
+        if (stack.length !== 0) continue
+        try {
+          const parsed: unknown = JSON.parse(value.slice(start, index + 1))
+          if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) return true
+          if (Array.isArray(parsed) && (parsed.length > 1 || parsed.some((item) => typeof item !== 'number'))) {
+            return true
+          }
+        } catch {}
+        break
+      }
+    }
+  }
+  return false
+}
 
 function formatApplication(value: unknown): string {
   if (typeof value !== 'string' || value.length === 0 || value.length > 1024 ||
-      CONTROL_CHARACTER.test(value) || INTERNAL_MARKER.test(value) || /^[\[{]/u.test(value.trim()) ||
+      CONTROL_CHARACTER.test(value) || containsInternalIdentifier(value) || containsJsonStructure(value) ||
+      /^[\[{]/u.test(value.trim()) ||
       /[{}\[\]="';]/u.test(value)) return 'Unknown application'
   const basename = win32.basename(value.replaceAll('/', '\\')).trim()
   if (!basename || basename.length > 128 || !APPLICATION_NAME.test(basename)) return 'Unknown application'
@@ -111,7 +162,7 @@ function formatTarget(value: unknown): string {
   if (typeof value !== 'string' || value.length === 0 || value.length > 4096 ||
       CONTROL_CHARACTER.test(value)) return 'This device'
   const trimmed = value.trim()
-  if (!trimmed || INTERNAL_MARKER.test(trimmed) || /^[\[{]/u.test(trimmed) ||
+  if (!trimmed || containsInternalIdentifier(trimmed) || containsJsonStructure(trimmed) || /^[\[{]/u.test(trimmed) ||
       /\b[\p{L}_][\p{L}\p{N}_-]{1,32}\s*=/iu.test(trimmed)) return 'This device'
   if (/^[a-z]:[\\/]/iu.test(trimmed) || /^\\\\[^\\/]+[\\/][^\\/]+/u.test(trimmed)) {
     const normalized = win32.normalize(trimmed.replaceAll('/', '\\'))
