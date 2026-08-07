@@ -16,5 +16,18 @@
     "types": ["vite/client"]
   },
   "include": ["renderer/src/**/*.ts", "renderer/src/**/*.d.ts", "renderer/src/**/*.vue"],
-  "exclude": ["../main", "../preload"]
+  "exclude": [
+    "../main",
+    "../preload",
+    "renderer/src/components/audit/**",
+    "renderer/src/components/dashboard/**",
+    "renderer/src/components/dlp/**",
+    "renderer/src/components/edr/**",
+    "renderer/src/composables/**",
+    "renderer/src/stores/audit.ts",
+    "renderer/src/stores/dlp.ts",
+    "renderer/src/stores/edr.ts",
+    "renderer/src/stores/monitor.ts",
+    "renderer/src/stores/settings.ts"
+  ]
 }

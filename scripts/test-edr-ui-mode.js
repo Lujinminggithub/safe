@@ -4,21 +4,84 @@ const { resolve } = require('path')
 
 const root = resolve(__dirname, '..')
 const appPath = resolve(root, 'src/electron/renderer/src/App.vue')
-const componentPath = resolve(root, 'src/electron/renderer/src/components/edr/EdrStatus.vue')
-const storePath = resolve(root, 'src/electron/renderer/src/stores/edr.ts')
+const dialogPath = resolve(root, 'src/electron/renderer/src/components/common/AppErrorDialog.vue')
+const componentPaths = {
+  overview: resolve(root, 'src/electron/renderer/src/components/agent/SecurityOverview.vue'),
+  events: resolve(root, 'src/electron/renderer/src/components/agent/RiskEvents.vue'),
+  device: resolve(root, 'src/electron/renderer/src/components/agent/DeviceStatus.vue'),
+}
+const storePath = resolve(root, 'src/electron/renderer/src/stores/agent.ts')
 const preloadPath = resolve(root, 'src/electron/preload/index.ts')
 const typesPath = resolve(root, 'src/electron/renderer/src/types/global.d.ts')
 const productHandlersPath = resolve(root, 'src/electron/main/ipc/product_handler_registry.ts')
 const mainPath = resolve(root, 'src/electron/main/index.ts')
 
 function main() {
-  assert(existsSync(componentPath), 'EDR renderer component is missing')
-  assert(existsSync(storePath), 'EDR renderer store is missing')
+  for (const [name, path] of Object.entries(componentPaths)) {
+    assert(existsSync(path), `agent ${name} component is missing`)
+  }
+  assert(existsSync(storePath), 'agent renderer store is missing')
   const app = readFileSync(appPath, 'utf8')
-  assert(app.includes('EdrStatus'), 'App.vue does not mount EDR status')
-  assert(app.includes("'monitor' | 'edr'"), 'App.vue does not restrict product tabs to monitor and EDR')
-  for (const hidden of ['DlpStatus', 'AuditLog', 'useDlpStore', 'useAuditStore', "activeTab === 'dlp'", "activeTab === 'audit'"]) {
-    assert(!app.includes(hidden), `hidden DLP/audit UI remains in App.vue: ${hidden}`)
+  const dialog = readFileSync(dialogPath, 'utf8')
+  assert(dialog.includes('title="关闭" aria-label="关闭"'), 'the themed alert dialog close label is not user-readable Chinese')
+  assert(dialog.includes('>确定</button>'), 'the themed alert dialog confirmation label is not user-readable Chinese')
+  for (const component of ['SecurityOverview', 'RiskEvents', 'DeviceStatus']) {
+    assert(app.includes(component), `App.vue does not mount ${component}`)
+  }
+  assert(app.includes("'overview' | 'events' | 'device'"), 'App.vue does not restrict product tabs to the three user views')
+  for (const tab of ["activeTab === 'overview'", "activeTab === 'events'", "activeTab === 'device'"]) {
+    assert(app.includes(tab), `App.vue is missing product tab: ${tab}`)
+  }
+  for (const hidden of [
+    'EdrStatus', 'DlpStatus', 'SystemDashboard', 'AuditLog', 'useEdrStore', 'useDlpStore',
+    'useAuditStore', 'useMonitorStore', "activeTab === 'dlp'", "activeTab === 'audit'",
+    "activeTab === 'edr'", "activeTab === 'monitor'",
+  ]) {
+    assert(!app.includes(hidden), `legacy professional UI remains in App.vue: ${hidden}`)
+  }
+  for (const professionalTerm of [
+    'EDR', 'DLP', 'policy generation', 'sensor capabilities', 'ruleId', 'ATT&CK',
+    'System health', 'Endpoint security', '审计配置', '代理配置',
+  ]) {
+    assert(!app.toLowerCase().includes(professionalTerm.toLowerCase()), `professional term remains in App.vue: ${professionalTerm}`)
+  }
+  assert(app.includes("cleaned.includes('{') && cleaned.includes('}')"), 'alert sanitizer does not reject embedded object data')
+  assert(app.includes("cleaned.includes('[') && cleaned.includes(']')"), 'alert sanitizer does not reject embedded array data')
+  assert(app.includes('maxLength'), 'alert sanitizer does not bound user-visible text')
+  assert(app.includes('\\u0000-\\u0008'), 'alert sanitizer does not remove control characters')
+
+  const store = readFileSync(storePath, 'utf8')
+  assert(store.includes("defineStore('agent'"), 'agent store is not defined')
+  assert(store.includes('window.saferAPI.agent.getSummary()'), 'agent store does not read the summary')
+  assert(store.includes('window.saferAPI.agent.getEvents(50)'), 'agent store does not read the bounded event list')
+  assert(store.includes('if (loading.value)'), 'agent refresh lacks re-entry protection')
+  assert(store.includes('Promise.all'), 'agent summary and events are not read concurrently')
+  for (const forbiddenApi of ['.edr.', '.dlp.', '.monitor.', '.audit.', '.proxy.', '.security.', '.app.']) {
+    assert(!store.includes(forbiddenApi), `agent store accesses a forbidden API: ${forbiddenApi}`)
+  }
+  assert(!store.includes('error.message'), 'agent store leaks a low-level error message')
+
+  const components = Object.fromEntries(Object.entries(componentPaths).map(([name, path]) => [name, readFileSync(path, 'utf8')]))
+  for (const [name, source] of Object.entries(components)) {
+    assert(source.includes("@/stores/agent") || source.includes('defineProps'), `${name} bypasses the agent view model`)
+    assert(!source.includes('window.saferAPI'), `${name} calls IPC directly`)
+  }
+  for (const label of ['安全概览', '最近事件', '最近同步']) {
+    assert(components.overview.includes(label), `overview is missing user label: ${label}`)
+  }
+  for (const stateLabel of ['已保护', '离线保护', '需要关注', '需要修复', '维护中']) {
+    assert(components.overview.includes(stateLabel), `overview is missing state mapping: ${stateLabel}`)
+  }
+  assert(!/\{\{\s*(?:agentStore\.)?summary\??\.state\s*\}\}/u.test(components.overview), 'overview renders the internal state enum')
+  for (const label of ['时间', '级别', '应用', '目标', '结果']) {
+    assert(components.events.includes(label), `events table is missing column: ${label}`)
+  }
+  for (const label of ['提示', '警告', '高风险', '严重', '已记录', '已阻止', '已隔离', '未完成']) {
+    assert(components.events.includes(label), `events view is missing enum mapping: ${label}`)
+  }
+  assert(!/\{\{\s*event\.(?:severity|outcome)\s*\}\}/u.test(components.events), 'events renders an internal enum')
+  for (const label of ['设备名称', '客户端版本', '管理连接', '最近同步', '已连接', '离线']) {
+    assert(components.device.includes(label), `device view is missing user label: ${label}`)
   }
 
   const preload = readFileSync(preloadPath, 'utf8')
@@ -51,8 +114,8 @@ function main() {
   for (const forbidden of ['registerHandlers', 'handler_registry', 'driver.', 'policy.', 'quarantine.', 'response.']) {
     assert(!handlers.includes(forbidden), `product registry reaches privileged handler: ${forbidden}`)
   }
-  assert(!readFileSync(storePath, 'utf8').includes('setRuleMode'), 'renderer store can mutate signed policy')
-  assert(!readFileSync(componentPath, 'utf8').includes('<select'), 'EDR policy table is editable')
+  assert(!store.includes('setRuleMode'), 'renderer store can mutate signed policy')
+  for (const source of Object.values(components)) assert(!source.includes('<select'), 'a product view exposes policy editing')
 
   const main = readFileSync(mainPath, 'utf8')
   assert(main.includes("from './ipc/product_handler_registry'"), 'main does not import the product registry')
