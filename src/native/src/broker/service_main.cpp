@@ -303,11 +303,26 @@ BrokerPipeReadiness EvaluateBrokerPipeReadiness(
     return BrokerPipeReadiness::Ready;
 }
 
+DWORD ResolveServiceExitCode(
+    DWORD waitResult, DWORD childExitCode, DWORD waitError) {
+    if (waitResult == WAIT_OBJECT_0) return NO_ERROR;
+    if (waitResult == WAIT_OBJECT_0 + 1) {
+        // A broker that exits on its own is always a service failure, even when
+        // its process exit code is zero. Keep the child code for diagnostics.
+        (void)childExitCode;
+        return ERROR_PROCESS_ABORTED;
+    }
+    return waitError != NO_ERROR ? waitError : ERROR_PROCESS_ABORTED;
+}
+
 bool BrokerLifecycleContractKnownAnswer() {
     return EvaluateBrokerPipeReadiness(100, 99, true, false) == BrokerPipeReadiness::Retry &&
         EvaluateBrokerPipeReadiness(100, 100, true, false) == BrokerPipeReadiness::Ready &&
         EvaluateBrokerPipeReadiness(100, 100, true, true) == BrokerPipeReadiness::ChildExited &&
-        EvaluateBrokerPipeReadiness(100, 100, false, false) == BrokerPipeReadiness::Retry;
+        EvaluateBrokerPipeReadiness(100, 100, false, false) == BrokerPipeReadiness::Retry &&
+        ResolveServiceExitCode(WAIT_OBJECT_0, STILL_ACTIVE, NO_ERROR) == NO_ERROR &&
+        ResolveServiceExitCode(WAIT_OBJECT_0 + 1, 0, NO_ERROR) == ERROR_PROCESS_ABORTED &&
+        ResolveServiceExitCode(WAIT_OBJECT_0 + 1, 23, NO_ERROR) == ERROR_PROCESS_ABORTED;
 }
 
 std::string BuildAuthenticatedBrokerRequest(
@@ -1267,16 +1282,26 @@ void WINAPI ServiceMain(DWORD, wchar_t**) {
     LogServiceMessage(L"Service is running and broker pipe is ready.");
     HANDLE handles[] = { g_stopEvent, g_childProcess };
     const DWORD waitResult = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
-    DWORD exitCode = NO_ERROR;
+    const DWORD waitError = waitResult == WAIT_FAILED ? GetLastError() : NO_ERROR;
+    DWORD childExitCode = STILL_ACTIVE;
     if (waitResult == WAIT_OBJECT_0 + 1) {
-        GetExitCodeProcess(g_childProcess, &exitCode);
-        if (exitCode == STILL_ACTIVE) exitCode = ERROR_PROCESS_ABORTED;
+        GetExitCodeProcess(g_childProcess, &childExitCode);
+        LogServiceMessage(
+            L"Broker child exited unexpectedly. childExit="
+            + std::to_wstring(childExitCode));
+    } else if (waitResult != WAIT_OBJECT_0) {
+        LogServiceMessage(
+            L"Service wait failed. waitResult=" + std::to_wstring(waitResult)
+            + L" win32=" + std::to_wstring(waitError));
     }
+    const DWORD serviceExitCode = ResolveServiceExitCode(
+        waitResult, childExitCode, waitError);
     StopBrokerChild();
     CloseHandle(g_stopEvent);
     g_stopEvent = nullptr;
-    LogServiceMessage(L"Service stopped. win32=" + std::to_wstring(exitCode));
-    ReportStatus(SERVICE_STOPPED, exitCode);
+    LogServiceMessage(
+        L"Service stopped. win32=" + std::to_wstring(serviceExitCode));
+    ReportStatus(SERVICE_STOPPED, serviceExitCode);
 }
 
 } // namespace

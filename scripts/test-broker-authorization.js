@@ -166,6 +166,7 @@ async function main() {
     'CreateJobObjectW', 'JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE', 'SetInformationJobObject',
     'AssignProcessToJobObject', 'CREATE_SUSPENDED', 'ResumeThread',
     'GetNamedPipeServerProcessId', 'EvaluateBrokerPipeReadiness',
+    'ResolveServiceExitCode',
   ]) assert(native.includes(tokenText), `native broker auth contract is missing ${tokenText}`)
   assert(/AssignProcessToJobObject[\s\S]*TerminateProcess[\s\S]*WaitForSingleObject/.test(native),
     'job assignment failure does not terminate and reap the suspended broker child')
@@ -186,6 +187,8 @@ async function main() {
   const installer = readFileSync(join(root, 'src', 'electron', 'build', 'install-broker-service.ps1'), 'utf8')
   assert(installer.includes('"method":"agent.summary"'), 'installer readiness probe requires privileged health access')
   assert(!installer.includes('"method":"health"'), 'raw installer health probe exposes internal broker state')
+  assert(/Invoke-Sc @\('failure',[\s\S]*Invoke-Sc @\('failureflag', \$serviceName, '1'\)/.test(installer),
+    'SCM recovery actions are not enabled for non-crash service failures')
 
   process.stdout.write('Broker authorization contract tests passed.\n')
 }

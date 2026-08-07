@@ -110,6 +110,7 @@ try {
     # broker must be available before that, so do not use delayed auto-start.
     Set-ItemProperty -LiteralPath $serviceKey -Name DelayedAutoStart -Type DWord -Value 0
     Invoke-Sc @('failure', $serviceName, 'reset=', '86400', 'actions=', 'restart/5000/restart/15000/restart/60000')
+    Invoke-Sc @('failureflag', $serviceName, '1')
     Invoke-Sc @('qc', $serviceName)
 
     Invoke-Sc @('start', $serviceName)
