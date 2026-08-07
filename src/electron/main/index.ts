@@ -2,7 +2,7 @@ import { app, BrowserWindow } from 'electron'
 import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { registerHandlers } from './ipc/handler_registry'
+import { registerProductHandlers } from './ipc/product_handler_registry'
 import { flushEventPersistence, initializeEventPersistence } from './modules/dlp_events'
 import { parseDeliverySelfCheckArgs, runInstalledDeliverySelfCheck } from './modules/delivery_self_check'
 import { initLogger } from './modules/logger'
@@ -164,7 +164,7 @@ if (gotTheLock) {
     }
 
     const mainWindow = createMainWindow()
-    registerHandlers()
+    registerProductHandlers()
 
     try {
       createTray(mainWindow)

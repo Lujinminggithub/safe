@@ -1,30 +1,23 @@
 import { contextBridge, ipcRenderer } from 'electron'
 
-const api = {
-  monitor: {
-    getCpu: () => ipcRenderer.invoke('monitor:get-cpu'),
-    getMemory: () => ipcRenderer.invoke('monitor:get-memory'),
-    getNetwork: () => ipcRenderer.invoke('monitor:get-network'),
-    getDisk: () => ipcRenderer.invoke('monitor:get-disk'),
-    getRegistryEvents: (limit?: number) => ipcRenderer.invoke('monitor:get-registry-events', limit),
-    onStart: (moduleName: string) => ipcRenderer.send('monitor:start', moduleName),
-    onStop: (moduleName: string) => ipcRenderer.send('monitor:stop', moduleName),
-    onEvent: (callback: (data: any) => void) => {
-      ipcRenderer.on('monitor:event', (_event, data) => callback(data))
-    },
-  },
+interface UserSecurityAlert {
+  title: string
+  message: string
+  details?: string
+  severity: 'info' | 'warning' | 'high' | 'critical'
+}
 
-  edr: {
-    getStatus: () => ipcRenderer.invoke('edr:get-status'),
-    getFindings: (limit?: number) => ipcRenderer.invoke('edr:get-findings', limit),
-    getPolicy: () => ipcRenderer.invoke('edr:get-policy'),
+const api = {
+  agent: {
+    getSummary: () => ipcRenderer.invoke('agent:get-summary'),
+    getEvents: (limit?: number) => ipcRenderer.invoke('agent:get-events', limit),
   },
 
   security: {
-    onAlert: (callback: (alert: any) => void) => {
-      const listener = (_event: Electron.IpcRendererEvent, data: any) => callback(data)
-      ipcRenderer.on('dlp:alert', listener)
-      return () => ipcRenderer.removeListener('dlp:alert', listener)
+    onAlert: (callback: (alert: UserSecurityAlert) => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, data: UserSecurityAlert) => callback(data)
+      ipcRenderer.on('security:alert', listener)
+      return () => ipcRenderer.removeListener('security:alert', listener)
     },
   },
 

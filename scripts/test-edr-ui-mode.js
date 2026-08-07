@@ -8,7 +8,7 @@ const componentPath = resolve(root, 'src/electron/renderer/src/components/edr/Ed
 const storePath = resolve(root, 'src/electron/renderer/src/stores/edr.ts')
 const preloadPath = resolve(root, 'src/electron/preload/index.ts')
 const typesPath = resolve(root, 'src/electron/renderer/src/types/global.d.ts')
-const handlersPath = resolve(root, 'src/electron/main/ipc/handler_registry.ts')
+const productHandlersPath = resolve(root, 'src/electron/main/ipc/product_handler_registry.ts')
 const mainPath = resolve(root, 'src/electron/main/index.ts')
 
 function main() {
@@ -23,23 +23,42 @@ function main() {
 
   const preload = readFileSync(preloadPath, 'utf8')
   const types = readFileSync(typesPath, 'utf8')
-  const handlers = readFileSync(handlersPath, 'utf8')
-  for (const method of ['getStatus', 'getFindings', 'getPolicy']) {
-    assert(preload.includes(method), `preload EDR API is missing ${method}`)
-    assert(types.includes(method), `renderer EDR type is missing ${method}`)
+  assert(existsSync(productHandlersPath), 'product IPC handler registry is missing')
+  const handlers = readFileSync(productHandlersPath, 'utf8')
+  const exposedTopLevels = [...preload.matchAll(/^  ([a-zA-Z][a-zA-Z0-9]*): \{/gm)].map((match) => match[1])
+  assert.deepEqual(exposedTopLevels, ['agent', 'security', 'app'], 'preload exposes non-product top-level APIs')
+  for (const mapping of [
+    "getSummary: () => ipcRenderer.invoke('agent:get-summary')",
+    "getEvents: (limit?: number) => ipcRenderer.invoke('agent:get-events', limit)",
+    "getInfo: () => ipcRenderer.invoke('app:get-info')",
+    "closeWindow: () => ipcRenderer.send('app:close-window')",
+  ]) assert(preload.includes(mapping), `preload mapping is missing: ${mapping}`)
+  assert(preload.includes("ipcRenderer.on('security:alert', listener)"), 'unified security alert listener is missing')
+  assert(preload.includes("ipcRenderer.removeListener('security:alert', listener)"), 'security alert unsubscribe is missing')
+
+  const forbiddenApi = [
+    'monitor', 'edr', 'dlp', 'proxy', 'audit', 'getPolicy', 'setPolicy', 'clearFindings',
+    'driver', 'quarantine', 'response',
+  ]
+  for (const forbidden of forbiddenApi) {
+    assert(!preload.toLowerCase().includes(forbidden.toLowerCase()), `preload exposes forbidden API: ${forbidden}`)
+    assert(!types.toLowerCase().includes(forbidden.toLowerCase()), `renderer types expose forbidden API: ${forbidden}`)
   }
-  for (const channel of ['edr:get-status', 'edr:get-findings', 'edr:get-policy']) {
-    assert(handlers.includes(channel), `main IPC handler is missing ${channel}`)
+  assert(!/\bany\b/u.test(types), 'renderer product API types use any')
+  for (const channel of ['app:get-info', 'app:close-window', 'agent:get-summary', 'agent:get-events']) {
+    assert(handlers.includes(`'${channel}'`), `product IPC handler is missing ${channel}`)
   }
-  assert(!preload.includes('setPolicy:'), 'preload exposes EDR policy mutation')
-  const edrType = types.match(/edr:\s*\{([^}]*)\}/)?.[1] || ''
-  assert(!edrType.includes('setPolicy:'), 'renderer EDR type exposes policy mutation')
-  assert(!handlers.includes("'edr:set-policy'"), 'main IPC exposes EDR policy mutation')
+  for (const forbidden of ['registerHandlers', 'handler_registry', 'driver.', 'policy.', 'quarantine.', 'response.']) {
+    assert(!handlers.includes(forbidden), `product registry reaches privileged handler: ${forbidden}`)
+  }
   assert(!readFileSync(storePath, 'utf8').includes('setRuleMode'), 'renderer store can mutate signed policy')
   assert(!readFileSync(componentPath, 'utf8').includes('<select'), 'EDR policy table is editable')
-  for (const hiddenApi of ['clearFindings', 'dlp: {', 'audit: {', 'proxy: {']) assert(!preload.includes(hiddenApi), `preload exposes hidden API: ${hiddenApi}`)
 
   const main = readFileSync(mainPath, 'utf8')
+  assert(main.includes("from './ipc/product_handler_registry'"), 'main does not import the product registry')
+  assert(main.includes('registerProductHandlers()'), 'main does not register product handlers')
+  assert(!main.includes("from './ipc/handler_registry'"), 'main still imports the legacy registry')
+  assert(!main.includes('registerHandlers()'), 'main still registers legacy handlers')
   const interactiveStartup = main.slice(main.indexOf('const mainWindow = createMainWindow()'))
   for (const forbidden of ['startDeliveryWorker()', 'startEndpointControls()', 'startEventPolling()',
     'startLocalProxy(', 'updateLocalProxyPolicy(']) {

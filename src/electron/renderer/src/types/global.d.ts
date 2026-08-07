@@ -1,75 +1,49 @@
-// 全局类型声明
+interface AgentSummary {
+  readonly state: 'protected' | 'protected_offline' | 'attention' | 'repair_required' | 'maintenance'
+  readonly message: string
+  readonly managementConnected: boolean
+  readonly lastSyncAt: string | null
+  readonly deviceName: string
+  readonly version: string
+  readonly eventCount: number
+}
+
+interface UserVisibleSecurityEvent {
+  readonly id: string
+  readonly timestamp: string
+  readonly severity: 'info' | 'warning' | 'high' | 'critical'
+  readonly title: string
+  readonly application: string
+  readonly target: string
+  readonly outcome: 'observed' | 'blocked' | 'contained' | 'failed'
+}
+
+interface UserSecurityAlert {
+  readonly title: string
+  readonly message: string
+  readonly details?: string
+  readonly severity: 'info' | 'warning' | 'high' | 'critical'
+}
+
+interface ProductAppInfo {
+  readonly name: string
+  readonly version: string
+  readonly platform: string
+  readonly arch: string
+}
+
 declare global {
   interface Window {
     saferAPI: {
-      monitor: {
-        getCpu: () => Promise<any>
-        getMemory: () => Promise<any>
-        getNetwork: () => Promise<any>
-        getDisk: () => Promise<any>
-        getRegistryEvents: (limit?: number) => Promise<{ available: boolean; error: string | null; events: any[] }>
-        onStart: (moduleName: string) => void
-        onStop: (moduleName: string) => void
-        onEvent: (callback: (data: any) => void) => void
-      }
-      edr: {
-        getStatus: () => Promise<any>
-        getFindings: (limit?: number) => Promise<any[]>
-        getPolicy: () => Promise<any>
+      agent: {
+        getSummary: () => Promise<AgentSummary>
+        getEvents: (limit?: number) => Promise<UserVisibleSecurityEvent[]>
       }
       security: {
-        onAlert: (callback: (data: any) => void) => () => void
-      }
-      dlp: {
-        getStatus: () => Promise<any>
-        loadDriver: () => Promise<any>
-        unloadDriver: () => Promise<any>
-        getPolicy: () => Promise<any>
-        setPolicy: (policy: any) => Promise<any>
-        getPolicySourceStatus: () => Promise<any>
-        getEndpointControlStatus: () => Promise<any>
-        refreshPolicySource: () => Promise<any>
-        getQuarantineConfig: () => Promise<any>
-        setQuarantineConfig: (config: any) => Promise<any>
-        getQuarantineCatalog: (query?: any) => Promise<any[]>
-        getQuarantineCatalogInfo: () => Promise<any>
-        restoreQuarantineEntry: (id: number) => Promise<any>
-        purgeQuarantineEntry: (id: number) => Promise<any>
-        onAlert: (callback: (data: any) => void) => () => void
-      }
-      proxy: {
-        getStatus: () => Promise<any>
-        start: (config?: any) => Promise<any>
-        stop: () => Promise<any>
-        getCertificateStatus: () => Promise<any>
-        rotateCertificateAuthority: () => Promise<any>
-        repairCertificateAuthority: () => Promise<any>
-        uninstallCertificateAuthority: () => Promise<any>
-      }
-      audit: {
-        getLogs: (filters?: any) => Promise<{ available: boolean; error: string | null; logs: any[] }>
-        getStats: () => Promise<{ available: boolean; error: string | null; stats: any | null }>
-        clearLogs: () => Promise<any>
-        getDeliveryStatus: () => Promise<any>
-        getDeliverySinkConfig: () => Promise<any>
-        setDeliverySinkConfig: (config: any) => Promise<any>
-        startDeliveryWorker: (intervalMs?: number, batchSize?: number) => Promise<any>
-        stopDeliveryWorker: () => Promise<any>
-        clearDeliveryBackpressure: (sinkId?: string) => Promise<any>
-        getDeadLetterQueue: (limit?: number) => Promise<any[]>
-        getDeadLetterRecords: (limit?: number) => Promise<any[]>
-        getDeliveredQueue: (limit?: number) => Promise<any[]>
-        getDeliveredRecords: (limit?: number) => Promise<any[]>
-        getDeliveryCheckpoints: (limit?: number) => Promise<any[]>
-        getArchivedCheckpoints: (limit?: number) => Promise<any[]>
-        getDeliveryPipelineHistory: (limit?: number) => Promise<any[]>
-        requeueAbandonedEvents: (limit?: number) => Promise<any>
-        clearCompletedCheckpoints: () => Promise<any>
-        exportDeliveryReport: (reason?: string) => Promise<any>
-        onEvent: (callback: (data: any) => void) => void
+        onAlert: (callback: (alert: UserSecurityAlert) => void) => () => void
       }
       app: {
-        getInfo: () => Promise<{ version: string; platform: string; arch: string }>
+        getInfo: () => Promise<ProductAppInfo>
         closeWindow: () => void
       }
     }
