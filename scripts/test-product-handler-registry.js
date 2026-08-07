@@ -18,6 +18,7 @@ function compileRegistry() {
     '--module', 'commonjs',
     '--target', 'ES2022',
     '--moduleResolution', 'node',
+    '--rootDir', electronRoot,
     '--esModuleInterop',
     '--skipLibCheck',
     '--strict',
@@ -43,7 +44,7 @@ async function main() {
   }
 
   try {
-    const { registerProductHandlers } = require(join(outputRoot, 'ipc', 'product_handler_registry.js'))
+    const { registerProductHandlers } = require(join(outputRoot, 'main', 'ipc', 'product_handler_registry.js'))
     const handles = new Map()
     const listeners = new Map()
     const calls = []

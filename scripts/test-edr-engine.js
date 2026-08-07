@@ -21,6 +21,7 @@ function compileEngine() {
     '--moduleResolution', 'node',
     '--strict',
     '--skipLibCheck',
+    '--rootDir', electronRoot,
     '--outDir', outputRoot,
     ...sources,
   ], { cwd: electronRoot, encoding: 'utf8' })
@@ -34,7 +35,7 @@ function main() {
     assert(existsSync(sources[0]), 'edr_types.ts is missing')
     assert(existsSync(sources[1]), 'edr_engine.ts is missing')
     compileEngine()
-    const { EdrEngine, createDefaultEdrPolicy } = require(join(outputRoot, 'edr_engine.js'))
+    const { EdrEngine, createDefaultEdrPolicy } = require(join(outputRoot, 'main', 'modules', 'edr_engine.js'))
     const engine = new EdrEngine({ maxProcesses: 3, maxFindings: 20 })
 
     engine.reconcileProcesses([

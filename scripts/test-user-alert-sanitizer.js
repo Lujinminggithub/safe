@@ -1,13 +1,14 @@
 const { strict: assert } = require('assert')
-const { readFileSync } = require('fs')
+const { existsSync, readFileSync } = require('fs')
 const { resolve } = require('path')
 const ts = require(resolve(__dirname, '../src/electron/node_modules/typescript'))
 
 const root = resolve(__dirname, '..')
 const sourcePath = resolve(root, 'src/electron/renderer/src/utils/user_alert.ts')
+const sharedCapabilitiesPath = resolve(root, 'src/electron/shared/edr_capabilities.ts')
 
-function loadUtility() {
-  const source = readFileSync(sourcePath, 'utf8')
+function loadTypeScriptModule(modulePath, dependencies = {}) {
+  const source = readFileSync(modulePath, 'utf8')
   const compiled = ts.transpileModule(source, {
     compilerOptions: {
       module: ts.ModuleKind.CommonJS,
@@ -15,18 +16,28 @@ function loadUtility() {
       strict: true,
     },
     reportDiagnostics: true,
-    fileName: sourcePath,
+    fileName: modulePath,
   })
   const diagnostics = compiled.diagnostics || []
   assert.equal(diagnostics.length, 0, diagnostics.map((item) => item.messageText).join('\n'))
   const module = { exports: {} }
-  new Function('exports', 'module', compiled.outputText)(module.exports, module)
+  const localRequire = (request) => {
+    if (Object.prototype.hasOwnProperty.call(dependencies, request)) return dependencies[request]
+    throw new Error(`Unexpected dependency ${request} from ${modulePath}`)
+  }
+  new Function('exports', 'module', 'require', compiled.outputText)(module.exports, module, localRequire)
   return module.exports
 }
 
 function main() {
-  const { buildUserAlert } = loadUtility()
+  assert(existsSync(sharedCapabilitiesPath), 'shared EDR capability source is missing')
+  const shared = loadTypeScriptModule(sharedCapabilitiesPath)
+  const utility = loadTypeScriptModule(sourcePath, {
+    '../../../shared/edr_capabilities': shared,
+  })
+  const { buildUserAlert } = utility
   assert.equal(typeof buildUserAlert, 'function', 'user alert utility does not export buildUserAlert')
+  assert(Array.isArray(shared.EDR_CAPABILITY_IDS), 'shared capability IDs are unavailable')
 
   const safeFallback = '设备已按安全要求处理该操作。'
   const internalMessages = [
@@ -47,6 +58,39 @@ function main() {
     'internal title was displayed')
   assert.equal(buildUserAlert({ title: '安全提示', details: 'event_transport capability ID degraded' }).message,
     safeFallback, 'internal details were displayed')
+  for (const capabilityId of shared.EDR_CAPABILITY_IDS) {
+    assert.equal(buildUserAlert({ title: '安全提示', message: `状态 ${capabilityId} 已更新` }).message,
+      safeFallback, `shared capability ID was displayed: ${capabilityId}`)
+  }
+
+  for (const message of [
+    'E\u200bDR-PROC-001',
+    'process\u200b_snapshot active',
+    'ATT\u200b&CK T1003',
+    'policy\u2060 generation 17',
+    'capab\u200dility ID process_snapshot',
+  ]) {
+    assert.equal(buildUserAlert({ title: '安全提示', message }).message, safeFallback,
+      `default-ignorable character bypassed filtering: ${JSON.stringify(message)}`)
+  }
+
+  const invisibleOutput = buildUserAlert({ title: '文件\u202e访问提示', message: '设备\ufe0f已保护' })
+  assert(!/[\u200b\u200c\u200d\u2060\ufeff\u202a-\u202e\u2066-\u2069\ufe00-\ufe0f]/u.test(
+    invisibleOutput.title + invisibleOutput.message), 'default-ignorable characters remain in output')
+
+  for (const message of ['请检查文件 [副本]。', '版本 [2026]', '{草稿}']) {
+    assert.equal(buildUserAlert({ title: '安全提示', message }).message, message,
+      `ordinary bracketed text was rejected: ${message}`)
+  }
+  for (const message of [
+    '前缀 {"raw":"secret"} 后缀',
+    '前缀 {"outer":{"items":[1,{"secret":true}]}} 后缀',
+    '详情 ["safe",{"raw":[1,2,3]}] 完成',
+    '干扰 ["未闭合，前缀 {"raw":"secret"} 后缀',
+  ]) {
+    assert.equal(buildUserAlert({ title: '安全提示', message }).message, safeFallback,
+      `embedded JSON was displayed: ${message}`)
+  }
 
   assert.deepEqual(buildUserAlert({
     title: '文件访问已阻止',
@@ -72,6 +116,8 @@ function main() {
   assert.equal(bounded.title.length, 80, 'alert title is not bounded')
   assert.equal(bounded.message.length, 320, 'alert message is not bounded')
   assert(bounded.title.endsWith('...') && bounded.message.endsWith('...'), 'bounded text lacks an ellipsis')
+  assert.equal(buildUserAlert({ title: '安全提示', message: '正常'.repeat(9000) }).message, safeFallback,
+    'over-limit scan input was not rejected')
 
   assert.deepEqual(buildUserAlert(null), { title: '安全提示', message: safeFallback })
   assert.deepEqual(buildUserAlert(new Proxy({}, { get() { throw new Error('private error') } })),

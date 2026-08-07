@@ -50,6 +50,9 @@ function main() {
   assert(app.includes("from '@/utils/user_alert'"), 'App does not import the tested user alert utility')
   assert(app.includes('buildUserAlert(alert)'), 'App does not use the tested user alert utility')
   assert(!app.includes('sanitizeUserText'), 'App retains an untested inline alert sanitizer')
+  const alertUtility = readFileSync(alertUtilityPath, 'utf8')
+  assert(alertUtility.includes("from '../../../shared/edr_capabilities'"), 'alert sanitizer does not use shared capability IDs')
+  assert(!alertUtility.includes('const INTERNAL_CAPABILITY_IDS'), 'alert sanitizer duplicates capability IDs')
 
   const store = readFileSync(storePath, 'utf8')
   assert(store.includes("defineStore('agent'"), 'agent store is not defined')

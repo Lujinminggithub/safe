@@ -14,7 +14,7 @@ function compile(outputRoot) {
     .map((name) => join(moduleRoot, name))
   const result = spawnSync(process.execPath, [compiler,
     '--target', 'ES2022', '--module', 'commonjs', '--moduleResolution', 'node',
-    '--strict', '--skipLibCheck', '--outDir', outputRoot, ...sources,
+    '--strict', '--skipLibCheck', '--rootDir', electronRoot, '--outDir', outputRoot, ...sources,
   ], { cwd: electronRoot, encoding: 'utf8' })
   if (result.status !== 0) {
     throw new Error(`agent view contract compilation failed:\n${result.stdout}${result.stderr}`)
@@ -55,9 +55,10 @@ function main() {
   const outputRoot = mkdtempSync(join(tmpdir(), 'personalsafer-agent-view-'))
   try {
     compile(outputRoot)
-    const view = require(join(outputRoot, 'agent_view.js'))
-    const { EDR_CAPABILITY_IDS } = require(join(outputRoot, 'edr_types.js'))
-    const { EDR_RULE_CATALOG } = require(join(outputRoot, 'edr_rule_catalog.js'))
+    const compiledModuleRoot = join(outputRoot, 'main', 'modules')
+    const view = require(join(compiledModuleRoot, 'agent_view.js'))
+    const { EDR_CAPABILITY_IDS } = require(join(compiledModuleRoot, 'edr_types.js'))
+    const { EDR_RULE_CATALOG } = require(join(compiledModuleRoot, 'edr_rule_catalog.js'))
 
     assert(Array.isArray(EDR_CAPABILITY_IDS), 'shared EDR capability IDs are unavailable')
     assert(EDR_CAPABILITY_IDS.includes('registry_sensor'), 'registry_sensor missing from shared capability IDs')
