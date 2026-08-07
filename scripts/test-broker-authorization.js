@@ -70,6 +70,18 @@ async function main() {
   }), 'loaded')
   assert.equal(sideEffects, 1)
 
+  const knownRequest = {
+    version: 1, id: 'native-contract', method: 'protection.unlock', params: { ttlSeconds: 120 },
+  }
+  const knownAuth = authorization.createBrokerRequestAuth(
+    knownRequest, Buffer.from([...Array(32).keys()]), {
+      nowMs: 1_780_000_000_000,
+      nonce: '00112233445566778899aabbccddeeff',
+    },
+  )
+  assert.equal(knownAuth.signature, 'de5a16570f24cbcaf064f91a960aaeaa0176522e71f78b4a302a31f534e0e174',
+    'TypeScript broker auth canonical known-answer changed')
+
   await assert.rejects(
     () => authorization.authorizeAndDispatch(validRequest, authorizer, async () => { sideEffects++; }),
     (error) => error?.message === 'BROKER_FORBIDDEN',
@@ -130,6 +142,15 @@ async function main() {
     'PS_BROKER_AUTH_TOKEN_PATH', 'service_internal', 'timestampMs', 'nonce', 'signature',
   ]) assert(native.includes(tokenText), `native broker auth contract is missing ${tokenText}`)
   assert(!/LogServiceMessage\([^;]*(?:token|signature)/i.test(native), 'native service may log broker credentials')
+  const nativeBroker = join(root, 'src', 'native', 'build', 'Release', 'PersonalSaferBroker.exe')
+  assert(existsSync(nativeBroker), 'built native broker is unavailable for the auth known-answer test')
+  const nativeAuthContract = spawnSync(nativeBroker, ['--broker-auth-contract-test'], {
+    encoding: 'utf8', windowsHide: true,
+  })
+  assert.equal(nativeAuthContract.status, 0,
+    `native/TypeScript broker auth canonical forms differ (exit=${nativeAuthContract.status})`)
+  assert.equal(nativeAuthContract.stdout, '', 'native auth contract test exposed authentication material')
+  assert.equal(nativeAuthContract.stderr, '', 'native auth contract test exposed diagnostics')
   const installer = readFileSync(join(root, 'src', 'electron', 'build', 'install-broker-service.ps1'), 'utf8')
   assert(installer.includes('"method":"agent.summary"'), 'installer readiness probe requires privileged health access')
   assert(!installer.includes('"method":"health"'), 'raw installer health probe exposes internal broker state')

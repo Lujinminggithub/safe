@@ -250,6 +250,42 @@ ULONGLONG UnixTimeMilliseconds() {
     return (value.QuadPart - kWindowsToUnixEpoch100ns) / 10'000ULL;
 }
 
+bool ComputeBrokerAuthSignature(
+    const std::array<UCHAR, kBrokerAuthTokenBytes>& token,
+    const std::string& id, const std::string& method, const std::string& paramsJson,
+    ULONGLONG timestampMs, const std::string& nonce, std::array<UCHAR, 32>& digest) {
+    std::array<UCHAR, 32> paramsDigest = {};
+    if (!BCryptDigest(
+            BCRYPT_SHA256_ALGORITHM, 0, nullptr, 0,
+            reinterpret_cast<const UCHAR*>(paramsJson.data()),
+            static_cast<ULONG>(paramsJson.size()), paramsDigest)) return false;
+    const std::string payload = std::string("broker-auth-v1\n1\n")
+        + std::to_string(id.size()) + ":" + id + "\n"
+        + std::to_string(method.size()) + ":" + method + "\n"
+        + "service_internal\n" + std::to_string(timestampMs) + "\n" + nonce + "\n"
+        + HexLower(paramsDigest.data(), paramsDigest.size());
+    return BCryptDigest(
+        BCRYPT_SHA256_ALGORITHM, BCRYPT_ALG_HANDLE_HMAC_FLAG,
+        token.data(), static_cast<ULONG>(token.size()),
+        reinterpret_cast<const UCHAR*>(payload.data()),
+        static_cast<ULONG>(payload.size()), digest);
+}
+
+bool BrokerAuthContractKnownAnswer() {
+    std::array<UCHAR, kBrokerAuthTokenBytes> token = {};
+    for (size_t index = 0; index < token.size(); ++index) {
+        token[index] = static_cast<UCHAR>(index);
+    }
+    std::array<UCHAR, 32> digest = {};
+    if (!ComputeBrokerAuthSignature(
+            token, "native-contract", "protection.unlock", "{\"ttlSeconds\":120}",
+            1'780'000'000'000ULL, "00112233445566778899aabbccddeeff", digest)) {
+        return false;
+    }
+    return HexLower(digest.data(), digest.size()) ==
+        "de5a16570f24cbcaf064f91a960aaeaa0176522e71f78b4a302a31f534e0e174";
+}
+
 std::string BuildAuthenticatedBrokerRequest(
     const std::string& id, const std::string& method,
     const std::string& paramsJson = "null") {
@@ -260,23 +296,10 @@ std::string BuildAuthenticatedBrokerRequest(
             BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) return {};
     const std::string nonce = HexLower(nonceBytes.data(), nonceBytes.size());
     const ULONGLONG timestampMs = UnixTimeMilliseconds();
-    std::array<UCHAR, 32> paramsDigest = {};
-    if (!BCryptDigest(
-            BCRYPT_SHA256_ALGORITHM, 0, nullptr, 0,
-            reinterpret_cast<const UCHAR*>(paramsJson.data()),
-            static_cast<ULONG>(paramsJson.size()), paramsDigest)) return {};
     const std::string role = "service_internal";
-    const std::string payload = std::string("broker-auth-v1\n1\n")
-        + std::to_string(id.size()) + ":" + id + "\n"
-        + std::to_string(method.size()) + ":" + method + "\n"
-        + role + "\n" + std::to_string(timestampMs) + "\n" + nonce + "\n"
-        + HexLower(paramsDigest.data(), paramsDigest.size());
     std::array<UCHAR, 32> digest = {};
-    if (!BCryptDigest(
-            BCRYPT_SHA256_ALGORITHM, BCRYPT_ALG_HANDLE_HMAC_FLAG,
-            g_brokerAuthToken.data(), static_cast<ULONG>(g_brokerAuthToken.size()),
-            reinterpret_cast<const UCHAR*>(payload.data()),
-            static_cast<ULONG>(payload.size()), digest)) return {};
+    if (!ComputeBrokerAuthSignature(
+            g_brokerAuthToken, id, method, paramsJson, timestampMs, nonce, digest)) return {};
     std::string request = "{\"version\":1,\"id\":\"" + id
         + "\",\"method\":\"" + method + "\"";
     if (paramsJson != "null") request += ",\"params\":" + paramsJson;
@@ -1140,6 +1163,9 @@ int wmain(int argc, wchar_t** argv) {
         if (_wcsnicmp(argv[index], prefix, _countof(prefix) - 1) == 0) {
             installDirectory = argv[index] + _countof(prefix) - 1;
         }
+    }
+    if (argc >= 2 && _wcsicmp(argv[1], L"--broker-auth-contract-test") == 0) {
+        return BrokerAuthContractKnownAnswer() ? 0 : static_cast<int>(ERROR_INVALID_DATA);
     }
     if (argc >= 2 && _wcsicmp(argv[1], L"--maintenance-stop") == 0) {
         return RunMaintenanceThroughScm(installDirectory);
