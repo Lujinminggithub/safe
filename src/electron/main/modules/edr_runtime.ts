@@ -4,7 +4,7 @@ import { EdrEngine, createDefaultEdrPolicy } from './edr_engine'
 import { EdrEventStore } from './edr_event_store'
 import { EdrIncidentStore } from './edr_incident_store'
 import { EdrStore } from './edr_store'
-import { EDR_SCHEMA_VERSION, type EdrCheckpoint, type EdrFinding, type EdrIncident, type EdrObservation, type EdrObservationType, type EdrPolicy, type EdrProcessIdentity, type EdrProcessNode, type EdrProcessSnapshot, type EdrStatus, type EdrTransportEvent, type EdrTransportRecord } from './edr_types'
+import { EDR_SCHEMA_VERSION, type EdrCapabilityId, type EdrCheckpoint, type EdrFinding, type EdrIncident, type EdrObservation, type EdrObservationType, type EdrPolicy, type EdrProcessIdentity, type EdrProcessNode, type EdrProcessSnapshot, type EdrStatus, type EdrTransportEvent, type EdrTransportRecord } from './edr_types'
 import { inspectScriptCommandLine } from './edr_command_line'
 
 export interface EdrRuntimeOptions {
@@ -235,7 +235,7 @@ export class EdrRuntime {
     const eventType = event.type === 6
       ? ({ 1: 'file_create', 2: 'file_write', 3: 'file_read', 4: 'file_delete', 5: 'file_rename' } as Record<number, EdrObservationType>)[Number(fileOperation?.operation)] || type
       : type
-    const sensorCapability: Partial<Record<EdrObservationType, string>> = {
+    const sensorCapability: Partial<Record<EdrObservationType, EdrCapabilityId>> = {
       image_load: 'image_load_sensor',
       handle_access: 'process_handle_sensor',
       registry_change: 'registry_sensor',
@@ -312,7 +312,7 @@ export class EdrRuntime {
     return this.engine.getStatus()
   }
 
-  setCapability(id: string, state: 'active' | 'degraded' | 'unsupported', details: string): void {
+  setCapability(id: EdrCapabilityId, state: 'active' | 'degraded' | 'unsupported', details: string): void {
     this.engine.setCapability(id, state, details)
   }
 

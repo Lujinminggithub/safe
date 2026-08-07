@@ -1,4 +1,4 @@
-import { EDR_SCHEMA_VERSION, type EdrBoundedValue, type EdrCapability, type EdrFinding, type EdrIncident, type EdrObservation, type EdrPolicy, type EdrResponseAction, type EdrResponseRecord, type EdrResponseRequest } from './edr_types'
+import { EDR_SCHEMA_VERSION, type EdrBoundedValue, type EdrCapability, type EdrCapabilityId, type EdrFinding, type EdrIncident, type EdrObservation, type EdrPolicy, type EdrResponseAction, type EdrResponseRecord, type EdrResponseRequest } from './edr_types'
 import { EdrResponseStore } from './edr_response_store'
 
 export interface EdrResponseDependencies {
@@ -14,7 +14,7 @@ export interface EdrResponseDependencies {
   deadlineMs?: number
 }
 
-const CAPABILITIES: Partial<Record<EdrResponseAction, string>> = {
+const CAPABILITIES: Partial<Record<EdrResponseAction, EdrCapabilityId>> = {
   suspend_process_tree: 'process_response',
   terminate_process_tree: 'process_response',
   isolate_network: 'network_isolation',

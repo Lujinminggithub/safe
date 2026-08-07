@@ -1,4 +1,4 @@
-import type { EdrResponse, EdrResponseAction, EdrRuleFailureMode, EdrRuleMode, EdrSeverity } from './edr_types'
+import type { EdrCapabilityId, EdrResponse, EdrResponseAction, EdrRuleFailureMode, EdrRuleMode, EdrSeverity } from './edr_types'
 
 export interface EdrRuleDefinition {
   id: string
@@ -11,7 +11,7 @@ export interface EdrRuleDefinition {
   defaultMode: EdrRuleMode
   defaultResponse: EdrResponse
   defaultFailureMode: EdrRuleFailureMode
-  requiredCapabilities: string[]
+  requiredCapabilities: EdrCapabilityId[]
   authorizedActions: EdrResponseAction[]
   attackTechniques: string[]
   requiredEvidence: string[]

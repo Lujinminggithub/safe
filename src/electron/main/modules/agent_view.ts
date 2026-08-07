@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { isIP } from 'node:net'
 import { win32 } from 'node:path'
+import { EDR_CAPABILITY_IDS } from './edr_types'
 
 export type AgentUserState =
   | 'protected'
@@ -78,13 +79,7 @@ const INTERNAL_MARKER = /rule\s*id|evidence|att&ck|\bt\d{4}(?:\.\d{3})?\b|policy
 const CONTROL_CHARACTER = /[\u0000-\u001f\u007f-\u009f]/u
 const APPLICATION_NAME = /^[\p{L}\p{N} ._()+-]+$/u
 const GENERAL_TARGET = /^[\p{L}\p{N} ._()+-]+$/u
-const INTERNAL_CAPABILITY_IDS = new Set([
-  'process_snapshot', 'file_sensor', 'network_sensor', 'process_handle_sensor', 'image_load_sensor',
-  'scheduled_task_sensor', 'wmi_sensor', 'account_sensor', 'amsi_sensor', 'local_persistence_sensors',
-  'signed_persistence_baseline', 'event_transport', 'process_response', 'file_quarantine',
-  'network_isolation', 'persistence_recovery', 'response_store', 'finding_store', 'policy_store',
-  'incident_store', 'event_reorder_buffer', 'command_line_sensor', 'event_store',
-])
+const INTERNAL_CAPABILITY_IDS: ReadonlySet<string> = new Set(EDR_CAPABILITY_IDS)
 
 function containsInternalIdentifier(value: string): boolean {
   if (INTERNAL_MARKER.test(value)) return true

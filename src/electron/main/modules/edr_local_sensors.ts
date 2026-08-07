@@ -1,4 +1,4 @@
-import { EDR_SCHEMA_VERSION, type EdrCapabilityState, type EdrObservation, type EdrObservationType } from './edr_types'
+import { EDR_SCHEMA_VERSION, type EdrCapabilityId, type EdrCapabilityState, type EdrObservation, type EdrObservationType } from './edr_types'
 import type { EdrBaselineFamily, EdrBaselineItem, EdrPersistenceBaseline } from './edr_signed_baseline'
 
 const MAX_ITEMS_PER_SECTION = 4096
@@ -60,7 +60,7 @@ export interface EdrLocalSensorSnapshot {
 
 export interface EdrLocalSensorsOptions {
   capture: () => Promise<EdrLocalSensorSnapshot> | EdrLocalSensorSnapshot
-  setCapability: (id: string, state: EdrCapabilityState, details: string) => void
+  setCapability: (id: EdrCapabilityId, state: EdrCapabilityState, details: string) => void
   resolveProcessKey?: (pid: number, timestampMs: number) => string | null
   baselineStore?: {
     load: () => EdrPersistenceBaseline | undefined
@@ -71,7 +71,7 @@ export interface EdrLocalSensorsOptions {
 }
 
 interface SectionDefinition<T extends { id: string }> {
-  capabilityId: string
+  capabilityId: EdrCapabilityId
   observationType: EdrObservationType
   attributionProvider?: EdrLocalAttribution['provider']
   sanitize: (item: T) => T | null

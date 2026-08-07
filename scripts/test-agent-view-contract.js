@@ -10,7 +10,7 @@ const moduleRoot = join(electronRoot, 'main', 'modules')
 const compiler = join(electronRoot, 'node_modules', 'typescript', 'bin', 'tsc')
 
 function compile(outputRoot) {
-  const sources = ['agent_view.ts', 'edr_types.ts', 'broker_protocol.ts']
+  const sources = ['agent_view.ts', 'edr_types.ts', 'edr_rule_catalog.ts', 'broker_protocol.ts']
     .map((name) => join(moduleRoot, name))
   const result = spawnSync(process.execPath, [compiler,
     '--target', 'ES2022', '--module', 'commonjs', '--moduleResolution', 'node',
@@ -56,6 +56,37 @@ function main() {
   try {
     compile(outputRoot)
     const view = require(join(outputRoot, 'agent_view.js'))
+    const { EDR_CAPABILITY_IDS } = require(join(outputRoot, 'edr_types.js'))
+    const { EDR_RULE_CATALOG } = require(join(outputRoot, 'edr_rule_catalog.js'))
+
+    assert(Array.isArray(EDR_CAPABILITY_IDS), 'shared EDR capability IDs are unavailable')
+    assert(EDR_CAPABILITY_IDS.includes('registry_sensor'), 'registry_sensor missing from shared capability IDs')
+    assert.equal(new Set(EDR_CAPABILITY_IDS).size, EDR_CAPABILITY_IDS.length,
+      'shared EDR capability IDs contain duplicates')
+    for (const capabilityId of EDR_CAPABILITY_IDS) {
+      for (const [processName, target] of [
+        [`${capabilityId}.exe`, 'baidu.com'],
+        ['safe.exe', capabilityId],
+      ]) {
+        const mapped = view.mapFindingToUserEvent(finding({ processName, target }))
+        assert(mapped)
+        assert(!JSON.stringify(mapped).includes(capabilityId), `${capabilityId} leaked through user event`)
+      }
+    }
+    const capabilitySet = new Set(EDR_CAPABILITY_IDS)
+    for (const rule of EDR_RULE_CATALOG) {
+      for (const capabilityId of rule.requiredCapabilities) {
+        assert(capabilitySet.has(capabilityId), `${rule.id} requires undeclared capability ${capabilityId}`)
+      }
+    }
+    for (const sourceName of ['edr_runtime.ts', 'system_broker.ts', 'edr_local_sensors.ts']) {
+      const source = readFileSync(join(moduleRoot, sourceName), 'utf8')
+      const literals = [...source.matchAll(/setCapability\(\s*'([a-z][a-z0-9_]+)'/gu)]
+        .map((match) => match[1])
+      for (const capabilityId of literals) {
+        assert(capabilitySet.has(capabilityId), `${sourceName} sets undeclared capability ${capabilityId}`)
+      }
+    }
 
     const original = finding()
     const snapshot = structuredClone(original)

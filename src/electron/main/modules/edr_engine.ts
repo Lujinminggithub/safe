@@ -1,6 +1,7 @@
 import {
   EDR_SCHEMA_VERSION,
   type EdrCapability,
+  type EdrCapabilityId,
   type EdrFinding,
   type EdrObservation,
   type EdrPolicy,
@@ -379,7 +380,7 @@ export class EdrEngine {
     }
   }
 
-  setCapability(id: string, state: EdrCapability['state'], details: string, observedAtMs = Date.now()): void {
+  setCapability(id: EdrCapabilityId, state: EdrCapability['state'], details: string, observedAtMs = Date.now()): void {
     this.updateCapability(id, state, details, observedAtMs)
   }
 
@@ -434,7 +435,7 @@ export class EdrEngine {
     }
   }
 
-  private updateCapability(id: string, state: EdrCapability['state'], details: string, observedAtMs: number): void {
+  private updateCapability(id: EdrCapabilityId, state: EdrCapability['state'], details: string, observedAtMs: number): void {
     const capability = this.capabilities.find((item) => item.id === id)
     if (capability) Object.assign(capability, { state, details, lastUpdatedMs: observedAtMs })
     else this.capabilities.push({ id, name: id, state, details, lastUpdatedMs: observedAtMs })
