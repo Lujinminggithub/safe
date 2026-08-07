@@ -29,6 +29,7 @@ export class EdrRuntime {
   private changesSinceCheckpoint = 0
   private lastCheckpointMs = 0
   private readonly pendingObservations: Array<{ observation: EdrObservation; eventSequence: string }> = []
+  private readonly persistenceActors: Array<{ timestampMs: number; processKey: string; target: string; valueName: string }> = []
 
   constructor(private readonly options: EdrRuntimeOptions) {
     const storageRoot = options.storageRoot || join(process.env.ProgramData || 'C:\\ProgramData', 'PersonalSafer', 'edr')
@@ -129,11 +130,13 @@ export class EdrRuntime {
       schemaVersion: EDR_SCHEMA_VERSION,
       type: 'network_connect',
       timestampMs: this.eventTime(event),
+      processKey: typeof event.processKey === 'string' ? event.processKey : undefined,
       pid: Number(event.processId || event.pid) || 0,
       processName: String(event.processName || 'unknown'),
       target: host ? `${host}${port ? `:${port}` : ''}` : String(event.url || ''),
       action: String(event.action || ''),
-      details: { sourceType: event.type, url: event.url || '', protocol: event.protocol || 0, remoteAddress: event.remoteAddress || '' },
+      details: { sourceType: event.type, url: event.url || '', protocol: event.protocol || 0,
+        remoteAddress: event.remoteAddress || '', remotePort: port },
     })
   }
 
@@ -175,6 +178,7 @@ export class EdrRuntime {
     const imagePath = String(this.transportRecord(event, 'image_path')?.value || '')
     const commandLineRecord = this.transportRecord(event, 'command_line')
     const commandLine = typeof commandLineRecord?.value === 'string' ? commandLineRecord.value : ''
+    const commandTokens = commandLine ? inspectScriptCommandLine(commandLine).tokens.slice(0, 128) : []
     if (type === 'process_start') {
       this.kernelProcessLifecycleActive = true
       const node = this.engine.observeProcessStart({
@@ -198,7 +202,7 @@ export class EdrRuntime {
         pid: node.pid,
         processName: node.processName,
         path: node.imagePath,
-        details: { ...this.transportDetails(event), ...(commandLine ? { commandLine } : {}) },
+        details: { ...this.transportDetails(event), ...(commandLine ? { commandLine, commandTokens } : {}) },
       })
       findings.push(...this.replayPendingObservations(node))
       return findings
@@ -392,6 +396,32 @@ export class EdrRuntime {
     return this.engine.resolveProcessKey({ schemaVersion: EDR_SCHEMA_VERSION, type: 'process_start', pid, timestampMs })
   }
 
+  resolvePersistenceActor(id: string, family: string, timestampMs: number): string | null {
+    const normalizedId = String(id || '').toLowerCase()
+    const identity = normalizedId.includes(':') ? normalizedId.slice(normalizedId.indexOf(':') + 1) : normalizedId
+    if (!identity || identity === '__family__') return null
+    const familyHints: Record<string, string[]> = {
+      service: ['\\services\\'], driver: ['\\services\\'],
+      autorun: ['\\currentversion\\run'], com: ['\\classes\\clsid\\'],
+      office_addin: ['\\office\\', '\\addins\\'],
+      browser_extension: ['\\chrome\\', '\\edge\\', '\\firefox\\', '\\extensions\\'],
+      firewall_rule: ['\\firewallpolicy\\firewallrules'],
+    }
+    const hints = familyHints[family] || []
+    const minimum = timestampMs - 120_000
+    for (let index = this.persistenceActors.length - 1; index >= 0; --index) {
+      const actor = this.persistenceActors[index]
+      if (actor.timestampMs > timestampMs + 5_000 || actor.timestampMs < minimum) continue
+      const familyMatches = family === 'office_addin'
+        ? hints.every((hint) => actor.target.includes(hint))
+        : hints.some((hint) => actor.target.includes(hint))
+      if (hints.length && !familyMatches) continue
+      const identityTokens = identity.split(':').filter((value) => value && !['hklm-run', 'hklm-runonce'].includes(value))
+      if (identityTokens.some((token) => actor.target.includes(token) || actor.valueName === token)) return actor.processKey
+    }
+    return null
+  }
+
   setPolicy(policy: EdrPolicy): EdrPolicy {
     const current = this.engine.getPolicy()
     if (policy?.policyGeneration < current.policyGeneration) throw new Error('EDR_POLICY_ROLLBACK_REJECTED')
@@ -443,11 +473,24 @@ export class EdrRuntime {
       return findings
     }
     const sequence = this.persistObservation(observation)
+    if (observation.type === 'registry_change') this.rememberPersistenceActor(observation)
     const produced = this.engine.ingest(observation)
     this.attachEventSequence(produced, sequence)
     findings.push(...produced)
     this.persist(findings)
     return findings
+  }
+
+  private rememberPersistenceActor(observation: EdrObservation): void {
+    const processKey = observation.processKey || this.engine.resolveProcessKey(observation)
+    const target = String(observation.target || observation.path || '').replace(/\//g, '\\').toLowerCase().slice(0, 2048)
+    if (!processKey || !target) return
+    const valueName = String(observation.details?.registryValueName || observation.details?.valueName || '').toLowerCase().slice(0, 512)
+    this.persistenceActors.push({ timestampMs: observation.timestampMs, processKey, target, valueName })
+    const cutoff = observation.timestampMs - 120_000
+    while (this.persistenceActors.length > 2048 || (this.persistenceActors[0]?.timestampMs || 0) < cutoff) {
+      this.persistenceActors.shift()
+    }
   }
 
   private replayPendingObservations(node: EdrProcessNode): EdrFinding[] {
@@ -556,6 +599,7 @@ export class EdrRuntime {
     if (commandLine) {
       const inspection = inspectScriptCommandLine(commandLine)
       delete details.commandLine
+      delete details.commandTokens
       details.commandLineSha256 = createHash('sha256').update(commandLine, 'utf8').digest('hex')
       details.commandTokenCount = inspection.tokens.length
       details.commandExecutionSignals = inspection.executionSignals

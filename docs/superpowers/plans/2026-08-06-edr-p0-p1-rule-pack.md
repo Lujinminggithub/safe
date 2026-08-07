@@ -157,12 +157,12 @@
 - 新建：`scripts/test-edr-p1-host-rules.js`
 
 - [x] 先写计划任务、WMI 永久订阅、DLL 侧载、脚本/宏、浏览器/DPAPI 凭据、账户/组变化和持久化清单漂移的正反例。
-- [ ] Task 关联 action/author/principal/trigger/hidden/actor；WMI 联结 filter/consumer/binding，快照失败不得解释为批量删除。
+- [x] Task 关联 action/author/principal/trigger/hidden/actor；WMI 联结 filter/consumer/binding，快照失败不得解释为批量删除。
 - [x] DLL 规则联合可信宿主、不可信模块、目录来源、publisher 不匹配和已知易受攻击宿主模式。
 - [x] 脚本/宏接收本地 AMSI provider 边界元数据，provider 缺失时显示 unsupported，不能授权阻断。
 - [x] 浏览器/DPAPI 和账户变化按 locally authoritative 范围决定 audit 或 deny；所有 P1 默认 audit。
-- [ ] 签名基线覆盖服务、驱动、autorun、COM、Office add-in、浏览器扩展及防火墙规则，漂移必须关联行为主体。
-- [ ] 提交：`feat(edr): implement p1 host behavior rules`
+- [x] 签名基线覆盖服务、驱动、autorun、COM、Office add-in、浏览器扩展及防火墙规则，漂移必须关联行为主体。
+- [x] 提交：`feat(edr): implement p1 host behavior rules`
 
 ### 任务 9：实现 P1 横向移动、外泄、C2 与批量收集规则族
 
@@ -174,12 +174,12 @@
 - 修改：`src/electron/main/modules/edr_ingestion.ts`
 - 新建：`scripts/test-edr-p1-sequence-rules.js`
 
-- [ ] 先写远程服务/WMI/WinRM/任务/RDP/监听器、敏感读取到归档外泄、C2 周期/新颖度/DoH/QUIC 和批量发现收集测试。
-- [ ] 横向移动在 5 分钟窗口按主体树和远端主机关联多信号，单一管理员 SMB/RDP 保持 audit。
-- [ ] 归档外泄在 10 分钟窗口关联敏感读取、归档创建和浏览器/IM/云盘/外部流，复用 DLP 阻断结果并加入同一 incident。
-- [ ] C2 使用有界本地 destination profile，组合稀有进程、周期、域/IP 新颖度、代理绕过、DoH/QUIC 回退和下载，不依赖云信誉。
-- [ ] 批量发现覆盖凭据、浏览器、SSH、云 token、源码、文档以及主机/域发现命令，随后归档/联网时提升严重度。
-- [ ] 提交：`feat(edr): implement p1 network sequence rules`
+- [x] 先写远程服务/WMI/WinRM/任务/RDP/监听器、敏感读取到归档外泄、C2 周期/新颖度/DoH/QUIC 和批量发现收集测试。
+- [x] 横向移动在 5 分钟窗口按主体树和远端主机关联多信号，单一管理员 SMB/RDP 保持 audit。
+- [x] 归档外泄在 10 分钟窗口关联敏感读取、归档创建和浏览器/IM/云盘/外部流，复用 DLP 阻断结果并加入同一 incident。
+- [x] C2 使用有界本地 destination profile，组合稀有进程、周期、域/IP 新颖度、代理绕过、DoH/QUIC 回退和下载，不依赖云信誉。
+- [x] 批量发现覆盖凭据、浏览器、SSH、云 token、源码、文档以及主机/域发现命令，随后归档/联网时提升严重度。
+- [x] 提交：`feat(edr): implement p1 network sequence rules`
 
 ### 任务 10：将规则 finding 安全接入 Broker 响应协调器
 
@@ -195,10 +195,10 @@
 - [x] 先写端到端失败测试：finding -> incident -> 授权 -> 执行 -> 审计/提示，以及策略代次变化、能力 degraded、PID 复用、自保护、管理旁路缺失和 Broker 重启。
 - [x] 仅 Broker 内部事件链可创建 `rule_engine` 请求；Broker 公共协议和 Renderer preload 不增加任意响应方法。
 - [x] 从进程图冻结最多 256 个、带创建时间的后代目标；执行前原生层再次验证，先 suspend 后 terminate。
-- [ ] 实现 quarantine、持久化 rollback、network isolate/release 和内核 deny 结果适配；失败重试最多 3 次，总 deadline 30 秒。
+- [x] 实现 quarantine、持久化 rollback、network isolate/release 和内核 deny 结果适配；失败重试最多 3 次，总 deadline 30 秒。
 - [x] 同一 finding/action 使用确定性 `responseId`，重复事件和重启不能重复破坏性动作。
 - [x] 所有成功、失败、恢复产生统一右下角提示和审计，包含应用、用户、DOS 路径、规则、目标域名、incident/response ID；限频聚合避免弹窗风暴。
-- [ ] 提交：`feat(edr): connect rule findings to local response coordinator`
+- [x] 提交：`feat(edr): connect rule findings to local response coordinator`
 
 ### 任务 11：实现管理端点解析、隔离恢复和响应闭环
 
@@ -247,11 +247,11 @@
 
 - [ ] 先写 UI/IPC 合同：规则健康、模式、版本、最近 finding/incident/response、缺失能力和降级原因只读展示；DLP/审计页面继续隐藏。
 - [ ] 不暴露删除证据、任意处置、修改例外、关闭自保护或绕过管理端点的 Renderer API。
-- [ ] 为每条 P0/P1 生成正例、反例、例外、传感器降级、策略回滚、响应/恢复断言矩阵。
-- [ ] 运行全部 `scripts/test-edr-*.js`、DLP 回归、主进程/Renderer TypeScript、Vite、node-gyp Release 和内核 Release 构建。
+- [x] 为每条 P0/P1 生成正例、反例、例外、传感器降级、策略回滚、响应/恢复断言矩阵。
+- [x] 运行全部 `scripts/test-edr-*.js`、DLP 回归、主进程/Renderer TypeScript、Vite、node-gyp Release 和内核 Release 构建。
 - [ ] 在隔离 VM 执行 Driver Verifier、进程/注册表/文件/WFP 风暴、Broker 中断、磁盘满、掉电、升级/卸载、Windows Update/Office/浏览器/安装器/开发工具/备份/同步/IM/网盘兼容矩阵。
 - [ ] 记录 callback p50/p95/p99、nonpaged pool、Broker CPU、图内存/万进程、日志写放大和事件丢失；定义压力范围内 critical event loss 必须为零。
-- [ ] 所有未执行真实环境项目明确标为未验收，不能因单元测试通过而提升为默认阻断。
+- [x] 所有未执行真实环境项目明确标为未验收，不能因单元测试通过而提升为默认阻断。
 - [ ] 提交：`docs(edr): record p0 p1 rule validation matrix`
 
 ## 完成标准

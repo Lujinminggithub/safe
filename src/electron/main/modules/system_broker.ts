@@ -17,6 +17,7 @@ import { resolveFileIdentity, resolveProcessIdentity, resolveProcessIdentityForP
 import { EdrRuntime } from './edr_runtime'
 import { EdrIngestion } from './edr_ingestion'
 import { EdrLocalSensors, type EdrLocalSensorSnapshot } from './edr_local_sensors'
+import { EdrSignedBaselineStore } from './edr_signed_baseline'
 import { EdrResponseStore } from './edr_response_store'
 import { EdrResponseCoordinator } from './edr_response_coordinator'
 import { EdrResponseAdapter } from './edr_response_adapter'
@@ -44,6 +45,7 @@ let recoveryStarted = false
 let edrRuntime: EdrRuntime | null = null
 let edrIngestion: EdrIngestion | null = null
 let edrLocalSensors: EdrLocalSensors | null = null
+let edrSignedBaseline: EdrSignedBaselineStore | null = null
 let edrResponseAdapter: EdrResponseAdapter | null = null
 let edrResponseStore: EdrResponseStore | null = null
 let edrRecoveryExecutor: EdrRecoveryExecutor | null = null
@@ -735,7 +737,23 @@ async function executeEdrResponse(record: EdrResponseRecord, signal: AbortSignal
     })) throw new Error('EDR_NETWORK_ISOLATION_FAILED')
     return { success: true, enabled, generation, managementEndpointCount: policy.managementEndpoints.length }
   }
-  if (record.action === 'rollback_persistence') throw new Error('EDR_PERSISTENCE_ROLLBACK_UNSUPPORTED')
+  if (record.action === 'rollback_persistence') {
+    if (!edrRecoveryExecutor) throw new Error('EDR_PERSISTENCE_ROLLBACK_UNAVAILABLE')
+    return edrRecoveryExecutor.rollbackPersistence({
+      responseId: record.responseId,
+      incidentId: record.incidentId,
+      findingId: record.findingId,
+      actorProcessKey: String(record.target.processKey || ''),
+      policyGeneration: record.policyGeneration,
+      targetKind: 'registry',
+      normalizedTarget: String(record.target.sourcePath || record.target.targetDomain || ''),
+      originalType: String(record.target.evidence_originalType || 'registry'),
+      originalValueDigest: String(record.target.evidence_beforeDigest || ''),
+      aclDigest: String(record.target.evidence_aclDigest || ''),
+      trustedBlob: record.target.evidence_trustedBlob === true,
+      encryptedBlobRef: String(record.target.evidence_encryptedBlobRef || ''),
+    })
+  }
   throw new Error('EDR_RESPONSE_ACTION_UNSUPPORTED')
 }
 
@@ -743,7 +761,15 @@ function startEdrResponses(storageRoot: string): void {
   const runtime = requireEdrRuntime()
   edrResponseStore = new EdrResponseStore(join(storageRoot, 'responses'))
   const quarantineRoot = isPackagedRuntime() ? join(brokerQuarantineRoot(), 'Edr') : join(storageRoot, 'quarantine')
-  edrRecoveryExecutor = new EdrRecoveryExecutor({ store: edrResponseStore, quarantineRoot })
+  edrRecoveryExecutor = new EdrRecoveryExecutor({
+    store: edrResponseStore,
+    quarantineRoot,
+    rollbackPersistence: async (input) => {
+      const executor = getAddon()?.edr?.response_executor?.rollbackPersistence
+      if (!executor || !edrSignedBaseline) throw new Error('EDR_PERSISTENCE_ROLLBACK_UNSUPPORTED')
+      return executor({ encryptedBlob: edrSignedBaseline.readRecoveryBlob(input.encryptedBlobRef) })
+    },
+  })
   const coordinator = new EdrResponseCoordinator({
     store: edrResponseStore,
     getPolicy: () => runtime.getPolicy(),
@@ -770,7 +796,11 @@ function startEdrResponses(storageRoot: string): void {
   runtime.setCapability('file_quarantine', 'active', 'Identity-revalidated durable quarantine executor ready')
   runtime.setCapability('network_isolation', addon?.edr?.response_channel?.setNetworkIsolation ? 'active' : 'unsupported',
     addon?.edr?.response_channel?.setNetworkIsolation ? 'Kernel network isolation response channel ready' : 'Kernel network isolation unavailable')
-  runtime.setCapability('persistence_recovery', 'unsupported', 'P1 persistence rollback adapter is not installed')
+  runtime.setCapability('persistence_recovery',
+    addon?.edr?.response_executor?.rollbackPersistence && edrSignedBaseline ? 'active' : 'unsupported',
+    addon?.edr?.response_executor?.rollbackPersistence && edrSignedBaseline
+      ? 'Native DPAPI-bound persistence value and ACL rollback adapter ready; full-key deletion requires a complete subtree snapshot'
+      : 'Native persistence rollback unavailable')
   const health = edrResponseStore.health()
   runtime.setCapability('response_store', health.state, health.details)
 }
@@ -789,6 +819,19 @@ function startEdrRuntime(storageRoot?: string): void {
     fileIdentityResolver: (path) => resolveFileIdentity(path),
   })
   const responseRoot = storageRoot || join(process.env.ProgramData || 'C:\\ProgramData', 'PersonalSafer', 'edr')
+  const localSensorAddon = getAddon()?.edr?.local_sensor
+  try {
+    edrSignedBaseline = localSensorAddon?.sealBaselineKey && localSensorAddon?.unsealBaselineKey
+      ? new EdrSignedBaselineStore(join(responseRoot, 'signed-baseline'), {
+        sealKey: (value) => Buffer.from(localSensorAddon.sealBaselineKey(value)).toString('base64'),
+        unsealKey: (value) => Buffer.from(localSensorAddon.unsealBaselineKey(Buffer.from(value, 'base64'))),
+      })
+      : null
+  } catch (error: any) {
+    edrSignedBaseline = null
+    edrRuntime.setCapability('signed_persistence_baseline', 'degraded',
+      `Signed baseline initialization failed without stopping the broker: ${error?.message || String(error)}`)
+  }
   startEdrResponses(responseRoot)
   edrRuntime.setCapability('event_transport', 'unsupported', 'Waiting for the EDR V2 driver transport')
   edrRuntime.start()
@@ -796,13 +839,20 @@ function startEdrRuntime(storageRoot?: string): void {
     tasks: { state: 'unsupported', details, items: [] },
     wmi: { state: 'unsupported', details, items: [] },
     accounts: { state: 'unsupported', details, items: [] },
+    persistence: { state: 'unsupported', details, items: [] },
   })
   edrLocalSensors = new EdrLocalSensors({
     capture: async () => {
       const capture = getAddon()?.edr?.local_sensor?.captureSnapshot
-      return capture ? capture() : unsupportedSnapshot('EDR native local sensor is unavailable')
+      return capture
+        ? capture({ includeRecoveryBlobs: !edrSignedBaseline?.load() })
+        : unsupportedSnapshot('EDR native local sensor is unavailable')
     },
     setCapability: (id, state, details) => edrRuntime?.setCapability(id, state, details),
+    resolveProcessKey: (pid, timestampMs) => edrRuntime?.resolveProcessKey(pid, timestampMs) || null,
+    baselineStore: edrSignedBaseline || undefined,
+    resolvePersistenceActor: (id, family, timestampMs) =>
+      edrRuntime?.resolvePersistenceActor(id, family, timestampMs) || null,
   })
   edrLocalSensors.start((observations) => {
     const runtime = edrRuntime

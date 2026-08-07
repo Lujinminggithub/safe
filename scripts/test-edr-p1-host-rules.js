@@ -29,9 +29,13 @@ function main() {
       lastSeenMs: 10_000, exitTimeMs: null, identity: { signatureTrusted: false, publisher: 'Unknown' } }
     assert(inspectP1HostObservation(observation('task_change', { details: { action: 'C:\\Users\\A\\run.exe', principal: 'SYSTEM', trigger: 'boot', hidden: true } }), actor)
       .some((item) => item.ruleId === 'EDR-TASK-001'))
+    assert.equal(inspectP1HostObservation(observation('task_change', { details: { action: 'C:\\Users\\A\\run.exe', principal: 'SYSTEM', trigger: 'boot', hidden: true } }), undefined).length, 0,
+      'task persistence was attributed without a verified actor instance')
     assert.equal(inspectP1HostObservation(observation('task_change', { details: { action: 'C:\\Windows\\System32\\defrag.exe', principal: 'SYSTEM', trigger: 'weekly', hidden: false } }), actor).length, 0)
     assert(inspectP1HostObservation(observation('wmi_activity', { details: { filterId: 'f', consumerId: 'c', bindingId: 'b' } }), actor)
       .some((item) => item.ruleId === 'EDR-WMI-001'))
+    assert.equal(inspectP1HostObservation(observation('wmi_activity', { details: { filterId: 'f', consumerId: 'c', bindingId: 'b' } }), undefined).length, 0,
+      'WMI subscription was attributed without a verified actor instance')
     assert.equal(inspectP1HostObservation(observation('wmi_activity', { details: { filterId: 'f' } }), actor).length, 0)
     assert(inspectP1HostObservation(observation('image_load', { path: 'C:\\Users\\A\\AppData\\Local\\Temp\\bad.dll',
       details: { imageIdentity: { signatureTrusted: false, publisher: 'Unknown' }, hostIdentity: { signatureTrusted: true, publisher: 'Microsoft Corporation' } } }), actor)

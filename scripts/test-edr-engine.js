@@ -147,6 +147,12 @@ function main() {
       direction: 'outbound',
       details: { classification: 'Restricted' },
     })
+    rules.ingest({ schemaVersion: 1, type: 'file_read', timestampMs: 8_020, processKey: '600:6000', pid: 600,
+      path: 'C:\\Users\\Alice\\Documents\\secret.docx', details: { classification: 'Restricted' } })
+    rules.ingest({ schemaVersion: 1, type: 'file_read', timestampMs: 8_030, processKey: '600:6000', pid: 600,
+      path: 'C:\\Users\\Alice\\Documents\\finance.xlsx', details: { matches: ['secret'] } })
+    rules.ingest({ schemaVersion: 1, type: 'file_write', timestampMs: 8_040, processKey: '600:6000', pid: 600,
+      path: 'C:\\Users\\Alice\\AppData\\Local\\Temp\\bundle.zip' })
     findings = rules.ingest({
       schemaVersion: 1,
       type: 'network_connect',
@@ -162,6 +168,30 @@ function main() {
     assert(!findings.some((item) => item.ruleId === 'EDR-EXFIL-001' || item.ruleId === 'EDR-C2-001'), 'loopback traffic was classified as external')
     findings = rules.ingest({ schemaVersion: 1, type: 'network_connect', timestampMs: 8_160, processKey: '600:6000', pid: 600, target: 'files.corp.example.com:443', details: { remoteAddress: '10.20.30.40' } })
     assert(!findings.some((item) => item.ruleId === 'EDR-EXFIL-001' || item.ruleId === 'EDR-C2-001'), 'private remote IP behind an SNI name was classified as external')
+
+    const treeBoundary = new EdrEngine({ policy })
+    treeBoundary.reconcileProcesses([
+      { pid: 100, parentPid: 1, createTimeMs: 100, imagePath: 'C:\\Windows\\explorer.exe', processName: 'explorer.exe', available: true },
+      { pid: 101, parentPid: 100, createTimeMs: 200, imagePath: 'C:\\Tools\\collector.exe', processName: 'collector.exe', available: true },
+      { pid: 102, parentPid: 101, createTimeMs: 300, imagePath: 'C:\\Tools\\reader.exe', processName: 'reader.exe', available: true },
+      { pid: 103, parentPid: 101, createTimeMs: 400, imagePath: 'C:\\Tools\\archiver.exe', processName: 'archiver.exe', available: true },
+      { pid: 104, parentPid: 101, createTimeMs: 500, imagePath: 'C:\\Tools\\sender.exe', processName: 'sender.exe', available: true },
+      { pid: 105, parentPid: 100, createTimeMs: 600, imagePath: 'C:\\Program Files\\Browser\\browser.exe', processName: 'browser.exe', available: true },
+    ], 1_000)
+    treeBoundary.ingest({ schemaVersion: 1, type: 'file_read', timestampMs: 2_000, processKey: '102:300', pid: 102,
+      path: 'C:\\Data\\one.docx', details: { classification: 'Restricted' } })
+    treeBoundary.ingest({ schemaVersion: 1, type: 'file_read', timestampMs: 2_100, processKey: '102:300', pid: 102,
+      path: 'C:\\Data\\two.xlsx', details: { matches: ['secret'] } })
+    treeBoundary.ingest({ schemaVersion: 1, type: 'file_write', timestampMs: 2_200, processKey: '103:400', pid: 103,
+      path: 'C:\\Temp\\bundle.zip' })
+    findings = treeBoundary.ingest({ schemaVersion: 1, type: 'network_connect', timestampMs: 2_300,
+      processKey: '105:600', pid: 105, target: '203.0.113.50:443' })
+    assert(!findings.some((item) => item.ruleId === 'EDR-EXFIL-001'),
+      'unrelated applications under explorer shared actor-tree sequence state')
+    findings = treeBoundary.ingest({ schemaVersion: 1, type: 'network_connect', timestampMs: 2_400,
+      processKey: '104:500', pid: 104, target: '203.0.113.51:443' })
+    assert(findings.some((item) => item.ruleId === 'EDR-EXFIL-001'),
+      'bounded descendants of one initiating process did not share actor-tree sequence state')
 
     const inbound = new EdrEngine({ policy })
     inbound.reconcileProcesses([{ pid: 601, parentPid: 1, createTimeMs: 6010, imagePath: 'C:\\Users\\Alice\\Downloads\\in.exe', processName: 'in.exe', available: true }], 6_010)

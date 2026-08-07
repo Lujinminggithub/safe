@@ -59,6 +59,7 @@
             ,"-lnetapi32.lib"
             ,"-lole32.lib"
             ,"-loleaut32.lib"
+            ,"-lwevtapi.lib"
           ],
           "msvs_settings": {
             "VCCLCompilerTool": {

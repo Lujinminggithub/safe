@@ -20,6 +20,12 @@ assert(text.includes('kMaxDeadlineMs = 10000'), 'response deadline is not bounde
 assert(text.includes('SuspendThread') && text.includes('ResumeThread'), 'transactional thread suspension is missing')
 assert(text.includes('TerminateProcess'), 'guarded termination is missing')
 assert(text.includes('QueryFullProcessImageNameW'), 'PersonalSafer process self-protection is missing')
+for (const token of ['rollbackPersistence', 'CryptUnprotectData', 'RegSetValueExW', 'RegSetKeySecurity',
+  'AllowedPersistencePath', 'EDR_PERSISTENCE_POST_VERIFY_FAILED']) {
+  assert(text.includes(token), `native persistence rollback is missing ${token}`)
+}
+assert(text.includes('RegOpenKeyExW(HKEY_LOCAL_MACHINE'), 'rollback may recreate a deleted persistence key from a partial snapshot')
+assert(!text.includes('RegCreateKeyExW(HKEY_LOCAL_MACHINE'), 'rollback silently recreates a partial persistence key')
 assert(readFileSync(binding, 'utf8').includes('src/edr/response_executor.cpp'), 'response executor is absent from native build')
 assert(readFileSync(entry, 'utf8').includes('InitEdrResponseExecutorAddon'), 'response executor is absent from addon registry')
 const loaderText = readFileSync(loader, 'utf8')
@@ -36,6 +42,10 @@ async function main() {
     const addon = require(addonPath)
     const execute = addon.edr?.response_executor?.executeProcessAction
     assert.equal(typeof execute, 'function', 'built addon is stale')
+    assert.equal(typeof addon.edr?.response_executor?.rollbackPersistence, 'function',
+      'built addon is stale: persistence rollback export is missing')
+    await assert.rejects(() => addon.edr.response_executor.rollbackPersistence({ encryptedBlob: Buffer.from('invalid') }),
+      /EDR_PERSISTENCE_BLOB_INVALID/)
     const self = addon.edr.process_sensor.enumerateProcesses().find((item) => item.pid === process.pid)
     assert(self?.createTimeMs > 0, 'current process identity was unavailable for self-protection smoke')
     const protectedResult = await execute({ action: 'terminate', targets: [{ pid: process.pid, createTimeMs: self.createTimeMs }], deadlineMs: 1000 })

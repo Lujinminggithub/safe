@@ -51,6 +51,7 @@ export class EdrResponseAdapter {
     const actions = (finding.ruleId === 'EDR-RANSOM-001' ? RANSOMWARE_ACTION_ORDER : ACTION_ORDER)
       .filter((action) => rule.authorizedActions.includes(action) && authorization.actions.includes(action))
       .filter((action) => action !== 'isolate_network' || policy.managementEndpoints.length > 0)
+      .filter((action) => action !== 'rollback_persistence' || finding.evidence.rollbackSupported === true)
     const records: EdrResponseRecord[] = []
     for (const action of actions) {
       const request = this.request(policy, incident, finding, targets, action)

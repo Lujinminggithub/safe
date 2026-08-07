@@ -77,6 +77,12 @@ async function main() {
       fileName: 'C:\\Users\\Alice\\secret.docx', action: 'blocked', direction: 'outbound', timestampMs: 11_000,
       details: { classification: 'Restricted' },
     })
+    runtime.ingestFileEvent({ type: 'file_read', processId: 900, processName: 'payload.exe',
+      fileName: 'C:\\Users\\Alice\\secret.docx', timestampMs: 11_010, details: { classification: 'Restricted' } })
+    runtime.ingestFileEvent({ type: 'file_read', processId: 900, processName: 'payload.exe',
+      fileName: 'C:\\Users\\Alice\\finance.xlsx', timestampMs: 11_020, details: { matches: ['secret'] } })
+    runtime.ingestFileEvent({ type: 'file_write', processId: 900, processName: 'payload.exe',
+      fileName: 'C:\\Users\\Alice\\bundle.zip', timestampMs: 11_030 })
     const networkFindings = runtime.ingestNetEvent({
       type: 'network_connect', processId: 900, processName: 'payload.exe',
       remoteAddress: '203.0.113.8', remotePort: 443, timestampMs: 11_100,
@@ -228,6 +234,17 @@ async function main() {
     assert(scriptEffect.some((item) => item.ruleId === 'EDR-PROC-003'), 'kernel command-line record did not feed the script-chain rule')
     assert(kernelRuntime.getStatus().capabilities.some((item) => item.id === 'command_line_sensor' && item.state === 'active'),
       'validated command-line sensor was not marked active')
+    kernelRuntime.ingestTransportEvent(transportEvent(1, 780, 62_000, 51n, [
+      actorRecord(780, 62_000),
+      { type: 2, flags: 0, kind: 'image_path', value: 'C:\\Windows\\System32\\cmd.exe' },
+      { type: 3, flags: 0, kind: 'command_line', value: 'cmd.exe /c psexec \\\\10.0.0.8 whoami' },
+    ]))
+    const lateralFromTransport = kernelRuntime.ingestTransportEvent(transportEvent(7, 780, 62_000, 52n, [
+      actorRecord(780, 62_000),
+      { type: 8, flags: 0, kind: 'network_endpoint', remoteAddress: '10.0.0.8', remotePort: 445, direction: 2 },
+    ]))
+    assert(lateralFromTransport.some((item) => item.ruleId === 'EDR-LATERAL-001'),
+      'bounded kernel command line did not produce command tokens for the P1 sequence rules')
     const blockedDriver = transportEvent(3, 778, 60_000, 6n, [
       actorRecord(778, 60_000),
       { type: 2, flags: 0, kind: 'image_path', value: 'C:\\Users\\Alice\\Downloads\\vulnerable.sys' },
@@ -250,6 +267,24 @@ async function main() {
     const registryFindings = kernelRuntime.ingestTransportEvent(registryEvent)
     assert(registryFindings.some((item) => item.ruleId === 'EDR-PERSIST-002' && item.mode === 'block'),
       'bounded registry payload did not feed the persistence rule')
+    kernelRuntime.ingestFileEvent({
+      type: 'registry_change', processId: 778, processKey: '778:60000', processName: 'powershell.exe',
+      target: 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\EvilSvc', timestampMs: 61_000,
+      details: { valueName: 'ImagePath' },
+    })
+    assert.equal(kernelRuntime.resolvePersistenceActor('service:EvilSvc', 'service', 61_500), '778:60000',
+      'recent registry actor was not associated with the signed service baseline drift')
+    assert.equal(kernelRuntime.resolvePersistenceActor('service:EvilSvc', 'service', 200_000), null,
+      'stale registry actor was associated with persistence drift')
+    assert.equal(kernelRuntime.resolvePersistenceActor('service:OtherSvc', 'service', 61_500), null,
+      'unrelated registry actor was associated with persistence drift')
+    kernelRuntime.ingestFileEvent({
+      type: 'registry_change', processId: 778, processKey: '778:60000', processName: 'powershell.exe',
+      target: 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run', timestampMs: 61_100,
+      details: { registryValueName: 'EvilRun' },
+    })
+    assert.equal(kernelRuntime.resolvePersistenceActor('autorun:hklm-run:EvilRun', 'autorun', 61_500), '778:60000',
+      'registry value name was not associated with autorun baseline drift')
     const mismatchedActor = actorRecord(777, 50_000)
     mismatchedActor.parentProcessId = 99
     assert.equal(kernelRuntime.ingestTransportEvent(transportEvent(3, 777, 50_000, 7n, [mismatchedActor])).length, 0,
@@ -261,6 +296,12 @@ async function main() {
       action: 'blocked', direction: 'outbound', timestampMs: 70_010,
       details: { classification: 'Restricted' },
     }).length, 0, 'orphan file event should wait for its authoritative process instance')
+    kernelRuntime.ingestFileEvent({ type: 'file_read', processId: 779, processName: 'short.exe',
+      fileName: 'C:\\Users\\Alice\\one.docx', timestampMs: 70_011, details: { classification: 'Restricted' } })
+    kernelRuntime.ingestFileEvent({ type: 'file_read', processId: 779, processName: 'short.exe',
+      fileName: 'C:\\Users\\Alice\\two.xlsx', timestampMs: 70_012, details: { matches: ['secret'] } })
+    kernelRuntime.ingestFileEvent({ type: 'file_write', processId: 779, processName: 'short.exe',
+      fileName: 'C:\\Users\\Alice\\bundle.zip', timestampMs: 70_013 })
     kernelRuntime.ingestTransportEvent(transportEvent(1, 779, 70_000, 8n, [
       actorRecord(779, 70_000),
       { type: 2, flags: 0, kind: 'image_path', value: 'C:\\Users\\Alice\\AppData\\Local\\Temp\\short.exe' },

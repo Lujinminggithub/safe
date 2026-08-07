@@ -36,7 +36,7 @@ export function inspectP1HostObservation(
   actor?: EdrProcessNode,
 ): EdrP1HostRuleMatch[] {
   const details = object(observation.details)
-  if (observation.type === 'task_change' && changed(observation)) {
+  if (observation.type === 'task_change' && changed(observation) && actor) {
     const action = String(details.action || '')
     const privileged = /^(system|localsystem|nt authority\\system)$/i.test(String(details.principal || ''))
     const suspiciousAction = USER_WRITABLE.test(action.replace(/\//g, '\\')) ||
@@ -49,7 +49,7 @@ export function inspectP1HostObservation(
       } }]
     }
   }
-  if (observation.type === 'wmi_activity' && changed(observation) &&
+  if (observation.type === 'wmi_activity' && changed(observation) && actor &&
       details.filterId && details.consumerId && details.bindingId) {
     return [{ ruleId: 'EDR-WMI-001', target: observation.target || '', evidence: {
       filter: String(details.filterId), consumer: String(details.consumerId), binding: String(details.bindingId),
@@ -105,6 +105,11 @@ export function inspectP1HostObservation(
       inventoryFamily: String(details.inventoryFamily), beforeDigest: String(details.beforeDigest),
       afterDigest: String(details.afterDigest), actorProcessKey: actor?.processKey || String(details.actorProcessKey),
       signedBaseline: true,
+      encryptedBlobRef: String(details.encryptedBlobRef || ''),
+      trustedBlob: details.trustedBlob === true,
+      rollbackSupported: details.rollbackSupported === true,
+      aclDigest: String(details.aclDigest || ''),
+      originalType: String(details.originalType || ''),
     } }]
   }
   return []

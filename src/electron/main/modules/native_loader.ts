@@ -109,7 +109,9 @@ export interface NativeAddon {
   }
   edr?: {
     local_sensor?: {
-      captureSnapshot: () => Promise<EdrLocalSensorSnapshot>
+      captureSnapshot: (options?: { includeRecoveryBlobs?: boolean }) => Promise<EdrLocalSensorSnapshot>
+      sealBaselineKey: (value: Buffer) => Buffer
+      unsealBaselineKey: (value: Buffer) => Buffer
     }
     process_sensor?: {
       enumerateProcesses: () => Array<{
@@ -130,6 +132,11 @@ export interface NativeAddon {
       }) => Promise<{
         success: boolean
         results: Array<{ pid: number; matched: boolean; win32Error: number }>
+      }>
+      rollbackPersistence: (input: { encryptedBlob: Buffer }) => Promise<{
+        success: boolean
+        digest: string
+        win32Error: number
       }>
     }
     response_channel?: {

@@ -23,6 +23,8 @@ async function main() {
   const storageRoot = mkdtempSync(join(tmpdir(), 'personalsafer-edr-response-integration-'))
   try {
     compile()
+    assert(require('fs').readFileSync(sources[4], 'utf8').includes("finding.evidence.rollbackSupported === true"),
+      'response adapter schedules persistence rollback without complete recovery evidence')
     const { createDefaultEdrPolicy } = require(join(outputRoot, 'edr_engine.js'))
     const { EdrResponseStore } = require(join(outputRoot, 'edr_response_store.js'))
     const { EdrResponseCoordinator } = require(join(outputRoot, 'edr_response_coordinator.js'))

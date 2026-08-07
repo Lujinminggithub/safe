@@ -21,6 +21,7 @@ import { inspectPersistenceObservation } from './edr_rules/persistence_rules'
 import { inspectP1HostObservation } from './edr_rules/p1_host_rules'
 import { normalizeRegistryTarget } from './edr_registry_normalizer'
 import { EdrRansomwareInspector } from './edr_rules/ransomware_rules'
+import { EdrP1SequenceInspector } from './edr_rules/p1_sequence_rules'
 
 export interface EdrEngineOptions {
   maxProcesses?: number
@@ -99,7 +100,7 @@ export class EdrEngine {
   private readonly maxFindings: number
   private readonly processes = new Map<string, EdrProcessNode>()
   private readonly findings: EdrFinding[] = []
-  private readonly sensitiveEvidence = new Map<string, { timestampMs: number; path: string }>()
+  private readonly p1SequenceInspector = new EdrP1SequenceInspector()
   private readonly scriptCandidates = new Map<string, EdrScriptCandidate>()
   private readonly serviceTransactions = new Map<string, ServiceRegistryTransaction>()
   private readonly ransomwareInspector = new EdrRansomwareInspector()
@@ -334,32 +335,32 @@ export class EdrEngine {
       this.evaluate(match.ruleId, observation, node, match.target, match.evidence, emitted)
     }
 
-    const hasSensitiveEvidence = Boolean(observation.details?.classification) ||
-      (Array.isArray(observation.details?.matches) && observation.details.matches.length > 0)
-    if (node && observation.type === 'content_scan' && observation.path &&
-        observation.direction?.toLowerCase() === 'outbound' && hasSensitiveEvidence) {
-      this.sensitiveEvidence.set(node.processKey, { timestampMs: observation.timestampMs, path: observation.path })
-    }
-
-    const networkAddress = String(observation.details?.remoteAddress || target)
-    if (node && observation.type === 'network_connect' && this.isExternalTarget(networkAddress)) {
-      const sensitive = this.sensitiveEvidence.get(node.processKey)
-      if (sensitive && observation.timestampMs - sensitive.timestampMs <= 5 * 60_000) {
-        this.evaluate('EDR-EXFIL-001', observation, node, target, {
-          sensitivePath: sensitive.path,
-          networkTarget: target,
-          elapsedMs: observation.timestampMs - sensitive.timestampMs,
-        }, emitted)
-      }
-      if (isUserWritableExecutionPath(node.imagePath) && node.identity?.signatureTrusted !== true) {
-        this.evaluate('EDR-C2-001', observation, node, target, {
-          imagePath: node.imagePath,
-          networkTarget: target,
-        }, emitted)
-      }
+    for (const match of this.p1SequenceInspector.inspect(observation, node, {
+      actorTreeKey: node ? this.actorTreeRoot(node) : '',
+      archiveExfilWindowMs: this.policy.archiveExfilWindowMs,
+      lateralMovementWindowMs: this.policy.lateralMovementWindowMs,
+      c2ObservationWindowMs: this.policy.c2ObservationWindowMs,
+    })) {
+      this.evaluate(match.ruleId, observation, node, match.target, match.evidence, emitted)
     }
 
     return emitted
+  }
+
+  private actorTreeRoot(node: EdrProcessNode): string {
+    const sharedBoundaries = new Set([
+      'explorer.exe', 'userinit.exe', 'winlogon.exe', 'services.exe', 'svchost.exe', 'taskhostw.exe',
+      'system', 'smss.exe', 'wininit.exe',
+    ])
+    let current = node
+    const seen = new Set<string>()
+    for (let depth = 0; depth < 4 && current.parentProcessKey && !seen.has(current.processKey); ++depth) {
+      seen.add(current.processKey)
+      const parent = this.processes.get(current.parentProcessKey)
+      if (!parent || sharedBoundaries.has(parent.processName.toLowerCase())) break
+      current = parent
+    }
+    return current.processKey
   }
 
   getStatus(): EdrStatus {
@@ -707,22 +708,6 @@ export class EdrEngine {
     for (const [key, candidate] of this.scriptCandidates) {
       if (observedAtMs - candidate.timestampMs > this.policy.scriptChainWindowMs) this.scriptCandidates.delete(key)
     }
-  }
-
-  private isExternalTarget(target: string): boolean {
-    let host = target.trim().toLowerCase()
-    try {
-      if (/^[a-z][a-z0-9+.-]*:\/\//i.test(host)) host = new URL(host).hostname.toLowerCase()
-    } catch {}
-    if (host.startsWith('[')) host = host.slice(1, host.indexOf(']'))
-    else if (/^[^:]+:\d+$/.test(host)) host = host.slice(0, host.lastIndexOf(':'))
-    if (!host || host === 'localhost' || host.endsWith('.local') || !host.includes('.') && !host.includes(':')) return false
-    if (host === '::1' || host === '0.0.0.0' || host === '::') return false
-    if (/^10\./.test(host) || /^127\./.test(host) || /^169\.254\./.test(host) || /^192\.168\./.test(host)) return false
-    const private172 = /^172\.(\d+)\./.exec(host)
-    if (private172 && Number(private172[1]) >= 16 && Number(private172[1]) <= 31) return false
-    if (/^(fc|fd|fe8|fe9|fea|feb)/i.test(host.replace(/:/g, ''))) return false
-    return true
   }
 
   private pruneProcesses(): void {
