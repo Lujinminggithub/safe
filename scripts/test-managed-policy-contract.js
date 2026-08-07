@@ -25,7 +25,7 @@ function validEnvelope() {
     issuedAt: '2026-08-07T11:59:00.000Z',
     expiresAt: '2026-08-14T12:00:00.000Z',
     minimumAgentVersion: '2.4.0-rc.1+managed',
-    agent: { nested: { z: 1, a: 2 }, channels: ['stable', 'preview'] },
+    agent: { nested: { z: 1, a: 2, value: 'must-remain' }, channels: ['stable', 'preview'] },
     protection: { enabled: true },
     detections: { rules: ['one', 'two'] },
     responses: { isolate: false },
@@ -42,6 +42,13 @@ function assertRejected(validate, mutate, expectedCode) {
   assert.equal(new Set(errors).size, errors.length, 'validation errors must be deduplicated')
 }
 
+function assertNonJsonRejected(validate, canonicalize, invalidValue) {
+  const envelope = validEnvelope()
+  envelope.agent.invalidValue = invalidValue
+  assert(validate(envelope, nowMs).includes('MANAGED_POLICY_NON_JSON_VALUE'))
+  assert.throws(() => canonicalize(envelope), /MANAGED_POLICY_NON_JSON_VALUE/)
+}
+
 function main() {
   const outputRoot = mkdtempSync(join(tmpdir(), 'personalsafer-managed-policy-'))
   try {
@@ -51,7 +58,7 @@ function main() {
     assert.deepEqual(validateManagedPolicyEnvelope(validEnvelope(), nowMs), [])
 
     const reordered = Object.fromEntries(Object.entries(validEnvelope()).reverse())
-    reordered.agent = { channels: ['stable', 'preview'], nested: { a: 2, z: 1 } }
+    reordered.agent = { channels: ['stable', 'preview'], nested: { a: 2, value: 'must-remain', z: 1 } }
     assert.deepEqual(canonicalManagedPolicyPayload(validEnvelope()), canonicalManagedPolicyPayload(reordered),
       'object key order changed the canonical payload')
 
@@ -67,7 +74,8 @@ function main() {
       'signature.value was included in the canonical payload')
     const parsedPayload = JSON.parse(firstPayload)
     assert.deepEqual(parsedPayload.signature, { algorithm: 'ed25519', keyId: 'key-2026-08' })
-    assert.equal(parsedPayload.agent.nested.z, 1, 'non-signature value properties must remain in the payload')
+    assert.equal(parsedPayload.agent.nested.value, 'must-remain',
+      'nested properties named value must remain in the payload')
 
     assertRejected(validateManagedPolicyEnvelope, (value) => { value.schemaVersion = 2 }, 'MANAGED_POLICY_SCHEMA_VERSION_INVALID')
     assertRejected(validateManagedPolicyEnvelope, (value) => { value.tenantId = '   ' }, 'MANAGED_POLICY_TENANT_ID_INVALID')
@@ -77,6 +85,9 @@ function main() {
     assertRejected(validateManagedPolicyEnvelope, (value) => { value.generation = 0x1_0000_0000 }, 'MANAGED_POLICY_GENERATION_INVALID')
     assertRejected(validateManagedPolicyEnvelope, (value) => { value.generation = 1.5 }, 'MANAGED_POLICY_GENERATION_INVALID')
     assertRejected(validateManagedPolicyEnvelope, (value) => { value.issuedAt = 'not-a-date' }, 'MANAGED_POLICY_ISSUED_AT_INVALID')
+    assertRejected(validateManagedPolicyEnvelope, (value) => { value.issuedAt = '2026-08-07' }, 'MANAGED_POLICY_ISSUED_AT_INVALID')
+    assertRejected(validateManagedPolicyEnvelope, (value) => { value.issuedAt = '2026-02-30T12:00:00.000Z' }, 'MANAGED_POLICY_ISSUED_AT_INVALID')
+    assertRejected(validateManagedPolicyEnvelope, (value) => { value.issuedAt = '2026-08-07t12:00:00.000z' }, 'MANAGED_POLICY_ISSUED_AT_INVALID')
     assertRejected(validateManagedPolicyEnvelope, (value) => { value.issuedAt = '2026-08-07T12:05:00.001Z' }, 'MANAGED_POLICY_ISSUED_AT_IN_FUTURE')
     assertRejected(validateManagedPolicyEnvelope, (value) => { value.expiresAt = 'not-a-date' }, 'MANAGED_POLICY_EXPIRES_AT_INVALID')
     assertRejected(validateManagedPolicyEnvelope, (value) => { value.expiresAt = '2026-08-07T11:59:30.000Z' }, 'MANAGED_POLICY_EXPIRED')
@@ -95,14 +106,66 @@ function main() {
     assertRejected(validateManagedPolicyEnvelope, (value) => { value.signature.value = '' }, 'MANAGED_POLICY_SIGNATURE_VALUE_INVALID')
     assertRejected(validateManagedPolicyEnvelope, (value) => { value.signature.value = 'not base64!' }, 'MANAGED_POLICY_SIGNATURE_VALUE_INVALID')
     assertRejected(validateManagedPolicyEnvelope, (value) => { value.signature.value = 'YQ' }, 'MANAGED_POLICY_SIGNATURE_VALUE_INVALID')
+    assertRejected(validateManagedPolicyEnvelope, (value) => { value.signature.value = 'YQ=' }, 'MANAGED_POLICY_SIGNATURE_VALUE_INVALID')
+    assertRejected(validateManagedPolicyEnvelope, (value) => { value.signature.value = 'YQ==garbage' }, 'MANAGED_POLICY_SIGNATURE_VALUE_INVALID')
     assertRejected(validateManagedPolicyEnvelope, (value) => { value.signature.value = Buffer.alloc(8193).toString('base64') }, 'MANAGED_POLICY_SIGNATURE_VALUE_TOO_LARGE')
-    assertRejected(validateManagedPolicyEnvelope, (value) => { value.agent.payload = 'x'.repeat(4 * 1024 * 1024) }, 'MANAGED_POLICY_ENVELOPE_TOO_LARGE')
+
+    const belowLimit = validEnvelope()
+    belowLimit.agent.payload = '界'.repeat(1_300_000)
+    assert(Buffer.byteLength(JSON.stringify(belowLimit), 'utf8') < 4 * 1024 * 1024)
+    assert.deepEqual(validateManagedPolicyEnvelope(belowLimit, nowMs), [])
+    const aboveLimit = validEnvelope()
+    aboveLimit.agent.payload = '界'.repeat(1_400_000)
+    assert(Buffer.byteLength(JSON.stringify(aboveLimit), 'utf8') > 4 * 1024 * 1024)
+    assert(validateManagedPolicyEnvelope(aboveLimit, nowMs).includes('MANAGED_POLICY_ENVELOPE_TOO_LARGE'))
+
+    for (const invalidValue of [undefined, NaN, Infinity, -Infinity, 1n, () => {}, Symbol('invalid'),
+      new Date(), new Map(), new Set(), Buffer.from('invalid'), new (class Invalid {})()]) {
+      assertNonJsonRejected(validateManagedPolicyEnvelope, canonicalManagedPolicyPayload, invalidValue)
+    }
+    assertNonJsonRejected(validateManagedPolicyEnvelope, canonicalManagedPolicyPayload, { toJSON: () => 'hidden' })
+    assertNonJsonRejected(validateManagedPolicyEnvelope, canonicalManagedPolicyPayload, Object.create({ inherited: true }))
+
+    const throwingGetter = validEnvelope()
+    Object.defineProperty(throwingGetter.agent, 'invalidValue', {
+      enumerable: true,
+      get() { throw new Error('getter must not escape validation') },
+    })
+    assert.deepEqual(validateManagedPolicyEnvelope(throwingGetter, nowMs), ['MANAGED_POLICY_NON_JSON_VALUE'])
+    assert.throws(() => canonicalManagedPolicyPayload(throwingGetter), /MANAGED_POLICY_NON_JSON_VALUE/)
 
     assert.doesNotThrow(() => validateManagedPolicyEnvelope(null, nowMs))
     const cyclic = validEnvelope()
     cyclic.agent.self = cyclic.agent
     assert.doesNotThrow(() => validateManagedPolicyEnvelope(cyclic, nowMs))
-    assert(validateManagedPolicyEnvelope(cyclic, nowMs).includes('MANAGED_POLICY_JSON_INVALID'))
+    assert(validateManagedPolicyEnvelope(cyclic, nowMs).includes('MANAGED_POLICY_NON_JSON_VALUE'))
+    assert.throws(() => canonicalManagedPolicyPayload(cyclic), /MANAGED_POLICY_NON_JSON_VALUE/)
+
+    const multipleErrors = validEnvelope()
+    Object.assign(multipleErrors, {
+      schemaVersion: 2,
+      tenantId: ' ',
+      deviceId: '',
+      generation: 0,
+      issuedAt: 'invalid',
+      expiresAt: 'invalid',
+      minimumAgentVersion: 'bad_version',
+      agent: [],
+    })
+    multipleErrors.signature = { algorithm: 'unknown', keyId: '', value: 'garbage!' }
+    assert.deepEqual(validateManagedPolicyEnvelope(multipleErrors, nowMs), [
+      'MANAGED_POLICY_SCHEMA_VERSION_INVALID',
+      'MANAGED_POLICY_TENANT_ID_INVALID',
+      'MANAGED_POLICY_DEVICE_ID_INVALID',
+      'MANAGED_POLICY_GENERATION_INVALID',
+      'MANAGED_POLICY_ISSUED_AT_INVALID',
+      'MANAGED_POLICY_EXPIRES_AT_INVALID',
+      'MANAGED_POLICY_MINIMUM_AGENT_VERSION_INVALID',
+      'MANAGED_POLICY_AGENT_INVALID',
+      'MANAGED_POLICY_SIGNATURE_ALGORITHM_INVALID',
+      'MANAGED_POLICY_SIGNATURE_KEY_ID_INVALID',
+      'MANAGED_POLICY_SIGNATURE_VALUE_INVALID',
+    ])
 
     process.stdout.write('Managed policy contract passed.\n')
   } finally {

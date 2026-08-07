@@ -1,3 +1,5 @@
+import { isProxy } from 'node:util/types'
+
 export type ManagedSignatureAlgorithm = 'ed25519' | 'rsa-sha256'
 
 export interface ManagedPolicyEnvelope {
@@ -70,25 +72,67 @@ function parseIsoDate(value: unknown): number | null {
   return Number.isFinite(timestamp) ? timestamp : null
 }
 
-function canonicalJson(value: unknown): string | undefined {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value)
-  if (Array.isArray(value)) {
-    return `[${value.map((item) => canonicalJson(item) ?? 'null').join(',')}]`
+function nonJsonValue(): never {
+  throw new Error('MANAGED_POLICY_NON_JSON_VALUE')
+}
+
+function encodeStrictJson(
+  value: unknown,
+  omitSignatureValue: boolean,
+  path: string[],
+  ancestors: Set<object>,
+): string {
+  if (value === null) return 'null'
+  if (typeof value === 'string' || typeof value === 'boolean') return JSON.stringify(value)
+  if (typeof value === 'number') return Number.isFinite(value) ? JSON.stringify(value) : nonJsonValue()
+  if (typeof value !== 'object' || isProxy(value)) return nonJsonValue()
+  if (ancestors.has(value)) return nonJsonValue()
+
+  ancestors.add(value)
+  try {
+    const descriptors = Object.getOwnPropertyDescriptors(value)
+    const ownKeys = Reflect.ownKeys(value)
+    if (Array.isArray(value)) {
+      if (Object.getPrototypeOf(value) !== Array.prototype ||
+          ownKeys.some((key) => key !== 'length' &&
+            (typeof key !== 'string' || !/^(0|[1-9]\d*)$/.test(key) || Number(key) >= value.length))) {
+        return nonJsonValue()
+      }
+      const items: string[] = []
+      for (let index = 0; index < value.length; index++) {
+        const descriptor = descriptors[String(index)]
+        if (!descriptor || !descriptor.enumerable || !('value' in descriptor)) return nonJsonValue()
+        items.push(encodeStrictJson(descriptor.value, omitSignatureValue, [...path, String(index)], ancestors))
+      }
+      return `[${items.join(',')}]`
+    }
+
+    if (!isPlainObject(value) || ownKeys.some((key) => typeof key !== 'string')) return nonJsonValue()
+    const entries: string[] = []
+    for (const key of (ownKeys as string[]).sort()) {
+      const descriptor = descriptors[key]
+      if (!descriptor?.enumerable || !('value' in descriptor)) return nonJsonValue()
+      const encoded = encodeStrictJson(descriptor.value, omitSignatureValue, [...path, key], ancestors)
+      if (!(omitSignatureValue && path.length === 1 && path[0] === 'signature' && key === 'value')) {
+        entries.push(`${JSON.stringify(key)}:${encoded}`)
+      }
+    }
+    return `{${entries.join(',')}}`
+  } finally {
+    ancestors.delete(value)
   }
-  const entries: string[] = []
-  for (const key of Object.keys(value).sort()) {
-    const encoded = canonicalJson((value as Record<string, unknown>)[key])
-    if (encoded !== undefined) entries.push(`${JSON.stringify(key)}:${encoded}`)
+}
+
+function strictCanonicalJson(value: unknown, omitSignatureValue = false): string {
+  try {
+    return encodeStrictJson(value, omitSignatureValue, [], new Set<object>())
+  } catch {
+    return nonJsonValue()
   }
-  return `{${entries.join(',')}}`
 }
 
 export function canonicalManagedPolicyPayload(envelope: ManagedPolicyEnvelope): Buffer {
-  const { value: _signatureValue, ...signature } = envelope.signature
-  const payload = { ...envelope, signature }
-  const canonical = canonicalJson(payload)
-  if (canonical === undefined) throw new Error('MANAGED_POLICY_CANONICAL_PAYLOAD_INVALID')
-  return Buffer.from(canonical, 'utf8')
+  return Buffer.from(strictCanonicalJson(envelope, true), 'utf8')
 }
 
 export function validateManagedPolicyEnvelope(value: unknown, nowMs = Date.now()): string[] {
@@ -97,11 +141,11 @@ export function validateManagedPolicyEnvelope(value: unknown, nowMs = Date.now()
 
   try {
     try {
-      const json = JSON.stringify(value)
-      if (json === undefined) add('MANAGED_POLICY_JSON_INVALID')
-      else if (Buffer.byteLength(json, 'utf8') > MAX_ENVELOPE_BYTES) add('MANAGED_POLICY_ENVELOPE_TOO_LARGE')
+      const json = strictCanonicalJson(value)
+      if (Buffer.byteLength(json, 'utf8') > MAX_ENVELOPE_BYTES) add('MANAGED_POLICY_ENVELOPE_TOO_LARGE')
     } catch {
-      add('MANAGED_POLICY_JSON_INVALID')
+      add('MANAGED_POLICY_NON_JSON_VALUE')
+      return [...errors]
     }
 
     if (!isPlainObject(value)) {
