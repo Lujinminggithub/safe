@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
-import type { EdrFinding } from './edr_types'
+import { isIP } from 'node:net'
+import { win32 } from 'node:path'
 
 export type AgentUserState =
   | 'protected'
@@ -35,6 +36,7 @@ export interface AgentSummaryInput {
   protectionEnabled: boolean
   maintenanceActive: boolean
   managementError: boolean
+  healthReadFailed: boolean
   edrRuntimeAvailable: boolean
   capabilityStates: Array<'active' | 'degraded' | 'unsupported'>
   ruleHealthStates: Array<'active' | 'degraded' | 'unsupported' | 'disabled'>
@@ -62,9 +64,68 @@ function cleanDisplayText(value: unknown, fallback: string, maxLength: number): 
   return cleaned.slice(0, maxLength)
 }
 
-function eventSeverity(severity: EdrFinding['severity']): UserVisibleSecurityEvent['severity'] {
+function ownDataValue(value: unknown, key: string): unknown {
+  if (typeof value !== 'object' || value === null) return undefined
+  try {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key)
+    return descriptor && 'value' in descriptor ? descriptor.value : undefined
+  } catch {
+    return undefined
+  }
+}
+
+const INTERNAL_MARKER = /rule\s*id|evidence|att&ck|\bt\d{4}(?:\.\d{3})?\b|policy\s*generation|policygeneration|capabilit(?:y|ies)/iu
+const CONTROL_CHARACTER = /[\u0000-\u001f\u007f-\u009f]/u
+const APPLICATION_NAME = /^[\p{L}\p{N} ._()+-]+$/u
+const GENERAL_TARGET = /^[\p{L}\p{N} ._()+-]+$/u
+
+function formatApplication(value: unknown): string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 1024 ||
+      CONTROL_CHARACTER.test(value) || INTERNAL_MARKER.test(value) || /^[\[{]/u.test(value.trim()) ||
+      /[{}\[\]="';]/u.test(value)) return 'Unknown application'
+  const basename = win32.basename(value.replaceAll('/', '\\')).trim()
+  if (!basename || basename.length > 128 || !APPLICATION_NAME.test(basename)) return 'Unknown application'
+  return basename
+}
+
+function validPort(value: string): boolean {
+  if (!/^\d{1,5}$/u.test(value)) return false
+  const port = Number(value)
+  return port >= 1 && port <= 65535
+}
+
+function isNetworkTarget(value: string): boolean {
+  if (isIP(value) !== 0) return true
+  const bracketedIpv6 = /^\[([^\]]+)\](?::(\d{1,5}))?$/u.exec(value)
+  if (bracketedIpv6) return isIP(bracketedIpv6[1]) === 6 &&
+    (bracketedIpv6[2] === undefined || validPort(bracketedIpv6[2]))
+  const hostPort = /^([^:]+)(?::(\d{1,5}))?$/u.exec(value)
+  if (!hostPort || (hostPort[2] !== undefined && !validPort(hostPort[2]))) return false
+  const host = hostPort[1]
+  if (isIP(host) === 4) return true
+  if (host.length > 253 || !host.includes('.')) return false
+  return host.split('.').every((label) => /^[\p{L}\p{N}](?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])?$/u.test(label))
+}
+
+function formatTarget(value: unknown): string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 4096 ||
+      CONTROL_CHARACTER.test(value)) return 'This device'
+  const trimmed = value.trim()
+  if (!trimmed || INTERNAL_MARKER.test(trimmed) || /^[\[{]/u.test(trimmed) ||
+      /\b[\p{L}_][\p{L}\p{N}_-]{1,32}\s*=/iu.test(trimmed)) return 'This device'
+  if (/^[a-z]:[\\/]/iu.test(trimmed) || /^\\\\[^\\/]+[\\/][^\\/]+/u.test(trimmed)) {
+    const normalized = win32.normalize(trimmed.replaceAll('/', '\\'))
+    return normalized.length <= 1024 ? normalized : 'This device'
+  }
+  if (isNetworkTarget(trimmed)) return trimmed
+  if (trimmed.length <= 128 && GENERAL_TARGET.test(trimmed)) return trimmed
+  return 'This device'
+}
+
+function eventSeverity(severity: unknown): UserVisibleSecurityEvent['severity'] {
   if (severity === 'critical' || severity === 'high' || severity === 'info') return severity
-  return 'warning'
+  if (severity === 'low' || severity === 'medium') return 'warning'
+  return 'info'
 }
 
 function eventTitle(severity: UserVisibleSecurityEvent['severity']): string {
@@ -76,35 +137,42 @@ function eventTitle(severity: UserVisibleSecurityEvent['severity']): string {
   }
 }
 
-function eventOutcome(finding: EdrFinding): UserVisibleSecurityEvent['outcome'] {
-  if (finding.response === 'quarantine' || finding.response === 'isolate_network') return 'contained'
-  if (finding.mode === 'block' || finding.response === 'block_operation') return 'blocked'
+function eventOutcome(finding: unknown): UserVisibleSecurityEvent['outcome'] {
+  const response = ownDataValue(finding, 'response')
+  const mode = ownDataValue(finding, 'mode')
+  if (response === 'quarantine' || response === 'isolate_network') return 'contained'
+  if (mode === 'block' || response === 'block_operation') return 'blocked'
   return 'observed'
 }
 
-export function mapFindingToUserEvent(finding: EdrFinding): UserVisibleSecurityEvent {
-  const severity = eventSeverity(finding.severity)
-  const timestampMs = Number.isFinite(finding.timestampMs) && finding.timestampMs >= 0 &&
-    finding.timestampMs <= 8_640_000_000_000_000
-    ? finding.timestampMs
+export function mapFindingToUserEvent(finding: unknown): UserVisibleSecurityEvent | null {
+  if (typeof finding !== 'object' || finding === null || Array.isArray(finding)) return null
+  const rawSeverity = ownDataValue(finding, 'severity')
+  const rawTimestamp = ownDataValue(finding, 'timestampMs')
+  const rawId = ownDataValue(finding, 'id')
+  const severity = eventSeverity(rawSeverity)
+  const timestampMs = typeof rawTimestamp === 'number' && Number.isFinite(rawTimestamp) && rawTimestamp >= 0 &&
+    rawTimestamp <= 8_640_000_000_000_000
+    ? rawTimestamp
     : 0
   return {
-    id: `event-${createHash('sha256').update(String(finding.id), 'utf8').digest('hex').slice(0, 24)}`,
+    id: `event-${createHash('sha256').update(typeof rawId === 'string' ? rawId : '', 'utf8').digest('hex').slice(0, 24)}`,
     timestamp: new Date(timestampMs).toISOString(),
     severity,
     title: eventTitle(severity),
-    application: cleanDisplayText(finding.processName, 'Unknown application', 260),
-    target: cleanDisplayText(finding.target, 'This device', 1024),
+    application: formatApplication(ownDataValue(finding, 'processName')),
+    target: formatTarget(ownDataValue(finding, 'target')),
     outcome: eventOutcome(finding),
   }
 }
 
 export function evaluateAgentUserState(input: AgentSummaryInput): AgentUserState {
   if (input.maintenanceActive) return 'maintenance'
-  if (!input.serviceRunning || !input.driverHealthy || !input.protectionReadable ||
+  if (input.healthReadFailed || !input.serviceRunning || !input.driverHealthy || !input.protectionReadable ||
       !input.protectionEnabled || !input.edrRuntimeAvailable) return 'repair_required'
   if (input.managementError || input.highRiskFindingCount > 0 ||
-      input.capabilityStates.includes('degraded') || input.ruleHealthStates.includes('degraded')) {
+      input.capabilityStates.includes('degraded') || input.ruleHealthStates.includes('degraded') ||
+      input.ruleHealthStates.includes('unsupported')) {
     return 'attention'
   }
   if (input.managementConfigured && !input.managementConnected) return 'protected_offline'
@@ -129,14 +197,26 @@ export function createAgentSummary(input: AgentSummaryInput): AgentSummary {
 
 function isPlainParams(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
-  const prototype = Object.getPrototypeOf(value)
-  return prototype === Object.prototype || prototype === null
+  try {
+    const prototype = Object.getPrototypeOf(value)
+    return prototype === Object.prototype || prototype === null
+  } catch {
+    return false
+  }
+}
+
+function parameterKeys(value: Record<string, unknown>, errorCode: string): string[] {
+  try {
+    return Object.keys(value)
+  } catch {
+    throw new Error(errorCode)
+  }
 }
 
 export function parseAgentEventsLimit(params: unknown): number {
   if (params === undefined) return 50
   if (!isPlainParams(params)) throw new Error('AGENT_EVENTS_PARAMS_INVALID')
-  const keys = Object.keys(params)
+  const keys = parameterKeys(params, 'AGENT_EVENTS_PARAMS_INVALID')
   if (keys.length === 0) return 50
   if (keys.length !== 1 || keys[0] !== 'limit') throw new Error('AGENT_EVENTS_PARAMS_INVALID')
   const descriptor = Object.getOwnPropertyDescriptor(params, 'limit')
@@ -150,7 +230,170 @@ export function parseAgentEventsLimit(params: unknown): number {
 
 export function assertAgentSummaryParams(params: unknown): void {
   if (params === undefined) return
-  if (!isPlainParams(params) || Object.keys(params).length !== 0) {
+  if (!isPlainParams(params) || parameterKeys(params, 'AGENT_SUMMARY_PARAMS_INVALID').length !== 0) {
     throw new Error('AGENT_SUMMARY_PARAMS_INVALID')
+  }
+}
+
+export interface AgentHandlerDependencies {
+  readAddonLoaded: () => unknown
+  readConnection: () => unknown
+  readProtection: () => unknown
+  readPolicySourceStatus: () => unknown
+  readEdrStatus: () => unknown
+  readFindings: (limit: number) => unknown
+  readDeviceName: () => unknown
+  readVersion: () => unknown
+}
+
+export interface AgentHandlers {
+  summary: (params: unknown) => AgentSummary
+  events: (params: unknown) => UserVisibleSecurityEvent[]
+}
+
+function dataField(record: unknown, key: string): { valid: boolean; value: unknown } {
+  if (typeof record !== 'object' || record === null || Array.isArray(record)) return { valid: false, value: undefined }
+  try {
+    const descriptor = Object.getOwnPropertyDescriptor(record, key)
+    if (!descriptor || !('value' in descriptor)) return { valid: false, value: undefined }
+    return { valid: true, value: descriptor.value }
+  } catch {
+    return { valid: false, value: undefined }
+  }
+}
+
+function boundedCount(value: unknown): number | null {
+  return Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : null
+}
+
+export function createAgentHandlers(dependencies: AgentHandlerDependencies): AgentHandlers {
+  return {
+    summary(params: unknown): AgentSummary {
+      assertAgentSummaryParams(params)
+      let healthReadFailed = false
+      const capture = (reader: () => unknown): unknown => {
+        try {
+          return reader()
+        } catch {
+          healthReadFailed = true
+          return undefined
+        }
+      }
+      const field = (record: unknown, key: string): unknown => {
+        const result = dataField(record, key)
+        if (!result.valid) healthReadFailed = true
+        return result.value
+      }
+
+      const addonLoaded = capture(dependencies.readAddonLoaded)
+      if (typeof addonLoaded !== 'boolean') healthReadFailed = true
+      const connection = capture(dependencies.readConnection)
+      const connected = field(connection, 'connected')
+      const canControl = field(connection, 'canControl')
+      if (typeof connected !== 'boolean' || typeof canControl !== 'boolean') healthReadFailed = true
+
+      const protection = capture(dependencies.readProtection)
+      const protectionEnabled = field(protection, 'enabled')
+      const protectionLocked = field(protection, 'locked')
+      const protectionReadable = typeof protectionEnabled === 'boolean' && typeof protectionLocked === 'boolean'
+      if (!protectionReadable) healthReadFailed = true
+
+      const source = capture(dependencies.readPolicySourceStatus)
+      const sourceEnabled = field(source, 'enabled')
+      const sourceRunning = field(source, 'running')
+      const lastSuccessAt = field(source, 'lastSuccessAt')
+      const lastError = field(source, 'lastError')
+      if (typeof sourceEnabled !== 'boolean' || typeof sourceRunning !== 'boolean' ||
+          !(typeof lastSuccessAt === 'string' || lastSuccessAt === null) ||
+          !(typeof lastError === 'string' || lastError === null)) healthReadFailed = true
+
+      const edrStatus = capture(dependencies.readEdrStatus)
+      const findingCountValue = field(edrStatus, 'findingCount')
+      const findingCount = boundedCount(findingCountValue)
+      const severityCounts = field(edrStatus, 'findingsBySeverity')
+      const criticalCount = boundedCount(field(severityCounts, 'critical'))
+      const highCount = boundedCount(field(severityCounts, 'high'))
+      if (findingCount === null || criticalCount === null || highCount === null) healthReadFailed = true
+
+      const readStates = <T extends string>(value: unknown, allowed: readonly T[]): T[] => {
+        try {
+          if (!Array.isArray(value)) {
+            healthReadFailed = true
+            return []
+          }
+          const states: T[] = []
+          for (const item of value) {
+            const state = field(item, 'state')
+            if (typeof state !== 'string' || !allowed.includes(state as T)) {
+              healthReadFailed = true
+              continue
+            }
+            states.push(state as T)
+          }
+          return states
+        } catch {
+          healthReadFailed = true
+          return []
+        }
+      }
+      const capabilityStates = readStates(field(edrStatus, 'capabilities'),
+        ['active', 'degraded', 'unsupported'] as const)
+      const ruleHealthStates = readStates(field(edrStatus, 'ruleHealth'),
+        ['active', 'degraded', 'unsupported', 'disabled'] as const)
+
+      const deviceName = capture(dependencies.readDeviceName)
+      const version = capture(dependencies.readVersion)
+      return createAgentSummary({
+        serviceRunning: true,
+        driverHealthy: addonLoaded === true && connected === true && canControl === true,
+        protectionReadable,
+        protectionEnabled: protectionEnabled === true,
+        maintenanceActive: protectionEnabled === true && protectionLocked === false,
+        managementError: typeof lastError === 'string' && lastError.length > 0,
+        healthReadFailed,
+        edrRuntimeAvailable: edrStatus !== undefined && edrStatus !== null,
+        capabilityStates,
+        ruleHealthStates,
+        highRiskFindingCount: (criticalCount || 0) + (highCount || 0),
+        managementConfigured: sourceEnabled === true,
+        managementConnected: sourceEnabled === true && sourceRunning === true &&
+          typeof lastSuccessAt === 'string' && lastError === null,
+        lastSyncAt: typeof lastSuccessAt === 'string' ? lastSuccessAt : null,
+        deviceName: typeof deviceName === 'string' ? deviceName : '',
+        version: typeof version === 'string' ? version : '',
+        eventCount: findingCount || 0,
+      })
+    },
+
+    events(params: unknown): UserVisibleSecurityEvent[] {
+      const limit = parseAgentEventsLimit(params)
+      let rawFindings: unknown
+      try {
+        rawFindings = dependencies.readFindings(limit)
+      } catch (cause) {
+        throw new Error('AGENT_EVENTS_UNAVAILABLE', { cause })
+      }
+      try {
+        if (!Array.isArray(rawFindings)) throw new Error('AGENT_EVENTS_UNAVAILABLE')
+      } catch (cause) {
+        throw new Error('AGENT_EVENTS_UNAVAILABLE', { cause })
+      }
+      const events: UserVisibleSecurityEvent[] = []
+      let findingCount: number
+      try {
+        findingCount = Math.min(rawFindings.length, limit)
+      } catch (cause) {
+        throw new Error('AGENT_EVENTS_UNAVAILABLE', { cause })
+      }
+      for (let index = 0; index < findingCount; index += 1) {
+        try {
+          const event = mapFindingToUserEvent(rawFindings[index])
+          if (event) events.push(event)
+        } catch {
+          // A malformed persisted finding must not break the user event feed.
+        }
+      }
+      return events
+    },
   }
 }

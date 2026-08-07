@@ -60,14 +60,15 @@ function main() {
     const original = finding()
     const snapshot = structuredClone(original)
     const event = view.mapFindingToUserEvent(original)
+    assert(event)
     assertExactKeys(event,
       ['id', 'timestamp', 'severity', 'title', 'application', 'target', 'outcome'],
       'user event')
     assert.deepEqual(original, snapshot, 'finding input was modified')
     assert.equal(event.timestamp, '2026-08-07T10:00:00.000Z')
     assert.equal(event.severity, 'high')
-    assert.equal(event.application, 'powershell.exe spoofed')
-    assert.equal(event.target, 'C:\\Users\\Public\\document.docx ignored')
+    assert.equal(event.application, 'Unknown application')
+    assert.equal(event.target, 'This device')
     assert.equal(event.outcome, 'blocked')
     assert.match(event.id, /^event-[a-f0-9]{24}$/)
 
@@ -91,11 +92,55 @@ function main() {
     assert.equal(view.mapFindingToUserEvent(finding({ response: 'isolate_network', mode: 'audit' })).outcome, 'contained')
     assert.equal(view.mapFindingToUserEvent(finding({ response: 'alert', mode: 'audit' })).outcome, 'observed')
     const defaults = view.mapFindingToUserEvent(finding({ processName: '', target: '', timestampMs: NaN }))
+    assert(defaults)
     assert.equal(defaults.application, 'Unknown application')
     assert.equal(defaults.target, 'This device')
     assert.equal(defaults.timestamp, '1970-01-01T00:00:00.000Z')
     assert.equal(view.mapFindingToUserEvent(finding({ timestampMs: Number.MAX_VALUE })).timestamp,
       '1970-01-01T00:00:00.000Z')
+
+    const visibleTargets = [
+      [finding({ processName: 'C:\\Program Files\\Example\\trusted.exe', target: 'C:\\Users\\Public\\report.docx' }),
+        'trusted.exe', 'C:\\Users\\Public\\report.docx'],
+      [finding({ processName: '企业微信.exe', target: '\\\\fileserver\\share\\report.docx' }),
+        '企业微信.exe', '\\\\fileserver\\share\\report.docx'],
+      [finding({ processName: 'browser.exe', target: 'baidu.com:443' }), 'browser.exe', 'baidu.com:443'],
+    ]
+    for (const [input, expectedApplication, expectedTarget] of visibleTargets) {
+      const mapped = view.mapFindingToUserEvent(input)
+      assert(mapped)
+      assert.equal(mapped.application, expectedApplication)
+      assert.equal(mapped.target, expectedTarget)
+    }
+
+    const secretApplications = [
+      'safe.exe\nsecret-token',
+      '{"ruleId":"secret-token"}',
+      'ruleId=secret-token;application=safe.exe',
+      'ATT&CK-T1003-secret-token.exe',
+      'policyGeneration-secret-token.exe',
+      'sensorCapabilities-secret-token.exe',
+    ]
+    const secretTargets = [
+      '{"evidence":"secret-token"}',
+      '["secret-token","T1003"]',
+      'ruleId=secret-token;evidence=private',
+      'ATT&CK T1003 secret-token',
+      'policyGeneration:77 secret-token',
+      'capabilities=kernel-secret-token',
+    ]
+    for (const processName of secretApplications) {
+      const mapped = view.mapFindingToUserEvent(finding({ processName, target: 'baidu.com' }))
+      assert(mapped)
+      assert.equal(mapped.application, 'Unknown application')
+      assert(!JSON.stringify(mapped).includes('secret-token'))
+    }
+    for (const target of secretTargets) {
+      const mapped = view.mapFindingToUserEvent(finding({ processName: 'safe.exe', target }))
+      assert(mapped)
+      assert.equal(mapped.target, 'This device')
+      assert(!JSON.stringify(mapped).includes('secret-token'))
+    }
 
     const baseSummary = {
       serviceRunning: true,
@@ -104,6 +149,7 @@ function main() {
       protectionEnabled: true,
       maintenanceActive: false,
       managementError: false,
+      healthReadFailed: false,
       edrRuntimeAvailable: true,
       capabilityStates: ['active'],
       ruleHealthStates: ['active'],
@@ -147,6 +193,7 @@ function main() {
       ['EDR runtime unavailable', { edrRuntimeAvailable: false }, 'repair_required'],
       ['runtime sensor degraded', { capabilityStates: ['active', 'degraded'] }, 'attention'],
       ['rule health degraded', { ruleHealthStates: ['active', 'degraded'] }, 'attention'],
+      ['enabled unsupported rule', { ruleHealthStates: ['active', 'unsupported'] }, 'attention'],
       ['expected unsupported sensor', { capabilityStates: ['active', 'unsupported'] }, 'protected'],
       ['disabled rule', { ruleHealthStates: ['active', 'disabled'] }, 'protected'],
       ['service stopped', { serviceRunning: false }, 'repair_required'],
@@ -183,6 +230,108 @@ function main() {
     for (const params of [{ extra: true }, null, [], { limit: 5 }]) {
       assert.throws(() => view.assertAgentSummaryParams(params), /AGENT_SUMMARY_PARAMS_INVALID/)
     }
+
+    const healthyDependencies = () => ({
+      readAddonLoaded: () => true,
+      readConnection: () => ({ connected: true, canControl: true }),
+      readProtection: () => ({ enabled: true, locked: true }),
+      readPolicySourceStatus: () => ({
+        enabled: true,
+        running: true,
+        lastSuccessAt: '2026-08-07T09:00:00.000Z',
+        lastError: null,
+      }),
+      readEdrStatus: () => ({
+        findingCount: 1,
+        findingsBySeverity: { info: 0, low: 0, medium: 1, high: 0, critical: 0 },
+        capabilities: [{ state: 'active' }],
+        ruleHealth: [{ state: 'active' }],
+      }),
+      readFindings: (limit) => [finding()].slice(0, limit),
+      readDeviceName: () => 'WORKSTATION-1',
+      readVersion: () => '1.0.0.1',
+    })
+    const handlers = view.createAgentHandlers(healthyDependencies())
+    const handlerSummary = handlers.summary(undefined)
+    assert.equal(handlerSummary.state, 'protected')
+    assertExactKeys(handlerSummary,
+      ['state', 'message', 'managementConnected', 'lastSyncAt', 'deviceName', 'version', 'eventCount'],
+      'handler summary')
+    let observedLimit = 0
+    const limitDependencies = healthyDependencies()
+    limitDependencies.readFindings = (limit) => { observedLimit = limit; return [finding()] }
+    const limitHandlers = view.createAgentHandlers(limitDependencies)
+    assert.equal(limitHandlers.events({ limit: 17 }).length, 1)
+    assert.equal(observedLimit, 17)
+    assert.throws(() => limitHandlers.events({ limit: 0 }), /AGENT_EVENTS_PARAMS_INVALID/)
+
+    const throwingReaders = ['readAddonLoaded', 'readConnection', 'readProtection',
+      'readPolicySourceStatus', 'readEdrStatus']
+    for (const reader of throwingReaders) {
+      const dependencies = healthyDependencies()
+      dependencies[reader] = () => { throw new Error(`private-${reader}`) }
+      const result = view.createAgentHandlers(dependencies).summary(undefined)
+      assert.equal(result.state, 'repair_required', reader)
+      assert(!JSON.stringify(result).includes(`private-${reader}`), `${reader} error leaked`)
+    }
+    for (const [reader, value, property] of [
+      ['readConnection', { connected: true, canControl: true }, 'connected'],
+      ['readProtection', { enabled: true, locked: true }, 'enabled'],
+      ['readPolicySourceStatus', {
+        enabled: true, running: true, lastSuccessAt: '2026-08-07T09:00:00.000Z', lastError: null,
+      }, 'lastError'],
+      ['readEdrStatus', {
+        findingCount: 0,
+        findingsBySeverity: { info: 0, low: 0, medium: 0, high: 0, critical: 0 },
+        capabilities: [], ruleHealth: [],
+      }, 'capabilities'],
+    ]) {
+      Object.defineProperty(value, property, { enumerable: true, get() { throw new Error(`secret-${reader}`) } })
+      const dependencies = healthyDependencies()
+      dependencies[reader] = () => value
+      const result = view.createAgentHandlers(dependencies).summary(undefined)
+      assert.equal(result.state, 'repair_required', `${reader}.${property}`)
+      assert(!JSON.stringify(result).includes(`secret-${reader}`))
+    }
+
+    const failedFindingStore = healthyDependencies()
+    failedFindingStore.readFindings = () => { throw new Error('private-store-path') }
+    assert.throws(() => view.createAgentHandlers(failedFindingStore).events(undefined),
+      (error) => error.message === 'AGENT_EVENTS_UNAVAILABLE' && !error.message.includes('private-store-path'))
+
+    const throwingFindingArray = healthyDependencies()
+    throwingFindingArray.readFindings = () => new Proxy([finding()], {
+      get(target, property, receiver) {
+        if (property === 'length') throw new Error('private-array-state')
+        return Reflect.get(target, property, receiver)
+      },
+    })
+    assert.throws(() => view.createAgentHandlers(throwingFindingArray).events(undefined),
+      (error) => error.message === 'AGENT_EVENTS_UNAVAILABLE' && !error.message.includes('private-array-state'))
+
+    const throwingCapabilityArray = healthyDependencies()
+    throwingCapabilityArray.readEdrStatus = () => ({
+      findingCount: 0,
+      findingsBySeverity: { info: 0, low: 0, medium: 0, high: 0, critical: 0 },
+      capabilities: new Proxy([], {
+        get(target, property, receiver) {
+          if (property === Symbol.iterator) throw new Error('private-capability-state')
+          return Reflect.get(target, property, receiver)
+        },
+      }),
+      ruleHealth: [],
+    })
+    const throwingCapabilitySummary = view.createAgentHandlers(throwingCapabilityArray).summary(undefined)
+    assert.equal(throwingCapabilitySummary.state, 'repair_required')
+    assert(!JSON.stringify(throwingCapabilitySummary).includes('private-capability-state'))
+
+    const malformedFindings = healthyDependencies()
+    malformedFindings.readFindings = () => [null, { id: 'bad-1', severity: 'private-severity' },
+      finding({ severity: 'not-valid', processName: '{"ruleId":"secret-token"}' })]
+    const safeEvents = view.createAgentHandlers(malformedFindings).events(undefined)
+    assert(safeEvents.length <= 2)
+    assert(!JSON.stringify(safeEvents).includes('private-severity'))
+    assert(!JSON.stringify(safeEvents).includes('secret-token'))
 
     const brokerProtocolSource = readFileSync(join(moduleRoot, 'broker_protocol.ts'), 'utf8')
     const systemBrokerSource = readFileSync(join(moduleRoot, 'system_broker.ts'), 'utf8')

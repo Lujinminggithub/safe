@@ -23,12 +23,7 @@ import { EdrResponseCoordinator } from './edr_response_coordinator'
 import { EdrResponseAdapter } from './edr_response_adapter'
 import { EdrRecoveryExecutor } from './edr_recovery'
 import type { EdrFinding, EdrObservation, EdrQueueStats, EdrResponseRecord, EdrTransportEvent } from './edr_types'
-import {
-  assertAgentSummaryParams,
-  createAgentSummary,
-  mapFindingToUserEvent,
-  parseAgentEventsLimit,
-} from './agent_view'
+import { createAgentHandlers } from './agent_view'
 import {
   getPolicySourceStatus,
   refreshPolicySource,
@@ -72,6 +67,16 @@ const eventTypes = [
 const actions = ['allowed', 'blocked', 'logged', 'quarantined']
 const directions = ['unknown', 'local', 'inbound', 'outbound']
 const channels = ['unknown', 'local', 'vmware', 'network_share', 'removable', 'im', 'cloud_drive']
+const agentHandlers = createAgentHandlers({
+  readAddonLoaded: () => isAddonLoaded(),
+  readConnection: () => getAddon()?.dlp?.kernel_comm?.getConnectionState?.() || null,
+  readProtection: () => getAddon()?.dlp?.kernel_comm?.getProtectionState?.() || null,
+  readPolicySourceStatus: () => getPolicySourceStatus(),
+  readEdrStatus: () => edrRuntime?.getStatus() || null,
+  readFindings: (limit) => requireEdrRuntime().getFindings(limit),
+  readDeviceName: () => hostname(),
+  readVersion: () => process.env.npm_package_version || '1.0.0.1',
+})
 
 function enumValue(values: string[], value: number, fallback = 'unknown'): string {
   return values[value] || fallback
@@ -597,40 +602,10 @@ async function dispatch(request: BrokerRequest): Promise<any> {
         edr: edrRuntime?.getStatus() || null,
       }
     }
-    case 'agent.summary': {
-      assertAgentSummaryParams(request.params)
-      const addon = getAddon()
-      const connection = addon?.dlp?.kernel_comm?.getConnectionState?.() || null
-      const protectionState = connection?.connected === true
-        ? addon?.dlp?.kernel_comm?.getProtectionState?.() || null
-        : null
-      const sourceStatus = getPolicySourceStatus()
-      const edrStatus = edrRuntime?.getStatus() || null
-      const managementConnected = sourceStatus.enabled === true && sourceStatus.running === true &&
-        sourceStatus.lastSuccessAt !== null && sourceStatus.lastError === null
-      return createAgentSummary({
-        serviceRunning: true,
-        driverHealthy: isAddonLoaded() && connection?.connected === true && connection?.canControl === true,
-        protectionReadable: protectionState !== null && typeof protectionState?.enabled === 'boolean' &&
-          typeof protectionState?.locked === 'boolean',
-        protectionEnabled: protectionState?.enabled === true,
-        maintenanceActive: protectionState?.enabled === true && protectionState?.locked === false,
-        managementError: sourceStatus.lastError !== null,
-        edrRuntimeAvailable: edrStatus !== null,
-        capabilityStates: edrStatus?.capabilities.map((capability) => capability.state) || [],
-        ruleHealthStates: edrStatus?.ruleHealth.map((rule) => rule.state) || [],
-        highRiskFindingCount: (edrStatus?.findingsBySeverity.critical || 0) +
-          (edrStatus?.findingsBySeverity.high || 0),
-        managementConfigured: sourceStatus.enabled,
-        managementConnected,
-        lastSyncAt: sourceStatus.lastSuccessAt,
-        deviceName: hostname(),
-        version: process.env.npm_package_version || '1.0.0.1',
-        eventCount: edrStatus?.findingCount || 0,
-      })
-    }
+    case 'agent.summary':
+      return agentHandlers.summary(request.params)
     case 'agent.events':
-      return requireEdrRuntime().getFindings(parseAgentEventsLimit(request.params)).map(mapFindingToUserEvent)
+      return agentHandlers.events(request.params)
     case 'driver.load':
       return loadAndRestore()
     case 'driver.unload': {
