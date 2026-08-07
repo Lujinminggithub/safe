@@ -2,6 +2,15 @@ export const BROKER_PIPE_PATH = process.env.PS_BROKER_PIPE_PATH || '\\\\.\\pipe\
 export const BROKER_PROTOCOL_VERSION = 1
 export const BROKER_REQUEST_TIMEOUT_MS = 10_000
 
+export type BrokerRole = 'ui_readonly' | 'service_internal'
+
+export interface BrokerRequestAuth {
+  role: 'service_internal'
+  timestampMs: number
+  nonce: string
+  signature: string
+}
+
 export type BrokerMethod =
   | 'health'
   | 'agent.summary'
@@ -30,6 +39,7 @@ export interface BrokerRequest {
   id: string
   method: BrokerMethod
   params?: any
+  auth?: BrokerRequestAuth
 }
 
 export interface BrokerResponse {

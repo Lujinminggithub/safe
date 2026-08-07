@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process'
 import { availableParallelism, hostname } from 'node:os'
 import { IndependentTaskPool } from './independent_task_pool'
 import { BROKER_PIPE_PATH, BROKER_PROTOCOL_VERSION, type BrokerRequest, type BrokerResponse } from './broker_protocol'
+import { authorizeAndDispatch, BrokerAuthorizer, loadBrokerAuthToken } from './broker_authorization'
 import { getAddon, isAddonLoaded } from './native_loader'
 import { applyPolicyToKernel, getPersistedPolicy, initializePolicyStore, normalizePolicy, persistPolicy, preparePolicyUpdate } from './policy_store'
 import { getTrustedUnlockInfo, trustedUnlock } from './trusted_unlock'
@@ -33,6 +34,7 @@ import {
 } from './policy_source'
 
 let brokerServer: Server | null = null
+let brokerAuthorizer = new BrokerAuthorizer(null)
 let startedAt = 0
 let eventPumpActive = false
 let eventPumpPromise: Promise<void> | null = null
@@ -963,7 +965,7 @@ function handleConnection(socket: Socket): void {
       respond(socket, { version: BROKER_PROTOCOL_VERSION, id: '', success: false, error: 'INVALID_JSON' })
       return
     }
-    void dispatch(request).then(
+    void authorizeAndDispatch(request, brokerAuthorizer, dispatch).then(
       (result) => respond(socket, { version: BROKER_PROTOCOL_VERSION, id: request.id, success: true, result }),
       (error: any) => respond(socket, {
         version: BROKER_PROTOCOL_VERSION,
@@ -981,6 +983,9 @@ export async function startSystemBroker(): Promise<void> {
     throw new Error('SYSTEM_BROKER_REQUIRES_LOCAL_SYSTEM')
   }
   const packaged = isPackagedRuntime()
+  const brokerAuthToken = loadBrokerAuthToken()
+  if (packaged && !brokerAuthToken) throw new Error('BROKER_AUTH_TOKEN_UNAVAILABLE')
+  brokerAuthorizer = new BrokerAuthorizer(brokerAuthToken)
   if (packaged) initializeManagedStorage(brokerQuarantineRoot())
   initializePolicyStore()
   const edrStorageRoot = process.env.PS_EDR_STORAGE_ROOT || (packaged
@@ -1030,6 +1035,7 @@ export async function startSystemBroker(): Promise<void> {
 }
 
 export async function stopSystemBroker(): Promise<void> {
+  brokerAuthorizer = new BrokerAuthorizer(null)
   edrLocalSensors?.stop()
   edrLocalSensors = null
   edrRuntime?.stop()

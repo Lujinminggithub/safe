@@ -1,7 +1,10 @@
 #include <windows.h>
 #include <fltuser.h>
 #include <tlhelp32.h>
+#include <bcrypt.h>
+#include <sddl.h>
 
+#include <array>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -15,12 +18,17 @@ constexpr wchar_t kMaintenanceServiceName[] = L"PersonalSaferMaintenance";
 constexpr wchar_t kDriverServiceName[] = L"PersonalSafer";
 constexpr wchar_t kBrokerPipePath[] = L"\\\\.\\pipe\\PersonalSafer\\Control";
 constexpr DWORD kBrokerStartupTimeoutMs = 30'000;
+constexpr size_t kBrokerAuthTokenBytes = 32;
+constexpr size_t kBrokerAuthNonceBytes = 16;
 SERVICE_STATUS_HANDLE g_statusHandle = nullptr;
 SERVICE_STATUS g_status = {};
 HANDLE g_stopEvent = nullptr;
 HANDLE g_childProcess = nullptr;
 DWORD g_statusCheckpoint = 0;
 std::wstring g_maintenanceInstallDirectory;
+std::wstring g_brokerAuthTokenPath;
+std::array<UCHAR, kBrokerAuthTokenBytes> g_brokerAuthToken = {};
+bool g_brokerAuthTokenLoaded = false;
 
 void ReportStatus(DWORD state, DWORD win32ExitCode = NO_ERROR, DWORD waitHint = 0);
 DWORD WINAPI ServiceControlHandler(DWORD control, DWORD eventType, void* eventData, void* context);
@@ -47,6 +55,237 @@ private:
     std::wstring previous_;
     bool existed_ = false;
 };
+
+std::wstring ProgramDataRoot() {
+    std::vector<wchar_t> programData(32768, L'\0');
+    const DWORD length = GetEnvironmentVariableW(
+        L"ProgramData", programData.data(), static_cast<DWORD>(programData.size()));
+    return length > 0 && length < programData.size()
+        ? std::wstring(programData.data(), length)
+        : L"C:\\ProgramData";
+}
+
+std::wstring BrokerAuthTokenPath() {
+    return ProgramDataRoot() + L"\\PersonalSafer\\broker\\internal-auth.bin";
+}
+
+bool ApplyBrokerAuthAcl(const std::wstring& path) {
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    constexpr wchar_t kBrokerAuthSddl[] = L"D:P(A;;FA;;;SY)(A;;FR;;;BA)";
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            kBrokerAuthSddl, SDDL_REVISION_1, &descriptor, nullptr)) {
+        return false;
+    }
+    const bool applied = SetFileSecurityW(
+        path.c_str(),
+        DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+        descriptor) != FALSE;
+    LocalFree(descriptor);
+    return applied;
+}
+
+bool EnsureBrokerAuthDirectory(std::wstring& directory, DWORD& errorCode) {
+    const std::wstring productDirectory = ProgramDataRoot() + L"\\PersonalSafer";
+    directory = productDirectory + L"\\broker";
+    if (!CreateDirectoryW(productDirectory.c_str(), nullptr) &&
+        GetLastError() != ERROR_ALREADY_EXISTS) {
+        errorCode = GetLastError();
+        return false;
+    }
+
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    constexpr wchar_t kBrokerAuthSddl[] = L"D:P(A;;FA;;;SY)(A;;FR;;;BA)";
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            kBrokerAuthSddl, SDDL_REVISION_1, &descriptor, nullptr)) {
+        errorCode = GetLastError();
+        return false;
+    }
+    SECURITY_ATTRIBUTES attributes = {};
+    attributes.nLength = sizeof(attributes);
+    attributes.lpSecurityDescriptor = descriptor;
+    const BOOL created = CreateDirectoryW(directory.c_str(), &attributes);
+    const DWORD createError = created ? ERROR_SUCCESS : GetLastError();
+    LocalFree(descriptor);
+    if (!created && createError != ERROR_ALREADY_EXISTS) {
+        errorCode = createError;
+        return false;
+    }
+    if (!ApplyBrokerAuthAcl(directory)) {
+        errorCode = GetLastError();
+        return false;
+    }
+    errorCode = ERROR_SUCCESS;
+    return true;
+}
+
+bool ProvisionBrokerAuthToken(DWORD& errorCode) {
+    g_brokerAuthTokenLoaded = false;
+    g_brokerAuthTokenPath.clear();
+    SecureZeroMemory(g_brokerAuthToken.data(), g_brokerAuthToken.size());
+    std::array<UCHAR, kBrokerAuthTokenBytes> token = {};
+    if (BCryptGenRandom(
+            nullptr, token.data(), static_cast<ULONG>(token.size()),
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) {
+        errorCode = ERROR_GEN_FAILURE;
+        return false;
+    }
+    std::wstring directory;
+    if (!EnsureBrokerAuthDirectory(directory, errorCode)) return false;
+
+    const std::wstring finalPath = directory + L"\\internal-auth.bin";
+    const std::wstring temporaryPath = finalPath + L"."
+        + std::to_wstring(GetCurrentProcessId()) + L"."
+        + std::to_wstring(GetTickCount64()) + L".tmp";
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    constexpr wchar_t kBrokerAuthSddl[] = L"D:P(A;;FA;;;SY)(A;;FR;;;BA)";
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            kBrokerAuthSddl, SDDL_REVISION_1, &descriptor, nullptr)) {
+        errorCode = GetLastError();
+        return false;
+    }
+    SECURITY_ATTRIBUTES attributes = {};
+    attributes.nLength = sizeof(attributes);
+    attributes.lpSecurityDescriptor = descriptor;
+    HANDLE file = CreateFileW(
+        temporaryPath.c_str(), GENERIC_WRITE, 0, &attributes, CREATE_NEW,
+        FILE_ATTRIBUTE_HIDDEN | FILE_FLAG_WRITE_THROUGH, nullptr);
+    LocalFree(descriptor);
+    if (file == INVALID_HANDLE_VALUE) {
+        errorCode = GetLastError();
+        return false;
+    }
+    DWORD written = 0;
+    bool success = WriteFile(
+        file, token.data(), static_cast<DWORD>(token.size()), &written, nullptr) != FALSE &&
+        written == token.size() && FlushFileBuffers(file) != FALSE;
+    if (!success) errorCode = GetLastError();
+    CloseHandle(file);
+    if (success) {
+        success = MoveFileExW(
+            temporaryPath.c_str(), finalPath.c_str(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
+        if (!success) errorCode = GetLastError();
+    }
+    if (success && !ApplyBrokerAuthAcl(finalPath)) {
+        success = false;
+        errorCode = GetLastError();
+    }
+    if (!success) {
+        DeleteFileW(temporaryPath.c_str());
+        return false;
+    }
+    g_brokerAuthToken = token;
+    g_brokerAuthTokenPath = finalPath;
+    g_brokerAuthTokenLoaded = true;
+    errorCode = ERROR_SUCCESS;
+    return true;
+}
+
+bool LoadBrokerAuthToken() {
+    const std::wstring path = BrokerAuthTokenPath();
+    HANDLE file = CreateFileW(
+        path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER size = {};
+    DWORD read = 0;
+    std::array<UCHAR, kBrokerAuthTokenBytes> token = {};
+    const bool success = GetFileSizeEx(file, &size) && size.QuadPart == token.size() &&
+        ReadFile(file, token.data(), static_cast<DWORD>(token.size()), &read, nullptr) &&
+        read == token.size();
+    CloseHandle(file);
+    if (!success) return false;
+    g_brokerAuthToken = token;
+    g_brokerAuthTokenPath = path;
+    g_brokerAuthTokenLoaded = true;
+    return true;
+}
+
+bool BCryptDigest(
+    const wchar_t* algorithm, ULONG flags, const UCHAR* secret, ULONG secretLength,
+    const UCHAR* input, ULONG inputLength, std::array<UCHAR, 32>& output) {
+    BCRYPT_ALG_HANDLE provider = nullptr;
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    DWORD objectLength = 0;
+    DWORD resultLength = 0;
+    bool success = BCryptOpenAlgorithmProvider(
+        &provider, algorithm, nullptr, flags) >= 0;
+    if (success) {
+        success = BCryptGetProperty(
+            provider, BCRYPT_OBJECT_LENGTH, reinterpret_cast<PUCHAR>(&objectLength),
+            sizeof(objectLength), &resultLength, 0) >= 0;
+    }
+    std::vector<UCHAR> object(objectLength);
+    if (success) {
+        success = BCryptCreateHash(
+            provider, &hash, object.data(), objectLength,
+            const_cast<PUCHAR>(secret), secretLength, 0) >= 0;
+    }
+    if (success) success = BCryptHashData(
+        hash, const_cast<PUCHAR>(input), inputLength, 0) >= 0;
+    if (success) success = BCryptFinishHash(
+        hash, output.data(), static_cast<ULONG>(output.size()), 0) >= 0;
+    if (hash != nullptr) BCryptDestroyHash(hash);
+    if (provider != nullptr) BCryptCloseAlgorithmProvider(provider, 0);
+    return success;
+}
+
+std::string HexLower(const UCHAR* value, size_t length) {
+    constexpr char hex[] = "0123456789abcdef";
+    std::string result(length * 2, '\0');
+    for (size_t index = 0; index < length; ++index) {
+        result[index * 2] = hex[value[index] >> 4];
+        result[index * 2 + 1] = hex[value[index] & 0x0f];
+    }
+    return result;
+}
+
+ULONGLONG UnixTimeMilliseconds() {
+    FILETIME fileTime = {};
+    GetSystemTimeAsFileTime(&fileTime);
+    ULARGE_INTEGER value = {};
+    value.LowPart = fileTime.dwLowDateTime;
+    value.HighPart = fileTime.dwHighDateTime;
+    constexpr ULONGLONG kWindowsToUnixEpoch100ns = 116444736000000000ULL;
+    return (value.QuadPart - kWindowsToUnixEpoch100ns) / 10'000ULL;
+}
+
+std::string BuildAuthenticatedBrokerRequest(
+    const std::string& id, const std::string& method,
+    const std::string& paramsJson = "null") {
+    if (!g_brokerAuthTokenLoaded && !LoadBrokerAuthToken()) return {};
+    std::array<UCHAR, kBrokerAuthNonceBytes> nonceBytes = {};
+    if (BCryptGenRandom(
+            nullptr, nonceBytes.data(), static_cast<ULONG>(nonceBytes.size()),
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) return {};
+    const std::string nonce = HexLower(nonceBytes.data(), nonceBytes.size());
+    const ULONGLONG timestampMs = UnixTimeMilliseconds();
+    std::array<UCHAR, 32> paramsDigest = {};
+    if (!BCryptDigest(
+            BCRYPT_SHA256_ALGORITHM, 0, nullptr, 0,
+            reinterpret_cast<const UCHAR*>(paramsJson.data()),
+            static_cast<ULONG>(paramsJson.size()), paramsDigest)) return {};
+    const std::string role = "service_internal";
+    const std::string payload = std::string("broker-auth-v1\n1\n")
+        + std::to_string(id.size()) + ":" + id + "\n"
+        + std::to_string(method.size()) + ":" + method + "\n"
+        + role + "\n" + std::to_string(timestampMs) + "\n" + nonce + "\n"
+        + HexLower(paramsDigest.data(), paramsDigest.size());
+    std::array<UCHAR, 32> digest = {};
+    if (!BCryptDigest(
+            BCRYPT_SHA256_ALGORITHM, BCRYPT_ALG_HANDLE_HMAC_FLAG,
+            g_brokerAuthToken.data(), static_cast<ULONG>(g_brokerAuthToken.size()),
+            reinterpret_cast<const UCHAR*>(payload.data()),
+            static_cast<ULONG>(payload.size()), digest)) return {};
+    std::string request = "{\"version\":1,\"id\":\"" + id
+        + "\",\"method\":\"" + method + "\"";
+    if (paramsJson != "null") request += ",\"params\":" + paramsJson;
+    request += ",\"auth\":{\"role\":\"" + role
+        + "\",\"timestampMs\":" + std::to_string(timestampMs)
+        + ",\"nonce\":\"" + nonce + "\",\"signature\":\""
+        + HexLower(digest.data(), digest.size()) + "\"}}\n";
+    return request;
+}
 
 std::wstring ServiceLogPath() {
     std::vector<wchar_t> programData(32768, L'\0');
@@ -390,12 +629,15 @@ bool RequestMaintenanceUnlock() {
         OPEN_EXISTING, 0, nullptr);
     if (pipe == INVALID_HANDLE_VALUE) return false;
 
-    const char request[] =
-        "{\"version\":1,\"id\":\"native-maintenance\",\"method\":\"protection.unlock\","
-        "\"params\":{\"ttlSeconds\":120}}\n";
+    const std::string request = BuildAuthenticatedBrokerRequest(
+        "native-maintenance", "protection.unlock", "{\"ttlSeconds\":120}");
+    if (request.empty()) {
+        CloseHandle(pipe);
+        return false;
+    }
     DWORD written = 0;
     bool success = WriteFile(
-        pipe, request, static_cast<DWORD>(sizeof(request) - 1), &written, nullptr) != FALSE;
+        pipe, request.data(), static_cast<DWORD>(request.size()), &written, nullptr) != FALSE;
     std::string response;
     const ULONGLONG deadline = GetTickCount64() + 5'000;
     while (success && GetTickCount64() < deadline) {
@@ -740,6 +982,8 @@ bool StartBrokerChild(DWORD& errorCode) {
     ScopedEnvironmentOverride executablePath(L"PS_EXECUTABLE_PATH", executable);
     ScopedEnvironmentOverride userDataPath(
         L"PS_USER_DATA_PATH", ParentDirectory(ParentDirectory(ServiceLogPath())));
+    ScopedEnvironmentOverride brokerAuthTokenPath(
+        L"PS_BROKER_AUTH_TOKEN_PATH", g_brokerAuthTokenPath);
 
     STARTUPINFOW startup = {};
     PROCESS_INFORMATION process = {};
@@ -813,10 +1057,14 @@ void RequestBrokerShutdown() {
         0,
         nullptr);
     if (pipe == INVALID_HANDLE_VALUE) return;
-    const char request[] =
-        "{\"version\":1,\"id\":\"service-stop\",\"method\":\"service.shutdown\"}\n";
+    const std::string request = BuildAuthenticatedBrokerRequest(
+        "service-stop", "service.shutdown");
+    if (request.empty()) {
+        CloseHandle(pipe);
+        return;
+    }
     DWORD written = 0;
-    WriteFile(pipe, request, static_cast<DWORD>(sizeof(request) - 1), &written, nullptr);
+    WriteFile(pipe, request.data(), static_cast<DWORD>(request.size()), &written, nullptr);
     FlushFileBuffers(pipe);
     CloseHandle(pipe);
 }
@@ -847,7 +1095,12 @@ void WINAPI ServiceMain(DWORD, wchar_t**) {
     LogServiceMessage(L"Service start requested.");
     g_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     DWORD startupError = g_stopEvent == nullptr ? GetLastError() : NO_ERROR;
-    if (g_stopEvent == nullptr || !StartBrokerChild(startupError)) {
+    if (g_stopEvent != nullptr && !ProvisionBrokerAuthToken(startupError)) {
+        LogServiceMessage(
+            L"Broker internal authentication initialization failed. win32="
+            + std::to_wstring(startupError));
+    }
+    if (g_stopEvent == nullptr || !g_brokerAuthTokenLoaded || !StartBrokerChild(startupError)) {
         ReportStatus(SERVICE_STOPPED, startupError);
         if (g_stopEvent != nullptr) CloseHandle(g_stopEvent);
         g_stopEvent = nullptr;

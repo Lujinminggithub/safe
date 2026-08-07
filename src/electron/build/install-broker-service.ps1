@@ -45,7 +45,7 @@ function Test-BrokerHealth {
         $writer = [System.IO.StreamWriter]::new($pipe, $utf8, 4096, $true)
         $reader = [System.IO.StreamReader]::new($pipe, $utf8, $false, 4096, $true)
         $writer.AutoFlush = $true
-        $writer.WriteLine('{"version":1,"id":"installer-health","method":"health"}')
+        $writer.WriteLine('{"version":1,"id":"installer-health","method":"agent.summary"}')
         $line = $reader.ReadLine()
         if (-not $line) { throw 'Broker closed the control pipe without a health response.' }
         $response = $line | ConvertFrom-Json

@@ -76,7 +76,7 @@
       "include_dirs": ["../shared"],
       "conditions": [
         ["OS=='win'", {
-          "libraries": ["-ladvapi32.lib", "-lfltlib.lib"],
+          "libraries": ["-ladvapi32.lib", "-lbcrypt.lib", "-lfltlib.lib"],
           "msvs_settings": {
             "VCCLCompilerTool": {
               "AdditionalOptions": ["/std:c++17", "/utf-8"]
