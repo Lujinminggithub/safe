@@ -70,6 +70,15 @@ async function main() {
     })
     assert.deepEqual(await handles.get('agent:get-summary')({}, undefined), { state: 'protected' })
     assert.deepEqual(calls.shift(), ['agent.summary', undefined])
+    await assert.rejects(
+      () => handles.get('agent:get-summary')({}, { extra: true }),
+      (error) => error.message === 'AGENT_SUMMARY_PARAMS_INVALID',
+    )
+    await assert.rejects(
+      () => handles.get('agent:get-summary')({}, 'unexpected'),
+      (error) => error.message === 'AGENT_SUMMARY_PARAMS_INVALID',
+    )
+    assert.equal(calls.length, 0, 'invalid summary params reached the broker')
     assert.deepEqual(await handles.get('agent:get-events')({}, 17), [{ id: 'event-1' }])
     assert.deepEqual(calls.shift(), ['agent.events', { limit: 17 }])
     assert.deepEqual(await handles.get('agent:get-events')({}, undefined), [{ id: 'event-1' }])

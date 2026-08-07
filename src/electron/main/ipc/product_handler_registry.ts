@@ -39,8 +39,8 @@ export function registerProductHandlers(
 
   dependencies.ipc.handle('app:get-info', () => dependencies.readAppInfo())
 
-  dependencies.ipc.handle('agent:get-summary', async () => {
-    assertAgentSummaryParams(undefined)
+  dependencies.ipc.handle('agent:get-summary', async (_event, params?: unknown) => {
+    assertAgentSummaryParams(params)
     try {
       return await dependencies.requestAgent('agent.summary')
     } catch (cause) {
