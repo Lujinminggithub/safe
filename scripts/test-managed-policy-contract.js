@@ -6,13 +6,24 @@ const { spawnSync } = require('node:child_process')
 
 const root = resolve(__dirname, '..')
 const electronRoot = join(root, 'src', 'electron')
-const source = join(electronRoot, 'main', 'modules', 'managed_policy.ts')
+const moduleRoot = join(electronRoot, 'main', 'modules')
+const sources = [
+  'managed_policy.ts',
+  'managed_policy_runtime.ts',
+  'mock_data.ts',
+  'policy_matrix.ts',
+  'runtime.ts',
+  'policy_store.ts',
+  'edr_types.ts',
+  'edr_rule_catalog.ts',
+  'edr_engine.ts',
+].map((name) => join(moduleRoot, name))
 const compiler = join(electronRoot, 'node_modules', 'typescript', 'bin', 'tsc')
 const nowMs = Date.parse('2026-08-07T12:00:00.000Z')
 
 function compile(outputRoot) {
   const result = spawnSync(process.execPath, [compiler, '--target', 'ES2022', '--module', 'commonjs', '--moduleResolution', 'node',
-    '--strict', '--skipLibCheck', '--outDir', outputRoot, source], { cwd: electronRoot, encoding: 'utf8' })
+    '--strict', '--skipLibCheck', '--outDir', outputRoot, ...sources], { cwd: electronRoot, encoding: 'utf8' })
   if (result.status !== 0) throw new Error(`managed policy contract compilation failed:\n${result.stdout}${result.stderr}`)
 }
 
@@ -54,6 +65,9 @@ function main() {
   try {
     compile(outputRoot)
     const { canonicalManagedPolicyPayload, validateManagedPolicyEnvelope } = require(join(outputRoot, 'managed_policy.js'))
+    const { projectManagedPolicyEnvelope } = require(join(outputRoot, 'managed_policy_runtime.js'))
+    const { getDefaultPolicy } = require(join(outputRoot, 'mock_data.js'))
+    const { createDefaultEdrPolicy } = require(join(outputRoot, 'edr_engine.js'))
 
     assert.deepEqual(validateManagedPolicyEnvelope(validEnvelope(), nowMs), [])
 
@@ -166,6 +180,88 @@ function main() {
       'MANAGED_POLICY_SIGNATURE_KEY_ID_INVALID',
       'MANAGED_POLICY_SIGNATURE_VALUE_INVALID',
     ])
+
+    const runtimeEnvelope = () => {
+      const envelope = validEnvelope()
+      const currentTime = Date.now()
+      envelope.issuedAt = new Date(currentTime - 60_000).toISOString()
+      envelope.expiresAt = new Date(currentTime + 7 * 24 * 60 * 60_000).toISOString()
+      envelope.protection = { ...getDefaultPolicy(), policyGeneration: envelope.generation }
+      envelope.detections = { ...createDefaultEdrPolicy(), policyGeneration: envelope.generation }
+      envelope.management = { intervalSeconds: 300, nested: { enabled: true } }
+      envelope.agent = { channel: 'stable', nested: { enabled: true } }
+      return envelope
+    }
+    const envelope = runtimeEnvelope()
+    const originalEnvelope = structuredClone(envelope)
+    const projection = projectManagedPolicyEnvelope(envelope)
+    assert.deepEqual(Object.keys(projection).sort(), [
+      'agent', 'edrPolicy', 'generation', 'management', 'protectionPolicy',
+    ])
+    assert.equal(projection.generation, envelope.generation)
+    assert.equal(projection.protectionPolicy.policyGeneration, envelope.generation)
+    assert.equal(projection.edrPolicy.policyGeneration, envelope.generation)
+    for (const policy of [projection.protectionPolicy, projection.edrPolicy]) {
+      assert.equal('signature' in policy, false)
+      assert.equal('tenantId' in policy, false)
+      assert.equal('deviceId' in policy, false)
+    }
+    projection.management.nested.enabled = false
+    projection.agent.nested.enabled = false
+    assert.equal(envelope.management.nested.enabled, true)
+    assert.equal(envelope.agent.nested.enabled, true)
+    assert.deepEqual(envelope, originalEnvelope, 'projection modified the managed envelope')
+
+    const invalidEnvelope = runtimeEnvelope()
+    invalidEnvelope.schemaVersion = 2
+    assert.throws(() => projectManagedPolicyEnvelope(invalidEnvelope),
+      /MANAGED_POLICY_ENVELOPE_INVALID:MANAGED_POLICY_SCHEMA_VERSION_INVALID/)
+
+    const unknownProtectionField = runtimeEnvelope()
+    unknownProtectionField.protection.signature = 'leak'
+    assert.throws(() => projectManagedPolicyEnvelope(unknownProtectionField),
+      /MANAGED_POLICY_PROTECTION_FIELD_UNKNOWN:signature/)
+
+    const invalidProtection = runtimeEnvelope()
+    invalidProtection.protection.fileActions.create = 'invalid'
+    assert.throws(() => projectManagedPolicyEnvelope(invalidProtection), /MANAGED_POLICY_PROTECTION_INVALID:/)
+
+    const missingRulePack = runtimeEnvelope()
+    delete missingRulePack.detections.rules
+    assert.throws(() => projectManagedPolicyEnvelope(missingRulePack),
+      /MANAGED_POLICY_DETECTIONS_INVALID:EDR_POLICY_INVALID/)
+    const incompleteRulePack = runtimeEnvelope()
+    incompleteRulePack.detections.rules.pop()
+    assert.throws(() => projectManagedPolicyEnvelope(incompleteRulePack),
+      /MANAGED_POLICY_DETECTIONS_INVALID:EDR_POLICY_INVALID/)
+
+    const protectionMismatch = runtimeEnvelope()
+    protectionMismatch.protection.policyGeneration--
+    assert.throws(() => projectManagedPolicyEnvelope(protectionMismatch),
+      /MANAGED_POLICY_PROTECTION_GENERATION_MISMATCH/)
+    const missingProtectionGeneration = runtimeEnvelope()
+    delete missingProtectionGeneration.protection.policyGeneration
+    assert.throws(() => projectManagedPolicyEnvelope(missingProtectionGeneration),
+      /MANAGED_POLICY_PROTECTION_GENERATION_MISMATCH/)
+    const detectionMismatch = runtimeEnvelope()
+    detectionMismatch.detections.policyGeneration--
+    assert.throws(() => projectManagedPolicyEnvelope(detectionMismatch),
+      /MANAGED_POLICY_DETECTION_GENERATION_MISMATCH/)
+    const missingDetectionGeneration = runtimeEnvelope()
+    delete missingDetectionGeneration.detections.policyGeneration
+    assert.throws(() => projectManagedPolicyEnvelope(missingDetectionGeneration),
+      /MANAGED_POLICY_DETECTION_GENERATION_MISMATCH/)
+
+    for (const field of ['management', 'agent']) {
+      const inheritedValue = runtimeEnvelope()
+      inheritedValue[field] = Object.create({ polluted: true })
+      assert.throws(() => projectManagedPolicyEnvelope(inheritedValue),
+        /MANAGED_POLICY_ENVELOPE_INVALID:MANAGED_POLICY_NON_JSON_VALUE/)
+      const nonJsonValue = runtimeEnvelope()
+      nonJsonValue[field].invalid = undefined
+      assert.throws(() => projectManagedPolicyEnvelope(nonJsonValue),
+        /MANAGED_POLICY_ENVELOPE_INVALID:MANAGED_POLICY_NON_JSON_VALUE/)
+    }
 
     process.stdout.write('Managed policy contract passed.\n')
   } finally {
