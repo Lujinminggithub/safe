@@ -5,6 +5,7 @@ import RiskEvents from '@/components/agent/RiskEvents.vue'
 import DeviceStatus from '@/components/agent/DeviceStatus.vue'
 import AppErrorDialog from '@/components/common/AppErrorDialog.vue'
 import { useAgentStore } from '@/stores/agent'
+import { buildUserAlert } from '@/utils/user_alert'
 
 const activeTab = ref<'overview' | 'events' | 'device'>('overview')
 const agentStore = useAgentStore()
@@ -14,31 +15,15 @@ const alertMessage = ref('')
 let refreshTimer: ReturnType<typeof setInterval> | null = null
 let removeAlertListener: (() => void) | null = null
 
-const INTERNAL_DETAIL_PATTERN = /["']?(?:[a-z]+Id|evidence|technique|generation)["']?\s*[:=]/i
-
-function sanitizeUserText(value: unknown, fallback: string, maxLength: number): string {
-  if (typeof value !== 'string') return fallback
-  const cleaned = value
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-  if (!cleaned) return fallback
-  const looksLikeRawData = (cleaned.includes('{') && cleaned.includes('}'))
-    || (cleaned.includes('[') && cleaned.includes(']'))
-  if (looksLikeRawData || INTERNAL_DETAIL_PATTERN.test(cleaned)) return fallback
-  return cleaned.length > maxLength ? `${cleaned.slice(0, maxLength - 1)}...` : cleaned
-}
-
 function closeWindow(): void {
   window.saferAPI.app.closeWindow()
 }
 
 onMounted(() => {
   removeAlertListener = window.saferAPI.security.onAlert((alert) => {
-    alertTitle.value = sanitizeUserText(alert?.title, '安全提示', 80)
-    const message = sanitizeUserText(alert?.message, '设备已按安全要求处理该操作。', 320)
-    const details = sanitizeUserText(alert?.details, '', 240)
-    alertMessage.value = details && details !== message ? `${message}\n${details}` : message
+    const userAlert = buildUserAlert(alert)
+    alertTitle.value = userAlert.title
+    alertMessage.value = userAlert.message
     alertOpen.value = true
   })
   void agentStore.refresh()

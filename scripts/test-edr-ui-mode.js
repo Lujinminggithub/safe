@@ -5,6 +5,7 @@ const { resolve } = require('path')
 const root = resolve(__dirname, '..')
 const appPath = resolve(root, 'src/electron/renderer/src/App.vue')
 const dialogPath = resolve(root, 'src/electron/renderer/src/components/common/AppErrorDialog.vue')
+const alertUtilityPath = resolve(root, 'src/electron/renderer/src/utils/user_alert.ts')
 const componentPaths = {
   overview: resolve(root, 'src/electron/renderer/src/components/agent/SecurityOverview.vue'),
   events: resolve(root, 'src/electron/renderer/src/components/agent/RiskEvents.vue'),
@@ -21,6 +22,7 @@ function main() {
     assert(existsSync(path), `agent ${name} component is missing`)
   }
   assert(existsSync(storePath), 'agent renderer store is missing')
+  assert(existsSync(alertUtilityPath), 'user alert sanitizer utility is missing')
   const app = readFileSync(appPath, 'utf8')
   const dialog = readFileSync(dialogPath, 'utf8')
   assert(dialog.includes('title="关闭" aria-label="关闭"'), 'the themed alert dialog close label is not user-readable Chinese')
@@ -45,10 +47,9 @@ function main() {
   ]) {
     assert(!app.toLowerCase().includes(professionalTerm.toLowerCase()), `professional term remains in App.vue: ${professionalTerm}`)
   }
-  assert(app.includes("cleaned.includes('{') && cleaned.includes('}')"), 'alert sanitizer does not reject embedded object data')
-  assert(app.includes("cleaned.includes('[') && cleaned.includes(']')"), 'alert sanitizer does not reject embedded array data')
-  assert(app.includes('maxLength'), 'alert sanitizer does not bound user-visible text')
-  assert(app.includes('\\u0000-\\u0008'), 'alert sanitizer does not remove control characters')
+  assert(app.includes("from '@/utils/user_alert'"), 'App does not import the tested user alert utility')
+  assert(app.includes('buildUserAlert(alert)'), 'App does not use the tested user alert utility')
+  assert(!app.includes('sanitizeUserText'), 'App retains an untested inline alert sanitizer')
 
   const store = readFileSync(storePath, 'utf8')
   assert(store.includes("defineStore('agent'"), 'agent store is not defined')
