@@ -8,7 +8,7 @@
   "scripts": {
     "dev": "vite",
     "copy-native": "node scripts/copy-native.js",
-    "build": "npm run copy-native && node scripts/verify-driver-signature.js && node scripts/clean-package-output.js && vite build && electron-builder && node scripts/verify-packaged-driver.js",
+    "build": "node scripts/generate-icons.js && npm run copy-native && node scripts/verify-driver-signature.js && node scripts/clean-package-output.js && vite build && electron-builder && node scripts/verify-packaged-driver.js",
     "preview": "vite preview",
     "rebuild": "@electron/rebuild",
     "postinstall": "electron-builder install-app-deps"
