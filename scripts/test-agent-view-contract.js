@@ -100,8 +100,14 @@ function main() {
     const baseSummary = {
       serviceRunning: true,
       driverHealthy: true,
+      protectionReadable: true,
+      protectionEnabled: true,
       maintenanceActive: false,
-      hasAttention: false,
+      managementError: false,
+      edrRuntimeAvailable: true,
+      capabilityStates: ['active'],
+      ruleHealthStates: ['active'],
+      highRiskFindingCount: 0,
       managementConfigured: true,
       managementConnected: true,
       lastSyncAt: '2026-08-07T09:00:00.000Z',
@@ -112,7 +118,7 @@ function main() {
     const expectedStates = [
       ['protected', {}],
       ['protected_offline', { managementConnected: false }],
-      ['attention', { hasAttention: true }],
+      ['attention', { highRiskFindingCount: 1 }],
       ['repair_required', { driverHealthy: false }],
       ['maintenance', { maintenanceActive: true }],
     ]
@@ -131,6 +137,35 @@ function main() {
       managementConfigured: false,
       managementConnected: false,
     }).state, 'protected')
+
+    const postureCases = [
+      ['normal online', {}, 'protected'],
+      ['management offline only', { managementConnected: false }, 'protected_offline'],
+      ['policy source error', { managementError: true }, 'attention'],
+      ['protection disabled', { protectionEnabled: false }, 'repair_required'],
+      ['protection unreadable', { protectionReadable: false }, 'repair_required'],
+      ['EDR runtime unavailable', { edrRuntimeAvailable: false }, 'repair_required'],
+      ['runtime sensor degraded', { capabilityStates: ['active', 'degraded'] }, 'attention'],
+      ['rule health degraded', { ruleHealthStates: ['active', 'degraded'] }, 'attention'],
+      ['expected unsupported sensor', { capabilityStates: ['active', 'unsupported'] }, 'protected'],
+      ['disabled rule', { ruleHealthStates: ['active', 'disabled'] }, 'protected'],
+      ['service stopped', { serviceRunning: false }, 'repair_required'],
+      ['driver failed', { driverHealthy: false }, 'repair_required'],
+      ['high-risk finding', { highRiskFindingCount: 2 }, 'attention'],
+      ['attention outranks offline', { managementConnected: false, managementError: true }, 'attention'],
+      ['repair outranks attention', { driverHealthy: false, highRiskFindingCount: 2 }, 'repair_required'],
+      ['maintenance outranks repair', {
+        maintenanceActive: true,
+        serviceRunning: false,
+        driverHealthy: false,
+        protectionReadable: false,
+        protectionEnabled: false,
+        managementError: true,
+      }, 'maintenance'],
+    ]
+    for (const [label, changes, expectedState] of postureCases) {
+      assert.equal(view.evaluateAgentUserState({ ...baseSummary, ...changes }), expectedState, label)
+    }
 
     assert.equal(view.parseAgentEventsLimit(undefined), 50)
     assert.equal(view.parseAgentEventsLimit({}), 50)

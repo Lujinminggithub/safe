@@ -611,8 +611,16 @@ async function dispatch(request: BrokerRequest): Promise<any> {
       return createAgentSummary({
         serviceRunning: true,
         driverHealthy: isAddonLoaded() && connection?.connected === true && connection?.canControl === true,
+        protectionReadable: protectionState !== null && typeof protectionState?.enabled === 'boolean' &&
+          typeof protectionState?.locked === 'boolean',
+        protectionEnabled: protectionState?.enabled === true,
         maintenanceActive: protectionState?.enabled === true && protectionState?.locked === false,
-        hasAttention: Boolean((edrStatus?.findingsBySeverity.critical || 0) + (edrStatus?.findingsBySeverity.high || 0)),
+        managementError: sourceStatus.lastError !== null,
+        edrRuntimeAvailable: edrStatus !== null,
+        capabilityStates: edrStatus?.capabilities.map((capability) => capability.state) || [],
+        ruleHealthStates: edrStatus?.ruleHealth.map((rule) => rule.state) || [],
+        highRiskFindingCount: (edrStatus?.findingsBySeverity.critical || 0) +
+          (edrStatus?.findingsBySeverity.high || 0),
         managementConfigured: sourceStatus.enabled,
         managementConnected,
         lastSyncAt: sourceStatus.lastSuccessAt,

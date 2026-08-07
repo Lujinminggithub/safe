@@ -31,8 +31,14 @@ export interface UserVisibleSecurityEvent {
 export interface AgentSummaryInput {
   serviceRunning: boolean
   driverHealthy: boolean
+  protectionReadable: boolean
+  protectionEnabled: boolean
   maintenanceActive: boolean
-  hasAttention: boolean
+  managementError: boolean
+  edrRuntimeAvailable: boolean
+  capabilityStates: Array<'active' | 'degraded' | 'unsupported'>
+  ruleHealthStates: Array<'active' | 'degraded' | 'unsupported' | 'disabled'>
+  highRiskFindingCount: number
   managementConfigured: boolean
   managementConnected: boolean
   lastSyncAt: string | null
@@ -93,16 +99,20 @@ export function mapFindingToUserEvent(finding: EdrFinding): UserVisibleSecurityE
   }
 }
 
-function userState(input: AgentSummaryInput): AgentUserState {
+export function evaluateAgentUserState(input: AgentSummaryInput): AgentUserState {
   if (input.maintenanceActive) return 'maintenance'
-  if (!input.serviceRunning || !input.driverHealthy) return 'repair_required'
-  if (input.hasAttention) return 'attention'
+  if (!input.serviceRunning || !input.driverHealthy || !input.protectionReadable ||
+      !input.protectionEnabled || !input.edrRuntimeAvailable) return 'repair_required'
+  if (input.managementError || input.highRiskFindingCount > 0 ||
+      input.capabilityStates.includes('degraded') || input.ruleHealthStates.includes('degraded')) {
+    return 'attention'
+  }
   if (input.managementConfigured && !input.managementConnected) return 'protected_offline'
   return 'protected'
 }
 
 export function createAgentSummary(input: AgentSummaryInput): AgentSummary {
-  const state = userState(input)
+  const state = evaluateAgentUserState(input)
   const lastSyncAt = typeof input.lastSyncAt === 'string' && Number.isFinite(Date.parse(input.lastSyncAt))
     ? new Date(input.lastSyncAt).toISOString()
     : null
