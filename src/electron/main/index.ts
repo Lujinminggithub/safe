@@ -13,6 +13,7 @@ import { parseSelfCheckArgs, runInstalledProxySelfCheck } from './modules/proxy_
 import { parseProtectionMaintenanceArgs, runProtectionMaintenance } from './modules/protection_maintenance'
 import { isSystemBrokerMode, startSystemBroker, stopSystemBroker } from './modules/system_broker'
 import { requestBroker } from './modules/broker_client'
+import { SecurityAlertBridge } from './modules/security_alert_bridge'
 import { createTray, setMainWindow } from './tray'
 import { createMainWindow } from './window'
 
@@ -20,6 +21,7 @@ const selfCheckArgs = parseSelfCheckArgs()
 const deliverySelfCheckArgs = parseDeliverySelfCheckArgs()
 const protectionMaintenanceArgs = parseProtectionMaintenanceArgs()
 const systemBrokerMode = isSystemBrokerMode()
+let securityAlertBridge: SecurityAlertBridge | null = null
 
 function installDriverCert(): void {
   try {
@@ -91,6 +93,8 @@ process.on('unhandledRejection', (reason: any) => {
 })
 
 app.on('before-quit', () => {
+  securityAlertBridge?.stop()
+  securityAlertBridge = null
   BrowserWindow.getAllWindows().forEach((window) => {
     ;(window as any)._isQuitting = true
   })
@@ -166,6 +170,18 @@ if (gotTheLock) {
     const mainWindow = createMainWindow()
     registerProductHandlers()
 
+    securityAlertBridge = new SecurityAlertBridge({
+      requestEvents: () => requestBroker('agent.events', { limit: 200 }),
+      getTarget: () => {
+        if (mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return null
+        return { send: (channel, alert) => mainWindow.webContents.send(channel, alert) }
+      },
+    })
+    mainWindow.once('closed', () => {
+      securityAlertBridge?.stop()
+      securityAlertBridge = null
+    })
+
     try {
       createTray(mainWindow)
       setMainWindow(mainWindow)
@@ -174,6 +190,7 @@ if (gotTheLock) {
     }
 
     mainWindow.webContents.once('did-finish-load', () => {
+      securityAlertBridge?.start()
       setTimeout(() => {
         void autoLoadDriver()
       }, 0)

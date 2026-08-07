@@ -59,7 +59,9 @@ function main() {
   assert(store.includes('window.saferAPI.agent.getSummary()'), 'agent store does not read the summary')
   assert(store.includes('window.saferAPI.agent.getEvents(50)'), 'agent store does not read the bounded event list')
   assert(store.includes('if (loading.value)'), 'agent refresh lacks re-entry protection')
-  assert(store.includes('Promise.all'), 'agent summary and events are not read concurrently')
+  assert(store.includes('Promise.allSettled'), 'agent summary and events are not settled independently')
+  assert(store.includes('summaryError'), 'agent store does not expose summary-specific failure state')
+  assert(store.includes('eventsError'), 'agent store does not expose event-specific failure state')
   for (const forbiddenApi of ['.edr.', '.dlp.', '.monitor.', '.audit.', '.proxy.', '.security.', '.app.']) {
     assert(!store.includes(forbiddenApi), `agent store accesses a forbidden API: ${forbiddenApi}`)
   }
@@ -92,9 +94,13 @@ function main() {
   assert(!eventTable.includes('state-message'), 'empty or loading events remain inside the horizontally scrolling table')
   assert(!eventTable.includes('agentStore.loading'), 'event loading state remains coupled to the wide table')
   assert(!eventTable.includes('events.length === 0'), 'event empty state remains coupled to the wide table')
+  assert(components.events.includes('v-if="agentStore.eventsError"'), 'events view lacks a dedicated event error')
+  assert(components.events.includes('v-if="agentStore.events.length === 0"'),
+    'event error replaces the retained event snapshot instead of displaying independently')
   for (const label of ['设备名称', '客户端版本', '管理连接', '最近同步', '已连接', '离线']) {
     assert(components.device.includes(label), `device view is missing user label: ${label}`)
   }
+  assert(components.device.includes('无法确认'), 'device view presents a failed summary read as offline')
 
   const preload = readFileSync(preloadPath, 'utf8')
   const types = readFileSync(typesPath, 'utf8')

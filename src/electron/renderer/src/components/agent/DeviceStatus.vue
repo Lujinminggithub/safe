@@ -21,13 +21,13 @@ function formatTime(value: string | null | undefined): string {
       <div><dt>客户端版本</dt><dd>{{ agentStore.summary?.version || '-' }}</dd></div>
       <div>
         <dt>管理连接</dt>
-        <dd :class="agentStore.summary?.managementConnected ? 'connected' : 'offline'">
-          {{ agentStore.summary?.managementConnected ? '已连接' : '离线' }}
+        <dd :class="!agentStore.summary ? 'unknown' : agentStore.summary.managementConnected ? 'connected' : 'offline'">
+          {{ !agentStore.summary ? '无法确认' : agentStore.summary.managementConnected ? '已连接' : '离线' }}
         </dd>
       </div>
       <div><dt>最近同步</dt><dd>{{ formatTime(agentStore.summary?.lastSyncAt) }}</dd></div>
     </dl>
-    <p v-if="agentStore.error" class="error" role="status">{{ agentStore.error }}</p>
+    <p v-if="agentStore.summaryError" class="error" role="status">{{ agentStore.summaryError }}</p>
   </section>
 </template>
 
@@ -50,6 +50,7 @@ dt { color: #8597aa; }
 dd { margin: 0; color: #e0e8ef; overflow-wrap: anywhere; }
 dd.connected { color: #4bc493; }
 dd.offline { color: #e1bd62; }
+dd.unknown { color: #ef9aa2; }
 .error { margin: 0; padding: 14px 18px; border-top: 1px solid #65494e; color: #ef9aa2; }
 @media (max-width: 520px) {
   dl div { grid-template-columns: 1fr; gap: 6px; }

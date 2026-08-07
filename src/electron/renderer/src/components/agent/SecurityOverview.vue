@@ -5,6 +5,9 @@ import { useAgentStore } from '@/stores/agent'
 const agentStore = useAgentStore()
 
 const statePresentation = computed(() => {
+  if (agentStore.summaryError) {
+    return { label: '无法确认保护状态', description: '客户端服务暂时不可用，请重试或检查服务。', tone: 'danger' }
+  }
   switch (agentStore.summary?.state) {
     case 'protected':
       return { label: '已保护', description: '设备保护运行正常', tone: 'healthy' }
@@ -30,8 +33,8 @@ function formatTime(value: string | null | undefined): string {
 
 <template>
   <section class="overview" aria-labelledby="overview-title">
-    <div v-if="agentStore.error" class="notice-band" role="status">
-      <span>{{ agentStore.error }}</span>
+    <div v-if="agentStore.summaryError" class="notice-band" role="status">
+      <span>{{ agentStore.summaryError }}</span>
       <button type="button" :disabled="agentStore.loading" @click="agentStore.refresh">重试</button>
     </div>
 
