@@ -46,6 +46,11 @@ function event(id, overrides = {}) {
 async function main() {
   compileBridge()
   const { SecurityAlertBridge } = require(compiledModule('main/modules/security_alert_bridge.ts'))
+  const { EDR_CAPABILITY_IDS } = require(compiledModule('shared/edr_capabilities.ts'))
+  const bridgeSource = readFileSync(join(electronRoot, 'main', 'modules', 'security_alert_bridge.ts'), 'utf8')
+  assert(bridgeSource.includes("from '../../shared/user_visible_text'"),
+    'main alert bridge does not use the shared user-visible text boundary')
+  assert(!bridgeSource.includes('INTERNAL_CONTENT'), 'main alert bridge retains a drifting private sanitizer')
   const productMain = readFileSync(join(electronRoot, 'main', 'index.ts'), 'utf8')
   assert(productMain.includes("from './modules/security_alert_bridge'"), 'product main does not import the alert bridge')
   assert(productMain.includes("requestBroker('agent.events', { limit: 200 })"),
@@ -98,18 +103,53 @@ async function main() {
     assert(!JSON.stringify(alerts[1][1]).includes(internal), `embedded alert value leaked ${internal}`)
   }
 
+  const boundaryCases = [
+    ['process_snapshot', 'normal-target'],
+    ['ATTCK T1055', 'normal-target'],
+    ['ATT&CK T1003', 'normal-target'],
+    ['rule\u200bId=private', 'normal-target'],
+    ['EDR-CRED-001', 'normal-target'],
+    ['normal.exe', '前缀 {"token":"private"} 后缀'],
+    ['normal.exe', 'policy generation 88 evidence private'],
+    ...EDR_CAPABILITY_IDS.map((capabilityId) => [`状态 ${capabilityId}`, 'normal-target']),
+  ]
+  const boundaryStart = alerts.length
+  current = [...current, ...boundaryCases.map(([application, target], index) => event(`boundary-${index}`, {
+    outcome: 'blocked', application, target,
+  }))]
+  await bridge.pollNow()
+  assert.equal(alerts.length, boundaryStart + boundaryCases.length)
+  for (const [index, [application, target]] of boundaryCases.entries()) {
+    const output = JSON.stringify(alerts[boundaryStart + index][1])
+    for (const internal of [application, target, 'private']) {
+      if (internal !== 'normal.exe' && internal !== 'normal-target') {
+        assert(!output.includes(internal), `user-visible boundary leaked ${JSON.stringify(internal)}`)
+      }
+    }
+  }
+
+  const beforeChinese = alerts.length
+  current = [...current, event('normal-chinese', {
+    outcome: 'blocked', application: '企业微信.exe', target: 'C:\\用户\\公开\\报告.docx',
+  })]
+  await bridge.pollNow()
+  assert.equal(alerts.length, beforeChinese + 1)
+  assert(alerts.at(-1)[1].message.includes('企业微信.exe'), 'normal Chinese application was not preserved')
+  assert(alerts.at(-1)[1].message.includes('C:\\用户\\公开\\报告.docx'), 'normal Chinese target was not preserved')
+
+  const beforeLowObserved = alerts.length
   current = [...current, event('low-observed', { severity: 'info' })]
   await bridge.pollNow()
-  assert.equal(alerts.length, 2, 'low observed event should not interrupt the user')
+  assert.equal(alerts.length, beforeLowObserved, 'low observed event should not interrupt the user')
 
   current = [...current, event('critical-observed', { severity: 'critical' })]
   await bridge.pollNow()
-  assert.equal(alerts.length, 3, 'critical observed event did not produce an alert')
+  assert.equal(alerts.length, beforeLowObserved + 1, 'critical observed event did not produce an alert')
 
   available = false
   current = [...current, event('destroyed-window', { outcome: 'contained' })]
   await bridge.pollNow()
-  assert.equal(alerts.length, 3, 'destroyed window still received an alert')
+  assert.equal(alerts.length, beforeLowObserved + 1, 'destroyed window still received an alert')
 
   fail = true
   await bridge.pollNow()
@@ -117,12 +157,12 @@ async function main() {
   available = true
   current = [...current, event('after-recovery', { outcome: 'failed' })]
   await bridge.pollNow()
-  assert.equal(alerts.length, 4, 'bridge did not recover after a broker poll failure')
+  assert.equal(alerts.length, beforeLowObserved + 2, 'bridge did not recover after a broker poll failure')
 
   bridge.stop()
   assert.equal(clearedTimer, 17, 'stop did not clear the poll timer')
   await timerCallback()
-  assert.equal(alerts.length, 4, 'stopped bridge continued polling')
+  assert.equal(alerts.length, beforeLowObserved + 2, 'stopped bridge continued polling')
 
   process.stdout.write('Security alert bridge behavior passed.\n')
 }

@@ -1,3 +1,5 @@
+import { sanitizeUserVisibleText } from '../../shared/user_visible_text'
+
 export interface UserSecurityAlert {
   title: string
   message: string
@@ -27,7 +29,6 @@ interface AlertEvent {
 
 const DEFAULT_INTERVAL_MS = 5_000
 const DEFAULT_MAX_SEEN_IDS = 1_024
-const INTERNAL_CONTENT = /rule\s*id|evidence|att\s*&\s*ck|\bt\d{4}(?:\.\d{3})?\b|policy\s*generation|capabilit(?:y|ies)|\bedr-[a-z0-9-]+/iu
 
 function ownString(record: unknown, key: string): string | null {
   if (typeof record !== 'object' || record === null || Array.isArray(record)) return null
@@ -42,13 +43,7 @@ function ownString(record: unknown, key: string): string | null {
 }
 
 function displayText(value: string | null, fallback: string, maxLength: number): string {
-  if (value === null || value.length > maxLength * 4) return fallback
-  const cleaned = value.normalize('NFKC')
-    .replace(/[\u0000-\u001f\u007f-\u009f]+/gu, ' ')
-    .replace(/\s+/gu, ' ')
-    .trim()
-  if (INTERNAL_CONTENT.test(cleaned) || /^[\[{]/u.test(cleaned)) return fallback
-  return cleaned ? cleaned.slice(0, maxLength) : fallback
+  return sanitizeUserVisibleText(value, maxLength) ?? fallback
 }
 
 function readEvent(input: unknown): AlertEvent | null {

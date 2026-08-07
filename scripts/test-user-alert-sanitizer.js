@@ -6,6 +6,7 @@ const ts = require(resolve(__dirname, '../src/electron/node_modules/typescript')
 const root = resolve(__dirname, '..')
 const sourcePath = resolve(root, 'src/electron/renderer/src/utils/user_alert.ts')
 const sharedCapabilitiesPath = resolve(root, 'src/electron/shared/edr_capabilities.ts')
+const sharedTextPath = resolve(root, 'src/electron/shared/user_visible_text.ts')
 
 function loadTypeScriptModule(modulePath, dependencies = {}) {
   const source = readFileSync(modulePath, 'utf8')
@@ -31,9 +32,13 @@ function loadTypeScriptModule(modulePath, dependencies = {}) {
 
 function main() {
   assert(existsSync(sharedCapabilitiesPath), 'shared EDR capability source is missing')
+  assert(existsSync(sharedTextPath), 'shared user-visible text boundary is missing')
   const shared = loadTypeScriptModule(sharedCapabilitiesPath)
+  const sharedText = loadTypeScriptModule(sharedTextPath, {
+    './edr_capabilities': shared,
+  })
   const utility = loadTypeScriptModule(sourcePath, {
-    '../../../shared/edr_capabilities': shared,
+    '../../../shared/user_visible_text': sharedText,
   })
   const { buildUserAlert } = utility
   assert.equal(typeof buildUserAlert, 'function', 'user alert utility does not export buildUserAlert')
