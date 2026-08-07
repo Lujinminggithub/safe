@@ -13,7 +13,7 @@ const MAX_SCAN_LENGTH = 16_384
 const MAX_JSON_NESTING = 64
 const MAX_JSON_CANDIDATES = 128
 
-const DEFAULT_IGNORABLE_PATTERN = /[\p{Cf}\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u3164\uFE00-\uFE0F\uFFA0\u{E0000}-\u{E0FFF}]/gu
+const DEFAULT_IGNORABLE_PATTERN = /\p{Default_Ignorable_Code_Point}+/gu
 
 const INTERNAL_PATTERNS: readonly RegExp[] = [
   /\b(?:EDR|DLP)\b/iu,

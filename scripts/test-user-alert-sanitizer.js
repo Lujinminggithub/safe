@@ -69,13 +69,16 @@ function main() {
     'ATT\u200b&CK T1003',
     'policy\u2060 generation 17',
     'capab\u200dility ID process_snapshot',
+    'E\u2065DR-PROC-001',
+    'process\ufff0_snapshot active',
+    'capab\ufff8ility ID process_snapshot',
   ]) {
     assert.equal(buildUserAlert({ title: '安全提示', message }).message, safeFallback,
       `default-ignorable character bypassed filtering: ${JSON.stringify(message)}`)
   }
 
-  const invisibleOutput = buildUserAlert({ title: '文件\u202e访问提示', message: '设备\ufe0f已保护' })
-  assert(!/[\u200b\u200c\u200d\u2060\ufeff\u202a-\u202e\u2066-\u2069\ufe00-\ufe0f]/u.test(
+  const invisibleOutput = buildUserAlert({ title: '文件\u202e访问\u2065提示', message: '设备\ufe0f已\ufff0保\ufff8护' })
+  assert(!/[\u200b\u200c\u200d\u2060\u2065\ufeff\ufff0\ufff8\u202a-\u202e\u2066-\u2069\ufe00-\ufe0f]/u.test(
     invisibleOutput.title + invisibleOutput.message), 'default-ignorable characters remain in output')
 
   for (const message of ['请检查文件 [副本]。', '版本 [2026]', '{草稿}']) {
