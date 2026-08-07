@@ -92,6 +92,7 @@ export class EdrEventStore {
   private scheduled = false
   private flushHandle: NodeJS.Immediate | null = null
   private flushPromise: Promise<void> | null = null
+  private reconcileQueueBeforeFlush = false
 
   constructor(private readonly root: string, options: EdrEventStoreOptions = {}) {
     this.now = options.now || Date.now
@@ -203,6 +204,23 @@ export class EdrEventStore {
 
   private async flushQueue(): Promise<void> {
     if (!this.queue.length) return
+    if (this.reconcileQueueBeforeFlush) {
+      try {
+        const durable = this.replay()
+        const durableSequence = BigInt(durable.at(-1)?.sequence || '0')
+        const pending = this.queue.filter((item) => BigInt(item.event.sequence) > durableSequence)
+        this.queue.splice(0, this.queue.length, ...pending)
+        this.reconcileQueueBeforeFlush = false
+        if (!this.queue.length) {
+          this.state = 'active'
+          this.details = 'Checksummed event segments ready'
+          return
+        }
+      } catch (error: any) {
+        this.markDegraded(`Event reconciliation failed: ${error?.code || error?.message || String(error)}`)
+        return
+      }
+    }
     const batch = this.queue.splice(0, this.queue.length)
     try {
       let cursor = 0
@@ -226,13 +244,25 @@ export class EdrEventStore {
       }
       this.writeIndexes()
       this.applyRetention()
-      if (this.state === 'active') this.details = 'Checksummed event segments ready'
+      this.state = 'active'
+      this.details = 'Checksummed event segments ready'
     } catch (error: any) {
-      const durable = this.replay()
-      const durableSequence = BigInt(durable.at(-1)?.sequence || '0')
+      let durableSequence = 0n
+      let recoveryError: any = null
+      try {
+        const durable = this.replay()
+        durableSequence = BigInt(durable.at(-1)?.sequence || '0')
+      } catch (candidate: any) {
+        recoveryError = candidate
+      }
       const retry = batch.filter((item) => BigInt(item.event.sequence) > durableSequence)
       this.queue.unshift(...retry.slice(0, Math.max(0, this.maxQueue - this.queue.length)))
-      this.markDegraded(`Event append failed: ${error?.code || error?.message || String(error)}`)
+      const appendDetails = error?.code || error?.message || String(error)
+      const recoveryDetails = recoveryError
+        ? `; recovery read failed: ${recoveryError?.code || recoveryError?.message || String(recoveryError)}`
+        : ''
+      if (recoveryError) this.reconcileQueueBeforeFlush = true
+      this.markDegraded(`Event append failed: ${appendDetails}${recoveryDetails}`)
     }
   }
 
@@ -340,7 +370,9 @@ export class EdrEventStore {
     this.scheduled = true
     this.flushHandle = setImmediate(() => {
       this.flushHandle = null
-      void this.flush()
+      void this.flush().catch((error: any) => {
+        this.markDegraded(`Event flush failed: ${error?.code || error?.message || String(error)}`)
+      })
     })
   }
 

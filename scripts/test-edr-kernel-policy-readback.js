@@ -1,0 +1,94 @@
+const { strict: assert } = require('assert')
+const { mkdtempSync, readFileSync, rmSync } = require('fs')
+const { tmpdir } = require('os')
+const { join, resolve } = require('path')
+const { spawnSync } = require('child_process')
+
+const root = resolve(__dirname, '..')
+const electronRoot = join(root, 'src', 'electron')
+const outputRoot = join(electronRoot, '.edr-kernel-policy-readback-test-build')
+const compiler = join(electronRoot, 'node_modules', 'typescript', 'bin', 'tsc')
+const sources = ['mock_data.ts', 'policy_matrix.ts', 'runtime.ts', 'policy_store.ts']
+  .map((name) => join(electronRoot, 'main', 'modules', name))
+
+function compile() {
+  rmSync(outputRoot, { recursive: true, force: true })
+  const result = spawnSync(process.execPath, [compiler, '--target', 'ES2022', '--module', 'commonjs',
+    '--moduleResolution', 'node', '--strict', '--skipLibCheck', '--outDir', outputRoot, ...sources],
+  { cwd: electronRoot, encoding: 'utf8' })
+  if (result.status !== 0) throw new Error(`EDR kernel policy readback compilation failed:\n${result.stdout}${result.stderr}`)
+}
+
+function main() {
+  const storageRoot = mkdtempSync(join(tmpdir(), 'personalsafer-edr-policy-readback-'))
+  process.env.PS_POLICY_STORAGE_ROOT = storageRoot
+  try {
+    compile()
+    const { getDefaultPolicy } = require(join(outputRoot, 'mock_data.js'))
+    const { applyPolicyToKernel } = require(join(outputRoot, 'policy_store.js'))
+    const edrIds = [
+      'EDR-MEM-001', 'EDR-CRED-001', 'EDR-CRED-002', 'EDR-PERSIST-001',
+      'EDR-PERSIST-002', 'EDR-PERSIST-003', 'EDR-DEF-001', 'EDR-DRV-001',
+      'EDR-RANSOM-002',
+    ]
+    const edrPolicy = { rules: edrIds.map((id) => ({ id, enabled: true, mode: 'audit', exceptions: [] })) }
+    let applied
+    const addon = { dlp: { policy_manager: {
+      setPolicy: (value) => { applied = structuredClone(value); return true },
+      getPolicy: () => ({
+        ...structuredClone(applied),
+        edrRuleActions: Object.fromEntries(Object.entries(applied.edrRuleActions)
+          .map(([key, value]) => [key, value === 'audit' ? 'log' : value])),
+      }),
+    } } }
+
+    const result = applyPolicyToKernel(addon, getDefaultPolicy(), edrPolicy)
+    assert.equal(result.success, true, 'native log readback must be equivalent to the requested audit action')
+
+    addon.dlp.policy_manager.getPolicy = () => ({
+      ...structuredClone(applied),
+      fileFilterEnabled: true,
+    })
+    const dlpMismatch = applyPolicyToKernel(addon, getDefaultPolicy(), edrPolicy)
+    assert.equal(dlpMismatch.success, false, 'EDR startup must reject a driver that keeps DLP enabled')
+    assert.match(dlpMismatch.error, /fileFilterEnabled/, 'DLP disable mismatch does not identify the field')
+
+    const disabledEdrPolicy = { rules: edrIds.map((id) => ({ id, enabled: false, mode: 'disabled', exceptions: [] })) }
+    addon.dlp.policy_manager.getPolicy = () => ({
+      ...structuredClone(applied),
+      edrRuleActions: Object.fromEntries(Object.keys(applied.edrRuleActions).map((key) => [key, 'allow'])),
+    })
+    assert.equal(applyPolicyToKernel(addon, getDefaultPolicy(), disabledEdrPolicy).success, true,
+      'native allow readback must be equivalent to the requested none action')
+
+    addon.dlp.policy_manager.getPolicy = () => ({
+      ...structuredClone(applied),
+      edrRuleActions: { ...structuredClone(applied.edrRuleActions), memoryInjection: 'block' },
+    })
+    const mismatch = applyPolicyToKernel(addon, getDefaultPolicy(), edrPolicy)
+    assert.equal(mismatch.success, false, 'a real EDR action mismatch must remain fail-closed')
+    assert.match(mismatch.error, /memoryInjection/, 'EDR action mismatch does not identify the differing action set')
+
+    const broker = readFileSync(join(electronRoot, 'main', 'modules', 'system_broker.ts'), 'utf8')
+    const startup = broker.slice(broker.indexOf('export async function startSystemBroker'))
+    assert(startup.indexOf('initializeManagedStorage(') < startup.indexOf('startEdrRuntime('),
+      'managed storage ACLs must be initialized before the EDR runtime starts writing')
+    const storage = broker.slice(broker.indexOf('function initializeManagedStorage'), broker.indexOf('function brokerQuarantineRoot'))
+    assert(storage.indexOf("'/grant:r'") < storage.indexOf('probeManagedStorage(dataRoot)'),
+      'managed storage must be hardened before its write probe runs')
+    assert(storage.indexOf('probeManagedStorage(dataRoot)') < storage.indexOf("'/reset'"),
+      'managed storage ACL reset must be a recovery path, not a normal-start operation')
+    assert(storage.lastIndexOf('probeManagedStorage(dataRoot)') > storage.indexOf("'/reset'"),
+      'managed storage must be re-probed after ACL recovery')
+    assert(storage.includes("[eventsRoot, '/reset'"), 'ACL recovery must be limited to the EDR event directory')
+    assert(!storage.includes("[dataRoot, '/reset'"), 'ACL recovery must not reset the complete product data tree')
+    assert(storage.includes("['EPERM', 'EACCES']"), 'ACL reset must only run for an access-denied write probe')
+    process.stdout.write('EDR kernel policy readback tests passed.\n')
+  } finally {
+    delete process.env.PS_POLICY_STORAGE_ROOT
+    rmSync(storageRoot, { recursive: true, force: true })
+    rmSync(outputRoot, { recursive: true, force: true })
+  }
+}
+
+main()

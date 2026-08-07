@@ -223,6 +223,54 @@ export function normalizePolicy(policy: any): any {
   return normalized
 }
 
+// The EDR product keeps the kernel sensors and EDR response rules, but must not
+// inherit any DLP enforcement from an older installation or a center payload.
+export function toEdrRuntimePolicy(policy: any): any {
+  const normalized = normalizePolicy(policy)
+  const disabledEndpointControls = Object.fromEntries(
+    Object.entries(normalized.endpointControls).map(([name, control]) => [name, {
+      ...(control as Record<string, unknown>),
+      enabled: false,
+    }]),
+  )
+  const emptyRuleFields = Object.keys(STRING_RULE_LIMITS)
+  const projected = {
+    ...normalized,
+    fileFilterEnabled: false,
+    networkFilterEnabled: false,
+    auditEnabled: false,
+    unifiedRules: [],
+    endpointControls: disabledEndpointControls,
+    applicationControl: {
+      ...normalized.applicationControl,
+      enabled: false,
+      imNetworkFallbackBlock: false,
+      cloudNetworkFallbackBlock: false,
+    },
+    fileActions: Object.fromEntries(Object.keys(normalized.fileActions).map((name) => [name, 'none'])),
+    networkActions: Object.fromEntries(Object.keys(normalized.networkActions).map((name) => [name, 'none'])),
+    blockedPorts: [],
+    fileContentInspection: {
+      ...normalized.fileContentInspection,
+      enabled: false,
+      failureMode: 'open',
+      failureModeByChannel: Object.fromEntries(
+        Object.keys(normalized.fileContentInspection.failureModeByChannel).map((name) => [name, 'log']),
+      ),
+      matchAction: 'log',
+      keywords: [],
+      regexPatterns: [],
+      dictionaries: [],
+      edmRecords: [],
+      idmHashes: [],
+      labels: [],
+      ocr: { ...normalized.fileContentInspection.ocr, enabled: false },
+    },
+  }
+  for (const field of emptyRuleFields) projected[field] = []
+  return projected
+}
+
 export function validatePolicy(policy: any): string[] {
   const normalized = normalizePolicy(policy)
   const errors: string[] = []
@@ -315,19 +363,19 @@ export function initializePolicyStore(): any {
       loaded = null
     }
   }
-  activePolicy = normalizePolicy(loaded || getDefaultPolicy())
+  activePolicy = toEdrRuntimePolicy(loaded || getDefaultPolicy())
   writePolicy(activePolicy)
   return activePolicy
 }
 
 export function getPersistedPolicy(): any {
-  return normalizePolicy(activePolicy || initializePolicyStore())
+  return toEdrRuntimePolicy(activePolicy || initializePolicyStore())
 }
 
 export function persistPolicy(policy: any): any {
   const errors = validatePolicy(policy)
   if (errors.length > 0) throw new Error(errors.join('；'))
-  activePolicy = normalizePolicy(policy)
+  activePolicy = toEdrRuntimePolicy(policy)
   writePolicy(activePolicy)
   return getPersistedPolicy()
 }
@@ -335,7 +383,7 @@ export function persistPolicy(policy: any): any {
 export function persistPolicyFromSource(policy: any): { changed: boolean; policy: any } {
   const errors = validatePolicy(policy)
   if (errors.length > 0) throw new Error(errors.join('；'))
-  const candidate = normalizePolicy(policy)
+  const candidate = toEdrRuntimePolicy(policy)
   const current = getPersistedPolicy()
   if (candidate.policyGeneration < current.policyGeneration) {
     throw new Error(`POLICY_ROLLBACK_REJECTED:${candidate.policyGeneration}<${current.policyGeneration}`)
@@ -352,16 +400,16 @@ export function persistPolicyFromSource(policy: any): { changed: boolean; policy
 }
 
 export function preparePolicyUpdate(policy: any): any {
-  const currentGeneration = normalizePolicy(activePolicy || initializePolicyStore()).policyGeneration
+  const currentGeneration = toEdrRuntimePolicy(activePolicy || initializePolicyStore()).policyGeneration
   const requestedGeneration = Number(policy?.policyGeneration) || 0
-  return normalizePolicy({
+  return toEdrRuntimePolicy({
     ...policy,
     policyGeneration: Math.max(currentGeneration + 1, requestedGeneration),
   })
 }
 
 export function toKernelPolicy(policy: any, edrPolicy?: { rules?: Array<{ id: string; enabled: boolean; mode: string; exceptions?: unknown[] }> }): any {
-  const normalized = normalizePolicy(policy)
+  const normalized = toEdrRuntimePolicy(policy)
   const edrAction = (ruleId: string): 'none' | 'audit' | 'block' => {
     const rule = edrPolicy?.rules?.find((item) => item.id === ruleId)
     if (!rule?.enabled || rule.mode === 'disabled') return 'none'
@@ -417,8 +465,21 @@ export function transformNativePolicy(nativePolicy: any): any {
   })
 }
 
+function normalizeKernelEdrActions(actions: any): Record<string, string> {
+  const normalized: Record<string, string> = {}
+  for (const key of Object.keys(actions || {}).sort()) {
+    const value = String(actions[key] || '').toLowerCase()
+    normalized[key] = value === 'allow' || value === 'none'
+      ? 'none'
+      : value === 'audit' || value === 'log'
+        ? 'audit'
+        : value
+  }
+  return normalized
+}
+
 export function getPolicyReadbackDifferences(requested: any, applied: any): string[] {
-  const requestedPolicy = normalizePolicy(requested)
+  const requestedPolicy = toEdrRuntimePolicy(requested)
   const appliedPolicy = normalizePolicy(applied)
   const differences: string[] = []
   for (const field of Object.keys(STRING_RULE_LIMITS)) {
@@ -470,8 +531,21 @@ export function applyPolicyToKernel(addon: any, policy: any, edrPolicy?: { rules
   }
   const appliedPolicy = transformNativePolicy(nativePolicy)
   const differences = getPolicyReadbackDifferences(policy, appliedPolicy)
-  if (JSON.stringify(nativePolicy.edrRuleActions || {}) !== JSON.stringify(kernelPolicy.edrRuleActions || {})) {
-    return { success: false, error: 'kernel EDR policy readback mismatch' }
+  const dlpReadbackMismatch = differences.filter((field) =>
+    field !== 'policyGeneration')
+  if (dlpReadbackMismatch.length > 0) {
+    return {
+      success: false,
+      error: `kernel DLP disable readback mismatch: ${dlpReadbackMismatch.join(',')}`,
+    }
+  }
+  const requestedEdrActions = normalizeKernelEdrActions(kernelPolicy.edrRuleActions)
+  const appliedEdrActions = normalizeKernelEdrActions(nativePolicy.edrRuleActions)
+  if (JSON.stringify(appliedEdrActions) !== JSON.stringify(requestedEdrActions)) {
+    return {
+      success: false,
+      error: `kernel EDR policy readback mismatch: requested=${JSON.stringify(requestedEdrActions)} applied=${JSON.stringify(appliedEdrActions)}`,
+    }
   }
   return {
     success: true,

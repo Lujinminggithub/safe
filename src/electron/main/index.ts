@@ -3,12 +3,10 @@ import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { registerHandlers } from './ipc/handler_registry'
-import { flushEventPersistence, initializeEventPersistence, startEventPolling, stopEventPolling } from './modules/dlp_events'
-import { startDeliveryWorker, stopDeliveryWorker } from './modules/delivery_worker'
+import { flushEventPersistence, initializeEventPersistence } from './modules/dlp_events'
 import { parseDeliverySelfCheckArgs, runInstalledDeliverySelfCheck } from './modules/delivery_self_check'
 import { initLogger } from './modules/logger'
-import { startLocalProxy, stopLocalProxy, updateLocalProxyPolicy } from './modules/local_proxy'
-import { applyPolicyToKernel, getPersistedPolicy, initializePolicyStore } from './modules/policy_store'
+import { initializePolicyStore } from './modules/policy_store'
 import { flushQuarantineCatalog, initializeQuarantineCatalog } from './modules/quarantine_catalog'
 import { getAddon, isAddonLoaded } from './modules/native_loader'
 import { parseSelfCheckArgs, runInstalledProxySelfCheck } from './modules/proxy_self_check'
@@ -17,8 +15,6 @@ import { isSystemBrokerMode, startSystemBroker, stopSystemBroker } from './modul
 import { requestBroker } from './modules/broker_client'
 import { createTray, setMainWindow } from './tray'
 import { createMainWindow } from './window'
-import { closeDlpTip } from './modules/dlp_tip'
-import { startEndpointControls, stopEndpointControls } from './modules/endpoint_controls'
 
 const selfCheckArgs = parseSelfCheckArgs()
 const deliverySelfCheckArgs = parseDeliverySelfCheckArgs()
@@ -64,13 +60,6 @@ async function autoLoadDriver(): Promise<void> {
         console.error('[AutoLoad] driver is loaded but the device connection failed')
         return
       }
-      updateLocalProxyPolicy(result.policy || getPersistedPolicy())
-      startEventPolling()
-      try {
-        await startLocalProxy({ enabled: true, installSystemProxy: true, mitmEnabled: true })
-      } catch (error: any) {
-        console.warn('[AutoLoad] local proxy start failed:', error?.message || error)
-      }
       console.log(`[AutoLoad] driver loaded${result.alreadyRunning ? ' (already running)' : ''}`)
     } else console.warn('[AutoLoad] driver load failed:', result?.error)
   } catch (error: any) {
@@ -106,11 +95,6 @@ app.on('before-quit', () => {
     ;(window as any)._isQuitting = true
   })
   try {
-    stopEventPolling()
-  } catch {
-    // Ignore shutdown cleanup failures.
-  }
-  try {
     flushEventPersistence()
   } catch {
     // Ignore persistence flush failures on shutdown.
@@ -120,10 +104,6 @@ app.on('before-quit', () => {
   } catch {
     // Ignore catalog flush failures during shutdown.
   }
-  void stopDeliveryWorker()
-  void stopLocalProxy()
-  closeDlpTip()
-  stopEndpointControls()
   if (systemBrokerMode) void stopSystemBroker()
 })
 
@@ -195,8 +175,6 @@ if (gotTheLock) {
 
     mainWindow.webContents.once('did-finish-load', () => {
       setTimeout(() => {
-        startDeliveryWorker()
-        startEndpointControls()
         void autoLoadDriver()
       }, 0)
     })

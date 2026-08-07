@@ -922,7 +922,7 @@ ProtectHandlePreOperation(_In_ PVOID RegistrationContext, _Inout_ POB_PRE_OPERAT
         ? PolicyEngineQueryEdrCredentialProcessAction()
         : FileActionNone;
     if (objectType == PS_EDR_HANDLE_OBJECT_PROCESS && protectedTarget &&
-        !ProtectIsMaintenanceProcess(sourcePid)) {
+        !ProtectIsProcessProtected(sourcePid)) {
         *desiredAccess &= ~PS_PROTECT_DENIED_PROCESS_ACCESS;
     }
     if (credentialAction == FileActionBlock && !ProtectShouldBypassDlp(sourcePid)) {

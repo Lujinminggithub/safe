@@ -76,6 +76,43 @@ async function main() {
     assert.equal(full.health().state, 'degraded')
     assert.equal(full.health().queued, 1, 'disk-full event was discarded from the bounded queue')
 
+    const denied = new EdrEventStore(join(storageRoot, 'denied'), {
+      now: () => now,
+      io: { appendAndSync: () => { throw Object.assign(new Error('access denied'), { code: 'EPERM' }) } },
+    })
+    denied.replay = () => { throw Object.assign(new Error('access denied during recovery'), { code: 'EPERM' }) }
+    denied.enqueue(observation(now))
+    await denied.flush()
+    assert.equal(denied.health().state, 'degraded', 'recovery read failure was not contained by the event store')
+    assert.equal(denied.health().queued, 1, 'access-denied event was discarded from the bounded queue')
+
+    const uncertainDeniedRoot = mkdtempSync(join(tmpdir(), 'personalsafer-edr-uncertain-denied-'))
+    let uncertainDeniedWrites = 0
+    const uncertainDenied = new EdrEventStore(uncertainDeniedRoot, {
+      now: () => now,
+      io: { appendAndSync: (path, content) => {
+        uncertainDeniedWrites++
+        appendFileSync(path, content, 'utf8')
+        throw Object.assign(new Error('fsync result unavailable'), { code: 'EIO' })
+      } },
+    })
+    const replayUncertainDenied = uncertainDenied.replay.bind(uncertainDenied)
+    let denyRecoveryRead = true
+    uncertainDenied.replay = () => {
+      if (denyRecoveryRead) throw Object.assign(new Error('recovery read denied'), { code: 'EPERM' })
+      return replayUncertainDenied()
+    }
+    uncertainDenied.enqueue(observation(now))
+    await uncertainDenied.flush()
+    assert.equal(uncertainDenied.health().queued, 1, 'uncertain append was discarded while recovery read was denied')
+    denyRecoveryRead = false
+    await uncertainDenied.flush()
+    assert.equal(uncertainDeniedWrites, 1, 'uncertain durable append was written twice after access recovered')
+    assert.equal(uncertainDenied.replay().length, 1, 'uncertain durable append corrupted the event sequence after retry')
+    assert.equal(uncertainDenied.health().queued, 0, 'durable uncertain append remained queued after reconciliation')
+    assert.equal(uncertainDenied.health().state, 'active', 'event store did not recover after durable reconciliation')
+    rmSync(uncertainDeniedRoot, { recursive: true, force: true })
+
     const bounded = new EdrEventStore(join(storageRoot, 'bounded'), { now: () => now, maxQueue: 1 })
     assert.equal(bounded.enqueue(observation(now)).accepted, true)
     assert.equal(bounded.enqueue(observation(now + 1)).accepted, false)

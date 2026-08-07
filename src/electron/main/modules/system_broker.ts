@@ -1,7 +1,7 @@
 import { createServer, type Server, type Socket } from 'node:net'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
-import { mkdirSync } from 'node:fs'
+import { closeSync, mkdirSync, openSync, readdirSync, rmSync, writeSync } from 'node:fs'
 import { unlink } from 'node:fs/promises'
 import { spawnSync } from 'node:child_process'
 import { availableParallelism } from 'node:os'
@@ -196,9 +196,11 @@ function requireKernel(): { addon: any; kernel: any } {
 
 function initializeManagedStorage(quarantineRoot: string): void {
   const dataRoot = join(process.env.ProgramData || 'C:\\ProgramData', 'PersonalSafer')
+  const eventsRoot = join(dataRoot, 'edr', 'events')
   const managedDirectories = [
     join(dataRoot, 'config'),
     join(dataRoot, 'edr'),
+    eventsRoot,
     join(quarantineRoot, 'OutboundStaging'),
     join(quarantineRoot, 'Blocked'),
     join(dataRoot, 'OutboundTransactions'),
@@ -207,18 +209,65 @@ function initializeManagedStorage(quarantineRoot: string): void {
   if (!isRunningAsLocalSystem()) throw new Error('MANAGED_STORAGE_REQUIRES_LOCAL_SYSTEM')
 
   const icacls = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'icacls.exe')
-  for (const directory of managedDirectories) {
-    const result = spawnSync(icacls, [
-      directory,
-      '/inheritance:r',
-      '/grant:r',
-      '*S-1-5-18:(OI)(CI)F',
-      '*S-1-5-32-544:(OI)(CI)F',
-      '/T', '/C', '/Q',
-    ], { windowsHide: true, encoding: 'utf8' })
-    if (result.status !== 0) {
-      throw new Error(`MANAGED_STORAGE_ACL_FAILED:${directory}:${result.stderr || result.stdout}`)
+  const applyAcls = () => {
+    for (const directory of managedDirectories) {
+      const result = spawnSync(icacls, [
+        directory,
+        '/inheritance:r',
+        '/grant:r',
+        '*S-1-5-18:(OI)(CI)F',
+        '*S-1-5-32-544:(OI)(CI)F',
+        '/T', '/C', '/Q',
+      ], { windowsHide: true, encoding: 'utf8' })
+      if (result.status !== 0) {
+        throw new Error(`MANAGED_STORAGE_ACL_FAILED:${directory}:${result.stderr || result.stdout}`)
+      }
     }
+  }
+
+  applyAcls()
+  try {
+    probeManagedStorage(dataRoot)
+    return
+  } catch (error: any) {
+    if (!['EPERM', 'EACCES'].includes(error?.code || '')) {
+      throw new Error(`MANAGED_STORAGE_WRITE_PROBE_FAILED:${error?.code || error?.message || String(error)}`)
+    }
+  }
+
+  const reset = spawnSync(icacls, [eventsRoot, '/reset', '/T', '/C', '/Q'], {
+    windowsHide: true,
+    encoding: 'utf8',
+  })
+  if (reset.status !== 0) {
+    throw new Error(`MANAGED_STORAGE_ACL_RESET_FAILED:${eventsRoot}:${reset.stderr || reset.stdout}`)
+  }
+  applyAcls()
+  try {
+    probeManagedStorage(dataRoot)
+  } catch (error: any) {
+    throw new Error(`MANAGED_STORAGE_WRITE_PROBE_FAILED:${error?.code || error?.message || String(error)}`)
+  }
+}
+
+function probeManagedStorage(dataRoot: string): void {
+  const eventsRoot = join(dataRoot, 'edr', 'events')
+  mkdirSync(eventsRoot, { recursive: true })
+  const probePath = join(eventsRoot, `.write-probe-${process.pid}-${Date.now()}`)
+  let descriptor: number | null = null
+  try {
+    descriptor = openSync(probePath, 'wx')
+    writeSync(descriptor, 'probe', undefined, 'utf8')
+    closeSync(descriptor)
+    descriptor = null
+    for (const name of readdirSync(eventsRoot)) {
+      if (!/^events-.*\.jsonl$/.test(name)) continue
+      const existing = openSync(join(eventsRoot, name), 'a')
+      closeSync(existing)
+    }
+  } finally {
+    if (descriptor !== null) closeSync(descriptor)
+    rmSync(probePath, { force: true })
   }
 }
 
@@ -916,8 +965,9 @@ export async function startSystemBroker(): Promise<void> {
   if (isPackagedRuntime() && !isRunningAsLocalSystem()) {
     throw new Error('SYSTEM_BROKER_REQUIRES_LOCAL_SYSTEM')
   }
-  initializePolicyStore()
   const packaged = isPackagedRuntime()
+  if (packaged) initializeManagedStorage(brokerQuarantineRoot())
+  initializePolicyStore()
   const edrStorageRoot = process.env.PS_EDR_STORAGE_ROOT || (packaged
     ? join(process.env.ProgramData || 'C:\\ProgramData', 'PersonalSafer', 'edr')
     : join(process.cwd(), '.personalsafer-dev', 'edr'))
@@ -945,7 +995,6 @@ export async function startSystemBroker(): Promise<void> {
   console.log(`[broker] listening on ${BROKER_PIPE_PATH}`)
   try {
     if (packaged) {
-      initializeManagedStorage(brokerQuarantineRoot())
       const cacheRestore = restoreCachedPolicyFromSource()
       if (cacheRestore.error) console.warn('[broker] policy source cache restore failed:', cacheRestore.error)
       if (cacheRestore.edrPolicy) requireEdrRuntime().setPolicy(cacheRestore.edrPolicy)

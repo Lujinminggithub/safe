@@ -9,6 +9,7 @@ const storePath = resolve(root, 'src/electron/renderer/src/stores/edr.ts')
 const preloadPath = resolve(root, 'src/electron/preload/index.ts')
 const typesPath = resolve(root, 'src/electron/renderer/src/types/global.d.ts')
 const handlersPath = resolve(root, 'src/electron/main/ipc/handler_registry.ts')
+const mainPath = resolve(root, 'src/electron/main/index.ts')
 
 function main() {
   assert(existsSync(componentPath), 'EDR renderer component is missing')
@@ -37,6 +38,13 @@ function main() {
   assert(!readFileSync(storePath, 'utf8').includes('setRuleMode'), 'renderer store can mutate signed policy')
   assert(!readFileSync(componentPath, 'utf8').includes('<select'), 'EDR policy table is editable')
   for (const hiddenApi of ['clearFindings', 'dlp: {', 'audit: {', 'proxy: {']) assert(!preload.includes(hiddenApi), `preload exposes hidden API: ${hiddenApi}`)
+
+  const main = readFileSync(mainPath, 'utf8')
+  const interactiveStartup = main.slice(main.indexOf('const mainWindow = createMainWindow()'))
+  for (const forbidden of ['startDeliveryWorker()', 'startEndpointControls()', 'startEventPolling()',
+    'startLocalProxy(', 'updateLocalProxyPolicy(']) {
+    assert(!interactiveStartup.includes(forbidden), `EDR interactive startup still enables DLP: ${forbidden}`)
+  }
   process.stdout.write('EDR UI mode contract passed.\n')
 }
 
