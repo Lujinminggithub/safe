@@ -36,6 +36,9 @@ function formatTime(value: string): string {
     </header>
 
     <div v-if="agentStore.error" class="state-message error" role="status">{{ agentStore.error }}</div>
+    <div v-else-if="agentStore.events.length === 0" class="event-state state-message" role="status">
+      {{ agentStore.loading ? '正在加载安全记录...' : '暂无风险事件' }}
+    </div>
     <div v-else class="table-wrap">
       <table aria-label="风险事件列表">
         <thead>
@@ -48,12 +51,6 @@ function formatTime(value: string): string {
             <td class="truncate" :title="event.application || '-'">{{ event.application || '-' }}</td>
             <td class="truncate target" :title="event.target || '-'">{{ event.target || '-' }}</td>
             <td>{{ outcomeLabels[event.outcome] }}</td>
-          </tr>
-          <tr v-if="!agentStore.loading && agentStore.events.length === 0">
-            <td class="state-message" colspan="5">暂无风险事件</td>
-          </tr>
-          <tr v-if="agentStore.loading && agentStore.events.length === 0">
-            <td class="state-message" colspan="5">正在加载安全记录...</td>
           </tr>
         </tbody>
       </table>

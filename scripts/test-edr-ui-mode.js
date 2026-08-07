@@ -84,6 +84,14 @@ function main() {
     assert(components.events.includes(label), `events view is missing enum mapping: ${label}`)
   }
   assert(!/\{\{\s*event\.(?:severity|outcome)\s*\}\}/u.test(components.events), 'events renders an internal enum')
+  const eventTableStart = components.events.indexOf('<table')
+  const eventTableEnd = components.events.indexOf('</table>', eventTableStart)
+  assert(eventTableStart >= 0 && eventTableEnd > eventTableStart, 'events view is missing the event table')
+  const eventTable = components.events.slice(eventTableStart, eventTableEnd)
+  assert(components.events.includes('class="event-state state-message"'), 'empty and loading events lack a viewport-sized state region')
+  assert(!eventTable.includes('state-message'), 'empty or loading events remain inside the horizontally scrolling table')
+  assert(!eventTable.includes('agentStore.loading'), 'event loading state remains coupled to the wide table')
+  assert(!eventTable.includes('events.length === 0'), 'event empty state remains coupled to the wide table')
   for (const label of ['设备名称', '客户端版本', '管理连接', '最近同步', '已连接', '离线']) {
     assert(components.device.includes(label), `device view is missing user label: ${label}`)
   }
