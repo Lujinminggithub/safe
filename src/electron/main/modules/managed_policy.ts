@@ -111,27 +111,34 @@ const ENVELOPE_FIELDS = [
 ] as const
 const SIGNATURE_FIELDS = ['algorithm', 'keyId', 'value'] as const
 const AGENT_FIELDS = ['collection', 'retention', 'upload', 'update', 'notifications'] as const
-const AGENT_COLLECTION_FIELDS = ['processes', 'files', 'network', 'securityEvents'] as const
-const AGENT_RETENTION_FIELDS = ['eventDays', 'maxBytes'] as const
-const AGENT_UPLOAD_FIELDS = ['enabled', 'batchSize', 'intervalSeconds'] as const
-const AGENT_UPDATE_FIELDS = ['channel', 'automatic'] as const
-const AGENT_NOTIFICATION_FIELDS = ['enabled', 'minimumSeverity', 'displaySeconds'] as const
+export const AGENT_COLLECTION_FIELDS = ['processes', 'files', 'network', 'securityEvents'] as const
+export const AGENT_RETENTION_FIELDS = ['eventDays', 'maxBytes'] as const
+export const AGENT_UPLOAD_FIELDS = ['enabled', 'batchSize', 'intervalSeconds'] as const
+export const AGENT_UPDATE_FIELDS = ['channel', 'automatic'] as const
+export const AGENT_NOTIFICATION_FIELDS = ['enabled', 'minimumSeverity', 'displaySeconds'] as const
 const RESPONSE_FIELDS = ['defaults', 'rules'] as const
-const RESPONSE_RULE_FIELDS = ['ruleId', 'actions', 'maxTargets', 'timeoutMs', 'failureMode'] as const
-const RESPONSE_DEFAULT_FIELDS = ['actions', 'maxTargets', 'timeoutMs', 'failureMode'] as const
+export const RESPONSE_RULE_FIELDS = ['ruleId', 'actions', 'maxTargets', 'timeoutMs', 'failureMode'] as const
+export const RESPONSE_DEFAULT_FIELDS = ['actions', 'maxTargets', 'timeoutMs', 'failureMode'] as const
 const MANAGEMENT_FIELDS = ['endpoints', 'tls', 'connection', 'bypass'] as const
-const MANAGEMENT_ENDPOINT_FIELDS = ['id', 'httpsUrl', 'websocketUrl', 'priority'] as const
-const MANAGEMENT_TLS_FIELDS = ['minimumVersion', 'requireMutualTls', 'trustAnchorIds'] as const
-const MANAGEMENT_CONNECTION_FIELDS = [
+export const MANAGEMENT_ENDPOINT_FIELDS = ['id', 'httpsUrl', 'websocketUrl', 'priority'] as const
+export const MANAGEMENT_TLS_FIELDS = ['minimumVersion', 'requireMutualTls', 'trustAnchorIds'] as const
+export const MANAGEMENT_CONNECTION_FIELDS = [
   'heartbeatSeconds', 'pollIntervalSeconds', 'requestTimeoutMs', 'maxBackoffSeconds',
 ] as const
-const MANAGEMENT_BYPASS_FIELDS = ['addresses', 'ports'] as const
+export const MANAGEMENT_BYPASS_FIELDS = ['addresses', 'ports'] as const
 const MAX_SCHEMA_ERROR_LENGTH = 256
 
-function safeUnknownPath(path: string, field: string): string {
+export function ownDataValue<T = unknown>(source: object, key: PropertyKey): T | undefined {
+  const descriptor = Object.getOwnPropertyDescriptor(source, key)
+  return descriptor && Object.hasOwn(descriptor, 'value') ? descriptor.value as T : undefined
+}
+
+export function formatManagedPolicyUnknownFieldError(code: string, path: string, field: string): string {
+  const safeCode = /^MANAGED_POLICY_[A-Z_]{1,96}$/.test(code) ? code : 'MANAGED_POLICY_FIELD_UNKNOWN'
+  const safePath = /^[A-Za-z0-9_.\[\]-]{0,160}$/.test(path) ? path : 'field'
   const segment = /^[A-Za-z0-9_-]{1,64}$/.test(field) ? field : '<unknown>'
-  const result = path ? path + '.' + segment : segment
-  return result.slice(0, MAX_SCHEMA_ERROR_LENGTH - 'MANAGED_POLICY_FIELD_UNKNOWN:'.length)
+  const result = safePath ? safePath + '.' + segment : segment
+  return (safeCode + ':' + result).slice(0, MAX_SCHEMA_ERROR_LENGTH)
 }
 
 function addUnknownFields(
@@ -143,7 +150,7 @@ function addUnknownFields(
   if (!isPlainObject(value)) return
   const allowed = new Set(allowedFields)
   for (const field of Object.keys(value)) {
-    if (!allowed.has(field)) add('MANAGED_POLICY_FIELD_UNKNOWN:' + safeUnknownPath(path, field))
+    if (!allowed.has(field)) add(formatManagedPolicyUnknownFieldError('MANAGED_POLICY_FIELD_UNKNOWN', path, field))
   }
 }
 
@@ -323,7 +330,7 @@ function encodeStrictJson(
       const items: string[] = []
       for (let index = 0; index < value.length; index++) {
         const descriptor = descriptors[String(index)]
-        if (!descriptor || !descriptor.enumerable || !('value' in descriptor)) return nonJsonValue()
+        if (!descriptor || !descriptor.enumerable || !Object.hasOwn(descriptor, 'value')) return nonJsonValue()
         items.push(encodeStrictJson(descriptor.value, omitSignatureValue, [...path, String(index)], ancestors))
       }
       return `[${items.join(',')}]`
@@ -333,7 +340,7 @@ function encodeStrictJson(
     const entries: string[] = []
     for (const key of (ownKeys as string[]).sort()) {
       const descriptor = descriptors[key]
-      if (!descriptor?.enumerable || !('value' in descriptor)) return nonJsonValue()
+      if (!descriptor?.enumerable || !Object.hasOwn(descriptor, 'value')) return nonJsonValue()
       const encoded = encodeStrictJson(descriptor.value, omitSignatureValue, [...path, key], ancestors)
       if (!(omitSignatureValue && path.length === 1 && path[0] === 'signature' && key === 'value')) {
         entries.push(`${JSON.stringify(key)}:${encoded}`)

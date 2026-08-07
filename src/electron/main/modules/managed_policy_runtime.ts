@@ -1,12 +1,25 @@
 import { EdrEngine } from './edr_engine'
 import type { EdrPolicy } from './edr_types'
 import {
+  AGENT_COLLECTION_FIELDS,
+  AGENT_NOTIFICATION_FIELDS,
+  AGENT_RETENTION_FIELDS,
+  AGENT_UPDATE_FIELDS,
+  AGENT_UPLOAD_FIELDS,
   compareManagedAgentVersions,
+  formatManagedPolicyUnknownFieldError,
+  MANAGEMENT_BYPASS_FIELDS,
+  MANAGEMENT_CONNECTION_FIELDS,
+  MANAGEMENT_ENDPOINT_FIELDS,
+  MANAGEMENT_TLS_FIELDS,
+  RESPONSE_DEFAULT_FIELDS,
+  RESPONSE_RULE_FIELDS,
   type ManagedAgentPolicy,
   type ManagedManagementPolicy,
   type ManagedPolicyEnvelope,
   type ManagedResponseRulePolicy,
   type ManagedResponsesPolicy,
+  ownDataValue,
   validateManagedPolicyEnvelope,
 } from './managed_policy'
 import { normalizePolicy, validatePolicy } from './policy_store'
@@ -102,7 +115,7 @@ function assertKnownFields(
   if (!object) return
   const known = new Set(fields)
   for (const field of Object.keys(object)) {
-    if (!known.has(field)) throw new Error(`${errorCode}:${path ? `${path}.` : ''}${field}`)
+    if (!known.has(field)) throw new Error(formatManagedPolicyUnknownFieldError(errorCode, path, field))
   }
 }
 
@@ -173,95 +186,67 @@ function externalError(code: string, cause: unknown): Error {
   return new Error(code, { cause: cause instanceof Error ? cause : new Error(code) })
 }
 
-function projectAgentPolicy(source: ManagedAgentPolicy): ManagedAgentPolicy {
-  return structuredClone({
-    ...(source.collection === undefined ? {} : {
-      collection: {
-        processes: source.collection.processes,
-        files: source.collection.files,
-        network: source.collection.network,
-        securityEvents: source.collection.securityEvents,
-      },
-    }),
-    ...(source.retention === undefined ? {} : {
-      retention: {
-        eventDays: source.retention.eventDays,
-        maxBytes: source.retention.maxBytes,
-      },
-    }),
-    ...(source.upload === undefined ? {} : {
-      upload: {
-        enabled: source.upload.enabled,
-        batchSize: source.upload.batchSize,
-        intervalSeconds: source.upload.intervalSeconds,
-      },
-    }),
-    ...(source.update === undefined ? {} : {
-      update: {
-        channel: source.update.channel,
-        automatic: source.update.automatic,
-      },
-    }),
-    ...(source.notifications === undefined ? {} : {
-      notifications: {
-        enabled: source.notifications.enabled,
-        minimumSeverity: source.notifications.minimumSeverity,
-        displaySeconds: source.notifications.displaySeconds,
-      },
-    }),
-  })
+function projectOwnDataFields(source: object, fields: readonly string[]): Record<string, unknown> {
+  const projection: Record<string, unknown> = {}
+  for (const field of fields) {
+    const value = ownDataValue(source, field)
+    if (value !== undefined) projection[field] = structuredClone(value)
+  }
+  return projection
 }
 
-function projectResponseRule(source: ManagedResponsesPolicy['defaults'] | ManagedResponseRulePolicy): ManagedResponseRulePolicy {
+function projectAgentPolicy(source: ManagedAgentPolicy): ManagedAgentPolicy {
+  const projection: Record<string, unknown> = {}
+  const collection = ownDataValue<NonNullable<ManagedAgentPolicy['collection']>>(source, 'collection')
+  const retention = ownDataValue<NonNullable<ManagedAgentPolicy['retention']>>(source, 'retention')
+  const upload = ownDataValue<NonNullable<ManagedAgentPolicy['upload']>>(source, 'upload')
+  const update = ownDataValue<NonNullable<ManagedAgentPolicy['update']>>(source, 'update')
+  const notifications = ownDataValue<NonNullable<ManagedAgentPolicy['notifications']>>(source, 'notifications')
+  if (collection !== undefined) {
+    projection.collection = projectOwnDataFields(collection, AGENT_COLLECTION_FIELDS)
+  }
+  if (retention !== undefined) projection.retention = projectOwnDataFields(retention, AGENT_RETENTION_FIELDS)
+  if (upload !== undefined) projection.upload = projectOwnDataFields(upload, AGENT_UPLOAD_FIELDS)
+  if (update !== undefined) projection.update = projectOwnDataFields(update, AGENT_UPDATE_FIELDS)
+  if (notifications !== undefined) {
+    projection.notifications = projectOwnDataFields(notifications, AGENT_NOTIFICATION_FIELDS)
+  }
+  return projection as ManagedAgentPolicy
+}
+
+function projectResponseRule(
+  source: ManagedResponsesPolicy['defaults'] | ManagedResponseRulePolicy,
+  includeRuleId: boolean,
+): ManagedResponseRulePolicy {
   if (!source) return {}
-  return structuredClone({
-    ...('ruleId' in source && source.ruleId !== undefined ? { ruleId: source.ruleId } : {}),
-    actions: source.actions,
-    maxTargets: source.maxTargets,
-    timeoutMs: source.timeoutMs,
-    failureMode: source.failureMode,
-  })
+  return projectOwnDataFields(source, includeRuleId ? RESPONSE_RULE_FIELDS : RESPONSE_DEFAULT_FIELDS)
 }
 
 function projectResponsesPolicy(source: ManagedResponsesPolicy): ManagedResponsesPolicy {
-  return structuredClone({
-    ...(source.defaults === undefined ? {} : { defaults: projectResponseRule(source.defaults) }),
-    ...(source.rules === undefined ? {} : { rules: source.rules.map(projectResponseRule) }),
-  })
+  const projection: Record<string, unknown> = {}
+  const defaults = ownDataValue<ManagedResponsesPolicy['defaults']>(source, 'defaults')
+  const rules = ownDataValue<ManagedResponsesPolicy['rules']>(source, 'rules')
+  if (defaults !== undefined) projection.defaults = projectResponseRule(defaults, false)
+  if (rules !== undefined) projection.rules = rules.map((rule) => projectResponseRule(rule, true))
+  return projection as ManagedResponsesPolicy
 }
 
 function projectManagementPolicy(source: ManagedManagementPolicy): ManagedManagementPolicy {
-  return structuredClone({
-    ...(source.endpoints === undefined ? {} : {
-      endpoints: source.endpoints.map((endpoint) => ({
-        id: endpoint.id,
-        httpsUrl: endpoint.httpsUrl,
-        websocketUrl: endpoint.websocketUrl,
-        priority: endpoint.priority,
-      })),
-    }),
-    ...(source.tls === undefined ? {} : {
-      tls: {
-        minimumVersion: source.tls.minimumVersion,
-        requireMutualTls: source.tls.requireMutualTls,
-        trustAnchorIds: source.tls.trustAnchorIds === undefined ? undefined : [...source.tls.trustAnchorIds],
-      },
-    }),
-    ...(source.connection === undefined ? {} : {
-      connection: {
-        heartbeatSeconds: source.connection.heartbeatSeconds,
-        pollIntervalSeconds: source.connection.pollIntervalSeconds,
-        requestTimeoutMs: source.connection.requestTimeoutMs,
-        maxBackoffSeconds: source.connection.maxBackoffSeconds,
-      },
-    }),
-    ...(source.bypass === undefined ? {} : {
-      bypass: {
-        addresses: source.bypass.addresses === undefined ? undefined : [...source.bypass.addresses],
-        ports: source.bypass.ports === undefined ? undefined : [...source.bypass.ports],
-      },
-    }),
-  })
+  const projection: Record<string, unknown> = {}
+  const endpoints = ownDataValue<ManagedManagementPolicy['endpoints']>(source, 'endpoints')
+  const tls = ownDataValue<ManagedManagementPolicy['tls']>(source, 'tls')
+  const connection = ownDataValue<ManagedManagementPolicy['connection']>(source, 'connection')
+  const bypass = ownDataValue<ManagedManagementPolicy['bypass']>(source, 'bypass')
+  if (endpoints !== undefined) {
+    projection.endpoints = endpoints.map((endpoint) =>
+      projectOwnDataFields(endpoint, MANAGEMENT_ENDPOINT_FIELDS))
+  }
+  if (tls !== undefined) projection.tls = projectOwnDataFields(tls, MANAGEMENT_TLS_FIELDS)
+  if (connection !== undefined) {
+    projection.connection = projectOwnDataFields(connection, MANAGEMENT_CONNECTION_FIELDS)
+  }
+  if (bypass !== undefined) projection.bypass = projectOwnDataFields(bypass, MANAGEMENT_BYPASS_FIELDS)
+  return projection as ManagedManagementPolicy
 }
 
 export function projectManagedPolicyEnvelope(

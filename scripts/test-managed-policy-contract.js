@@ -294,6 +294,31 @@ function main() {
     assert.deepEqual(envelope, originalEnvelope, 'projection modified the managed envelope')
     assert.equal(/apiToken|privateKey|secret/.test(JSON.stringify(projection)), false)
 
+    const pollutedEnvelope = runtimeEnvelope()
+    delete pollutedEnvelope.responses.rules[0].ruleId
+    delete pollutedEnvelope.agent.update.automatic
+    delete pollutedEnvelope.management.connection.heartbeatSeconds
+    let pollutedProjection
+    try {
+      Object.defineProperties(Object.prototype, {
+        ruleId: { value: 'prototype-rule', enumerable: false, configurable: true },
+        automatic: { value: false, enumerable: false, configurable: true },
+        heartbeatSeconds: { value: 999, enumerable: false, configurable: true },
+      })
+      pollutedProjection = projectManagedPolicyEnvelope(pollutedEnvelope, '1.0.0.1')
+    } finally {
+      delete Object.prototype.ruleId
+      delete Object.prototype.automatic
+      delete Object.prototype.heartbeatSeconds
+    }
+    assert.equal(Object.hasOwn(pollutedProjection.responses.defaults, 'ruleId'), false)
+    assert.equal(Object.hasOwn(pollutedProjection.responses.rules[0], 'ruleId'), false)
+    assert.equal(Object.hasOwn(pollutedProjection.agent.update, 'automatic'), false)
+    assert.equal(Object.hasOwn(pollutedProjection.management.connection, 'heartbeatSeconds'), false)
+    assert.deepEqual(pollutedEnvelope.responses.rules[0], {
+      actions: ['isolate_network'], maxTargets: 1, timeoutMs: 10000, failureMode: 'deny',
+    })
+
     assert.doesNotThrow(() => projectManagedPolicyEnvelope(runtimeEnvelope(), '1.0.0.2'))
     assert.doesNotThrow(() => projectManagedPolicyEnvelope(runtimeEnvelope(), '1.0.1'))
     assert.equal(captureError(() => projectManagedPolicyEnvelope(runtimeEnvelope(), '1.0.0.0')).message,
@@ -343,6 +368,16 @@ function main() {
       assert.equal(captureError(() => projectManagedPolicyEnvelope(value, '1.0.0.1'), path).message,
         `MANAGED_POLICY_PROTECTION_FIELD_UNKNOWN:${path}`)
     }
+    const maliciousProtection = runtimeEnvelope()
+    const maliciousProtectionKey = 'x'.repeat(1000) + '\nprivate\u0001'
+    maliciousProtection.protection[maliciousProtectionKey] = true
+    const maliciousProtectionBefore = structuredClone(maliciousProtection)
+    const maliciousProtectionError = captureError(
+      () => projectManagedPolicyEnvelope(maliciousProtection, '1.0.0.1'))
+    assert(maliciousProtectionError.message.startsWith('MANAGED_POLICY_PROTECTION_FIELD_UNKNOWN:'))
+    assert(maliciousProtectionError.message.length <= 256)
+    assert.equal(/[\r\n\u0000-\u001f]|private/.test(maliciousProtectionError.message), false)
+    assert.deepEqual(maliciousProtection, maliciousProtectionBefore)
 
     const invalidProtection = runtimeEnvelope()
     invalidProtection.protection.fileActions.create = 'invalid'
@@ -382,6 +417,16 @@ function main() {
       assert.equal(captureError(() => projectManagedPolicyEnvelope(value, '1.0.0.1'), path).message,
         `MANAGED_POLICY_DETECTIONS_FIELD_UNKNOWN:${path}`)
     }
+    const maliciousDetection = runtimeEnvelope()
+    const maliciousDetectionKey = 'y'.repeat(1000) + '\r\nsecret\u0000'
+    maliciousDetection.detections[maliciousDetectionKey] = true
+    const maliciousDetectionBefore = structuredClone(maliciousDetection)
+    const maliciousDetectionError = captureError(
+      () => projectManagedPolicyEnvelope(maliciousDetection, '1.0.0.1'))
+    assert(maliciousDetectionError.message.startsWith('MANAGED_POLICY_DETECTIONS_FIELD_UNKNOWN:'))
+    assert(maliciousDetectionError.message.length <= 256)
+    assert.equal(/[\r\n\u0000-\u001f]|secret/.test(maliciousDetectionError.message), false)
+    assert.deepEqual(maliciousDetection, maliciousDetectionBefore)
 
     const missingRulePack = runtimeEnvelope()
     delete missingRulePack.detections.rules
