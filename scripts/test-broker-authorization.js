@@ -84,10 +84,33 @@ async function main() {
 
   await assert.rejects(
     () => authorization.authorizeAndDispatch(validRequest, authorizer, async () => { sideEffects++; }),
-    (error) => error?.message === 'BROKER_FORBIDDEN',
+    (error) => error?.message === 'BROKER_FORBIDDEN' && error?.cause?.message === 'BROKER_AUTH_REPLAY',
     'replayed nonce was accepted',
   )
   assert.equal(sideEffects, 1)
+
+  const boundaryStart = 1_790_000_000_000
+  let boundaryNow = boundaryStart
+  const boundaryAuthorizer = new authorization.BrokerAuthorizer(token, { now: () => boundaryNow })
+  const futureRequest = { version: 1, id: 'future-boundary', method: 'driver.load' }
+  futureRequest.auth = authorization.createBrokerRequestAuth(futureRequest, token, {
+    nowMs: boundaryStart + authorization.BROKER_AUTH_WINDOW_MS,
+    nonce: 'abcdefabcdefabcdefabcdefabcdefab',
+  })
+  let boundaryDispatches = 0
+  await authorization.authorizeAndDispatch(futureRequest, boundaryAuthorizer, async () => {
+    boundaryDispatches++
+    return 'accepted-once'
+  })
+  boundaryNow = boundaryStart + authorization.BROKER_AUTH_WINDOW_MS + 1
+  await assert.rejects(
+    () => authorization.authorizeAndDispatch(futureRequest, boundaryAuthorizer, async () => {
+      boundaryDispatches++
+    }),
+    (error) => error?.message === 'BROKER_FORBIDDEN' && error?.cause?.message === 'BROKER_AUTH_REPLAY',
+    'future-dated authentication was replayed after its first-observation nonce window',
+  )
+  assert.equal(boundaryDispatches, 1, 'future-dated replay reached dispatch twice')
 
   const wrongTokenRequest = { version: 1, id: 'wrong-token', method: 'policy.set', params: { policy: {} } }
   wrongTokenRequest.auth = authorization.createBrokerRequestAuth(wrongTokenRequest, Buffer.alloc(32, 0x33), {
@@ -107,7 +130,7 @@ async function main() {
   })
   await assert.rejects(
     () => authorization.authorizeAndDispatch(expiredRequest, authorizer, async () => { sideEffects++ }),
-    (error) => error?.message === 'BROKER_FORBIDDEN',
+    (error) => error?.message === 'BROKER_FORBIDDEN' && error?.cause?.message === 'BROKER_AUTH_EXPIRED',
     'expired authentication was accepted',
   )
   assert.equal(sideEffects, 1)

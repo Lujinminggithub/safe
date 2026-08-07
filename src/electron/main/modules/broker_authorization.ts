@@ -18,6 +18,16 @@ export interface BrokerAuthorizerOptions {
   now?: () => number
 }
 
+export type BrokerAuthFailure =
+  | 'BROKER_AUTH_INVALID'
+  | 'BROKER_AUTH_EXPIRED'
+  | 'BROKER_AUTH_REPLAY'
+
+export interface BrokerAuthorizationDecision {
+  role: BrokerRole
+  failure?: BrokerAuthFailure
+}
+
 export function brokerAuthTokenPath(): string {
   return process.env.PS_BROKER_AUTH_TOKEN_PATH || join(
     process.env.ProgramData || 'C:\\ProgramData',
@@ -88,31 +98,51 @@ export class BrokerAuthorizer {
     this.now = options.now || Date.now
   }
 
-  authorize(request: BrokerRequest): BrokerRole {
+  authorizeWithReason(request: BrokerRequest): BrokerAuthorizationDecision {
     const auth = request?.auth
     if (!this.token || this.token.length !== BROKER_AUTH_TOKEN_BYTES || !auth ||
         auth.role !== 'service_internal' || !Number.isSafeInteger(auth.timestampMs) ||
         !validHex(auth.nonce, BROKER_AUTH_NONCE_BYTES) || !validHex(auth.signature, 32)) {
-      return 'ui_readonly'
+      return { role: 'ui_readonly', failure: 'BROKER_AUTH_INVALID' }
     }
     const now = this.now()
-    if (Math.abs(now - auth.timestampMs) > BROKER_AUTH_WINDOW_MS) return 'ui_readonly'
-    this.pruneConsumedNonces(now)
-    if (this.consumedNonces.has(auth.nonce)) return 'ui_readonly'
+    if (Math.abs(now - auth.timestampMs) > BROKER_AUTH_WINDOW_MS) {
+      return { role: 'ui_readonly', failure: 'BROKER_AUTH_EXPIRED' }
+    }
+    this.pruneExpiredNonces(now)
+    if (this.consumedNonces.has(auth.nonce)) {
+      return { role: 'ui_readonly', failure: 'BROKER_AUTH_REPLAY' }
+    }
     const expected = createHmac('sha256', this.token)
       .update(signaturePayload(request, auth.role, auth.timestampMs, auth.nonce), 'utf8')
       .digest()
     const actual = Buffer.from(auth.signature, 'hex')
-    if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return 'ui_readonly'
-    this.consumedNonces.set(auth.nonce, now + BROKER_AUTH_WINDOW_MS)
-    return 'service_internal'
+    if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) {
+      return { role: 'ui_readonly', failure: 'BROKER_AUTH_INVALID' }
+    }
+    this.trimReplayCacheForInsert()
+    this.consumedNonces.set(
+      auth.nonce,
+      Math.max(now, auth.timestampMs) + BROKER_AUTH_WINDOW_MS,
+    )
+    return { role: 'service_internal' }
   }
 
-  private pruneConsumedNonces(now: number): void {
+  authorize(request: BrokerRequest): BrokerRole {
+    return this.authorizeWithReason(request).role
+  }
+
+  private pruneExpiredNonces(now: number): void {
     for (const [nonce, expiresAt] of this.consumedNonces) {
-      if (expiresAt < now || this.consumedNonces.size > MAX_REPLAY_ENTRIES) {
-        this.consumedNonces.delete(nonce)
-      }
+      if (expiresAt < now) this.consumedNonces.delete(nonce)
+    }
+  }
+
+  private trimReplayCacheForInsert(): void {
+    while (this.consumedNonces.size >= MAX_REPLAY_ENTRIES) {
+      const oldestNonce = this.consumedNonces.keys().next().value
+      if (typeof oldestNonce !== 'string') return
+      this.consumedNonces.delete(oldestNonce)
     }
   }
 }
@@ -126,7 +156,11 @@ export async function authorizeAndDispatch<T>(
   authorizer: BrokerAuthorizer,
   dispatch: (request: BrokerRequest, role: BrokerRole) => Promise<T>,
 ): Promise<T> {
-  const role = authorizer.authorize(request)
-  if (!isBrokerMethodAllowed(role, request?.method)) throw new Error('BROKER_FORBIDDEN')
-  return dispatch(request, role)
+  const decision = authorizer.authorizeWithReason(request)
+  if (!isBrokerMethodAllowed(decision.role, request?.method)) {
+    throw new Error('BROKER_FORBIDDEN', {
+      cause: new Error(decision.failure || 'BROKER_AUTH_REQUIRED'),
+    })
+  }
+  return dispatch(request, decision.role)
 }
