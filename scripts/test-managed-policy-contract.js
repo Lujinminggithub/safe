@@ -1,0 +1,113 @@
+const { strict: assert } = require('node:assert')
+const { mkdtempSync, rmSync } = require('node:fs')
+const { tmpdir } = require('node:os')
+const { join, resolve } = require('node:path')
+const { spawnSync } = require('node:child_process')
+
+const root = resolve(__dirname, '..')
+const electronRoot = join(root, 'src', 'electron')
+const source = join(electronRoot, 'main', 'modules', 'managed_policy.ts')
+const compiler = join(electronRoot, 'node_modules', 'typescript', 'bin', 'tsc')
+const nowMs = Date.parse('2026-08-07T12:00:00.000Z')
+
+function compile(outputRoot) {
+  const result = spawnSync(process.execPath, [compiler, '--target', 'ES2022', '--module', 'commonjs', '--moduleResolution', 'node',
+    '--strict', '--skipLibCheck', '--outDir', outputRoot, source], { cwd: electronRoot, encoding: 'utf8' })
+  if (result.status !== 0) throw new Error(`managed policy contract compilation failed:\n${result.stdout}${result.stderr}`)
+}
+
+function validEnvelope() {
+  return {
+    schemaVersion: 1,
+    tenantId: 'tenant-1',
+    deviceId: 'device-1',
+    generation: 7,
+    issuedAt: '2026-08-07T11:59:00.000Z',
+    expiresAt: '2026-08-14T12:00:00.000Z',
+    minimumAgentVersion: '2.4.0-rc.1+managed',
+    agent: { nested: { z: 1, a: 2 }, channels: ['stable', 'preview'] },
+    protection: { enabled: true },
+    detections: { rules: ['one', 'two'] },
+    responses: { isolate: false },
+    management: { intervalSeconds: 300 },
+    signature: { algorithm: 'ed25519', keyId: 'key-2026-08', value: Buffer.from('signature').toString('base64') },
+  }
+}
+
+function assertRejected(validate, mutate, expectedCode) {
+  const envelope = validEnvelope()
+  mutate(envelope)
+  const errors = validate(envelope, nowMs)
+  assert(errors.includes(expectedCode), `${expectedCode} missing from ${JSON.stringify(errors)}`)
+  assert.equal(new Set(errors).size, errors.length, 'validation errors must be deduplicated')
+}
+
+function main() {
+  const outputRoot = mkdtempSync(join(tmpdir(), 'personalsafer-managed-policy-'))
+  try {
+    compile(outputRoot)
+    const { canonicalManagedPolicyPayload, validateManagedPolicyEnvelope } = require(join(outputRoot, 'managed_policy.js'))
+
+    assert.deepEqual(validateManagedPolicyEnvelope(validEnvelope(), nowMs), [])
+
+    const reordered = Object.fromEntries(Object.entries(validEnvelope()).reverse())
+    reordered.agent = { channels: ['stable', 'preview'], nested: { a: 2, z: 1 } }
+    assert.deepEqual(canonicalManagedPolicyPayload(validEnvelope()), canonicalManagedPolicyPayload(reordered),
+      'object key order changed the canonical payload')
+
+    const reversedArray = validEnvelope()
+    reversedArray.agent.channels.reverse()
+    assert.notDeepEqual(canonicalManagedPolicyPayload(validEnvelope()), canonicalManagedPolicyPayload(reversedArray),
+      'array order did not change the canonical payload')
+
+    const firstPayload = canonicalManagedPolicyPayload(validEnvelope()).toString('utf8')
+    const changedSignature = validEnvelope()
+    changedSignature.signature.value = Buffer.from('different-signature').toString('base64')
+    assert.equal(canonicalManagedPolicyPayload(changedSignature).toString('utf8'), firstPayload,
+      'signature.value was included in the canonical payload')
+    const parsedPayload = JSON.parse(firstPayload)
+    assert.deepEqual(parsedPayload.signature, { algorithm: 'ed25519', keyId: 'key-2026-08' })
+    assert.equal(parsedPayload.agent.nested.z, 1, 'non-signature value properties must remain in the payload')
+
+    assertRejected(validateManagedPolicyEnvelope, (value) => { value.schemaVersion = 2 }, 'MANAGED_POLICY_SCHEMA_VERSION_INVALID')
+    assertRejected(validateManagedPolicyEnvelope, (value) => { value.tenantId = '   ' }, 'MANAGED_POLICY_TENANT_ID_INVALID')
+    assertRejected(validateManagedPolicyEnvelope, (value) => { value.deviceId = '' }, 'MANAGED_POLICY_DEVICE_ID_INVALID')
+    assertRejected(validateManagedPolicyEnvelope, (value) => { value.tenantId = 'x'.repeat(129) }, 'MANAGED_POLICY_TENANT_ID_INVALID')
+    assertRejected(validateManagedPolicyEnvelope, (value) => { value.generation = 0 }, 'MANAGED_POLICY_GENERATION_INVALID')
+    assertRejected(validateManagedPolicyEnvelope, (value) => { value.generation = 0x1_0000_0000 }, 'MANAGED_POLICY_GENERATION_INVALID')
+    assertRejected(validateManagedPolicyEnvelope, (value) => { value.generation = 1.5 }, 'MANAGED_POLICY_GENERATION_INVALID')
+    assertRejected(validateManagedPolicyEnvelope, (value) => { value.issuedAt = 'not-a-date' }, 'MANAGED_POLICY_ISSUED_AT_INVALID')
+    assertRejected(validateManagedPolicyEnvelope, (value) => { value.issuedAt = '2026-08-07T12:05:00.001Z' }, 'MANAGED_POLICY_ISSUED_AT_IN_FUTURE')
+    assertRejected(validateManagedPolicyEnvelope, (value) => { value.expiresAt = 'not-a-date' }, 'MANAGED_POLICY_EXPIRES_AT_INVALID')
+    assertRejected(validateManagedPolicyEnvelope, (value) => { value.expiresAt = '2026-08-07T11:59:30.000Z' }, 'MANAGED_POLICY_EXPIRED')
+    assertRejected(validateManagedPolicyEnvelope, (value) => { value.expiresAt = value.issuedAt }, 'MANAGED_POLICY_VALIDITY_INVALID')
+    assertRejected(validateManagedPolicyEnvelope, (value) => { value.expiresAt = '2026-09-06T11:59:00.001Z' }, 'MANAGED_POLICY_VALIDITY_TOO_LONG')
+    assertRejected(validateManagedPolicyEnvelope, (value) => { value.minimumAgentVersion = '2.4.0_rc1' }, 'MANAGED_POLICY_MINIMUM_AGENT_VERSION_INVALID')
+    assertRejected(validateManagedPolicyEnvelope, (value) => { value.minimumAgentVersion = 'v'.repeat(65) }, 'MANAGED_POLICY_MINIMUM_AGENT_VERSION_INVALID')
+    assertRejected(validateManagedPolicyEnvelope, (value) => { value.agent = [] }, 'MANAGED_POLICY_AGENT_INVALID')
+    assertRejected(validateManagedPolicyEnvelope, (value) => { value.protection = null }, 'MANAGED_POLICY_PROTECTION_INVALID')
+    assertRejected(validateManagedPolicyEnvelope, (value) => { value.detections = 'rules' }, 'MANAGED_POLICY_DETECTIONS_INVALID')
+    assertRejected(validateManagedPolicyEnvelope, (value) => { value.responses = [] }, 'MANAGED_POLICY_RESPONSES_INVALID')
+    assertRejected(validateManagedPolicyEnvelope, (value) => { value.management = null }, 'MANAGED_POLICY_MANAGEMENT_INVALID')
+    assertRejected(validateManagedPolicyEnvelope, (value) => { value.signature.algorithm = 'hmac-sha256' }, 'MANAGED_POLICY_SIGNATURE_ALGORITHM_INVALID')
+    assertRejected(validateManagedPolicyEnvelope, (value) => { value.signature.keyId = '  ' }, 'MANAGED_POLICY_SIGNATURE_KEY_ID_INVALID')
+    assertRejected(validateManagedPolicyEnvelope, (value) => { value.signature.keyId = 'k'.repeat(129) }, 'MANAGED_POLICY_SIGNATURE_KEY_ID_INVALID')
+    assertRejected(validateManagedPolicyEnvelope, (value) => { value.signature.value = '' }, 'MANAGED_POLICY_SIGNATURE_VALUE_INVALID')
+    assertRejected(validateManagedPolicyEnvelope, (value) => { value.signature.value = 'not base64!' }, 'MANAGED_POLICY_SIGNATURE_VALUE_INVALID')
+    assertRejected(validateManagedPolicyEnvelope, (value) => { value.signature.value = 'YQ' }, 'MANAGED_POLICY_SIGNATURE_VALUE_INVALID')
+    assertRejected(validateManagedPolicyEnvelope, (value) => { value.signature.value = Buffer.alloc(8193).toString('base64') }, 'MANAGED_POLICY_SIGNATURE_VALUE_TOO_LARGE')
+    assertRejected(validateManagedPolicyEnvelope, (value) => { value.agent.payload = 'x'.repeat(4 * 1024 * 1024) }, 'MANAGED_POLICY_ENVELOPE_TOO_LARGE')
+
+    assert.doesNotThrow(() => validateManagedPolicyEnvelope(null, nowMs))
+    const cyclic = validEnvelope()
+    cyclic.agent.self = cyclic.agent
+    assert.doesNotThrow(() => validateManagedPolicyEnvelope(cyclic, nowMs))
+    assert(validateManagedPolicyEnvelope(cyclic, nowMs).includes('MANAGED_POLICY_JSON_INVALID'))
+
+    process.stdout.write('Managed policy contract passed.\n')
+  } finally {
+    rmSync(outputRoot, { recursive: true, force: true })
+  }
+}
+
+main()
