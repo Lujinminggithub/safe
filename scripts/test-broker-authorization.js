@@ -163,7 +163,16 @@ async function main() {
     'BCryptGenRandom', 'ConvertStringSecurityDescriptorToSecurityDescriptorW',
     'D:P(A;;FA;;;SY)(A;;FR;;;BA)', 'MOVEFILE_REPLACE_EXISTING', 'MOVEFILE_WRITE_THROUGH',
     'PS_BROKER_AUTH_TOKEN_PATH', 'service_internal', 'timestampMs', 'nonce', 'signature',
+    'CreateJobObjectW', 'JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE', 'SetInformationJobObject',
+    'AssignProcessToJobObject', 'CREATE_SUSPENDED', 'ResumeThread',
+    'GetNamedPipeServerProcessId', 'EvaluateBrokerPipeReadiness',
   ]) assert(native.includes(tokenText), `native broker auth contract is missing ${tokenText}`)
+  assert(/AssignProcessToJobObject[\s\S]*TerminateProcess[\s\S]*WaitForSingleObject/.test(native),
+    'job assignment failure does not terminate and reap the suspended broker child')
+  assert(/CreateProcessW\([\s\S]*FALSE,[\s\S]*CREATE_SUSPENDED/.test(native),
+    'broker child can inherit the job handle or run before job assignment')
+  assert(/GetNamedPipeServerProcessId[\s\S]*serverProcessId != g_childProcessId/.test(native),
+    'pipe readiness does not bind the server PID to this service-start child')
   assert(!/LogServiceMessage\([^;]*(?:token|signature)/i.test(native), 'native service may log broker credentials')
   const nativeBroker = join(root, 'src', 'native', 'build', 'Release', 'PersonalSaferBroker.exe')
   assert(existsSync(nativeBroker), 'built native broker is unavailable for the auth known-answer test')

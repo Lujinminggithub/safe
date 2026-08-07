@@ -24,6 +24,8 @@ SERVICE_STATUS_HANDLE g_statusHandle = nullptr;
 SERVICE_STATUS g_status = {};
 HANDLE g_stopEvent = nullptr;
 HANDLE g_childProcess = nullptr;
+HANDLE g_brokerJob = nullptr;
+DWORD g_childProcessId = 0;
 DWORD g_statusCheckpoint = 0;
 std::wstring g_maintenanceInstallDirectory;
 std::wstring g_brokerAuthTokenPath;
@@ -284,6 +286,28 @@ bool BrokerAuthContractKnownAnswer() {
     }
     return HexLower(digest.data(), digest.size()) ==
         "de5a16570f24cbcaf064f91a960aaeaa0176522e71f78b4a302a31f534e0e174";
+}
+
+enum class BrokerPipeReadiness {
+    Retry,
+    Ready,
+    ChildExited,
+};
+
+BrokerPipeReadiness EvaluateBrokerPipeReadiness(
+    DWORD expectedProcessId, DWORD serverProcessId,
+    bool pipeIdentityAvailable, bool childExited) {
+    if (childExited) return BrokerPipeReadiness::ChildExited;
+    if (!pipeIdentityAvailable || expectedProcessId == 0 ||
+        serverProcessId != expectedProcessId) return BrokerPipeReadiness::Retry;
+    return BrokerPipeReadiness::Ready;
+}
+
+bool BrokerLifecycleContractKnownAnswer() {
+    return EvaluateBrokerPipeReadiness(100, 99, true, false) == BrokerPipeReadiness::Retry &&
+        EvaluateBrokerPipeReadiness(100, 100, true, false) == BrokerPipeReadiness::Ready &&
+        EvaluateBrokerPipeReadiness(100, 100, true, true) == BrokerPipeReadiness::ChildExited &&
+        EvaluateBrokerPipeReadiness(100, 100, false, false) == BrokerPipeReadiness::Retry;
 }
 
 std::string BuildAuthenticatedBrokerRequest(
@@ -987,6 +1011,36 @@ std::wstring ParentDirectory(const std::wstring& path) {
     return separator == std::wstring::npos ? std::wstring() : path.substr(0, separator);
 }
 
+void CloseBrokerJob() {
+    if (g_brokerJob == nullptr) return;
+    CloseHandle(g_brokerJob);
+    g_brokerJob = nullptr;
+}
+
+bool CreateBrokerJob(DWORD& errorCode) {
+    CloseBrokerJob();
+    g_brokerJob = CreateJobObjectW(nullptr, nullptr);
+    if (g_brokerJob == nullptr) {
+        errorCode = GetLastError();
+        return false;
+    }
+    if (!SetHandleInformation(g_brokerJob, HANDLE_FLAG_INHERIT, 0)) {
+        errorCode = GetLastError();
+        CloseBrokerJob();
+        return false;
+    }
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (!SetInformationJobObject(
+            g_brokerJob, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
+        errorCode = GetLastError();
+        CloseBrokerJob();
+        return false;
+    }
+    errorCode = ERROR_SUCCESS;
+    return true;
+}
+
 bool StartBrokerChild(DWORD& errorCode) {
     const std::wstring brokerDirectory = ModuleDirectory();
     const std::wstring installDirectory = ParentDirectory(ParentDirectory(brokerDirectory));
@@ -1011,9 +1065,15 @@ bool StartBrokerChild(DWORD& errorCode) {
     STARTUPINFOW startup = {};
     PROCESS_INFORMATION process = {};
     startup.cb = sizeof(startup);
+    if (!CreateBrokerJob(errorCode)) {
+        LogServiceMessage(
+            L"Broker child job initialization failed. win32="
+            + std::to_wstring(errorCode));
+        return false;
+    }
     const BOOL created = CreateProcessW(
         executable.c_str(), mutableCommand.data(), nullptr, nullptr, FALSE,
-        CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, nullptr,
+        CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED, nullptr,
         installDirectory.c_str(), &startup, &process);
     if (!created) {
         errorCode = GetLastError();
@@ -1021,10 +1081,35 @@ bool StartBrokerChild(DWORD& errorCode) {
             L"CreateProcess failed. executable=" + executable
             + L" entry=" + brokerEntry
             + L" win32=" + std::to_wstring(errorCode));
+        CloseBrokerJob();
+        return false;
+    }
+    if (!AssignProcessToJobObject(g_brokerJob, process.hProcess)) {
+        errorCode = GetLastError();
+        TerminateProcess(process.hProcess, ERROR_PROCESS_ABORTED);
+        WaitForSingleObject(process.hProcess, 5'000);
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+        CloseBrokerJob();
+        LogServiceMessage(
+            L"Broker child job assignment failed. win32="
+            + std::to_wstring(errorCode));
+        return false;
+    }
+    if (ResumeThread(process.hThread) == static_cast<DWORD>(-1)) {
+        errorCode = GetLastError();
+        TerminateProcess(process.hProcess, ERROR_PROCESS_ABORTED);
+        WaitForSingleObject(process.hProcess, 5'000);
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+        CloseBrokerJob();
+        LogServiceMessage(
+            L"Broker child resume failed. win32=" + std::to_wstring(errorCode));
         return false;
     }
     CloseHandle(process.hThread);
     g_childProcess = process.hProcess;
+    g_childProcessId = process.dwProcessId;
     errorCode = NO_ERROR;
     LogServiceMessage(
         L"Broker child started. pid=" + std::to_wstring(process.dwProcessId)
@@ -1036,6 +1121,7 @@ bool StartBrokerChild(DWORD& errorCode) {
 bool WaitForBrokerReady(DWORD& errorCode) {
     const ULONGLONG deadline = GetTickCount64() + kBrokerStartupTimeoutMs;
     ULONGLONG nextStatusUpdate = GetTickCount64();
+    DWORD lastUnexpectedServerProcessId = 0;
     while (GetTickCount64() < deadline) {
         if (g_stopEvent != nullptr && WaitForSingleObject(g_stopEvent, 0) == WAIT_OBJECT_0) {
             errorCode = ERROR_CANCELLED;
@@ -1052,9 +1138,43 @@ bool WaitForBrokerReady(DWORD& errorCode) {
             return false;
         }
         if (WaitNamedPipeW(kBrokerPipePath, 250)) {
-            errorCode = NO_ERROR;
-            LogServiceMessage(L"Broker control pipe is ready.");
-            return true;
+            HANDLE pipe = CreateFileW(
+                kBrokerPipePath, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                OPEN_EXISTING, 0, nullptr);
+            DWORD serverProcessId = 0;
+            const bool pipeIdentityAvailable = pipe != INVALID_HANDLE_VALUE &&
+                GetNamedPipeServerProcessId(pipe, &serverProcessId) != FALSE;
+            if (pipe != INVALID_HANDLE_VALUE) CloseHandle(pipe);
+            const bool childExited = g_childProcess == nullptr ||
+                WaitForSingleObject(g_childProcess, 0) == WAIT_OBJECT_0;
+            const BrokerPipeReadiness readiness = EvaluateBrokerPipeReadiness(
+                g_childProcessId, serverProcessId, pipeIdentityAvailable, childExited);
+            if (readiness == BrokerPipeReadiness::ChildExited) {
+                DWORD childExitCode = ERROR_PROCESS_ABORTED;
+                if (g_childProcess != nullptr) {
+                    GetExitCodeProcess(g_childProcess, &childExitCode);
+                }
+                errorCode = ERROR_PROCESS_ABORTED;
+                LogServiceMessage(
+                    L"Broker child exited during pipe identity validation. childExit="
+                    + std::to_wstring(childExitCode));
+                return false;
+            }
+            if (readiness == BrokerPipeReadiness::Ready) {
+                errorCode = NO_ERROR;
+                LogServiceMessage(
+                    L"Broker control pipe is ready for child pid="
+                    + std::to_wstring(g_childProcessId) + L".");
+                return true;
+            }
+            if (pipeIdentityAvailable && serverProcessId != g_childProcessId &&
+                serverProcessId != lastUnexpectedServerProcessId) {
+                lastUnexpectedServerProcessId = serverProcessId;
+                LogServiceMessage(
+                    L"Ignoring broker pipe owned by unexpected pid="
+                    + std::to_wstring(serverProcessId)
+                    + L" expectedPid=" + std::to_wstring(g_childProcessId));
+            }
         }
         WaitForSingleObject(g_childProcess, 200);
         if (GetTickCount64() >= nextStatusUpdate) {
@@ -1093,14 +1213,19 @@ void RequestBrokerShutdown() {
 }
 
 void StopBrokerChild() {
-    if (g_childProcess == nullptr) return;
-    RequestBrokerShutdown();
-    if (WaitForSingleObject(g_childProcess, 5'000) == WAIT_TIMEOUT) {
-        TerminateProcess(g_childProcess, ERROR_PROCESS_ABORTED);
-        WaitForSingleObject(g_childProcess, 5'000);
+    if (g_childProcess != nullptr) {
+        if (WaitForSingleObject(g_childProcess, 0) == WAIT_TIMEOUT) {
+            RequestBrokerShutdown();
+        }
+        if (WaitForSingleObject(g_childProcess, 5'000) == WAIT_TIMEOUT) {
+            TerminateProcess(g_childProcess, ERROR_PROCESS_ABORTED);
+            WaitForSingleObject(g_childProcess, 5'000);
+        }
+        CloseHandle(g_childProcess);
+        g_childProcess = nullptr;
     }
-    CloseHandle(g_childProcess);
-    g_childProcess = nullptr;
+    g_childProcessId = 0;
+    CloseBrokerJob();
 }
 
 DWORD WINAPI ServiceControlHandler(DWORD control, DWORD, void*, void*) {
@@ -1165,7 +1290,9 @@ int wmain(int argc, wchar_t** argv) {
         }
     }
     if (argc >= 2 && _wcsicmp(argv[1], L"--broker-auth-contract-test") == 0) {
-        return BrokerAuthContractKnownAnswer() ? 0 : static_cast<int>(ERROR_INVALID_DATA);
+        return BrokerAuthContractKnownAnswer() && BrokerLifecycleContractKnownAnswer()
+            ? 0
+            : static_cast<int>(ERROR_INVALID_DATA);
     }
     if (argc >= 2 && _wcsicmp(argv[1], L"--maintenance-stop") == 0) {
         return RunMaintenanceThroughScm(installDirectory);
