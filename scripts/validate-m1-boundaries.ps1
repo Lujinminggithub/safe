@@ -52,6 +52,7 @@ Assert-Contains "$root\src\native\src\broker\service_main.cpp" 'if \(!StopIntera
 Assert-NotContains "$root\src\native\src\dlp\driver_loader.cpp" 'ChangeServiceConfigW' 'Runtime driver load must not rewrite an installer-owned service configuration.'
 Assert-Contains "$root\src\native\src\broker\service_main.cpp" 'SendDirectMaintenanceUnlock\(installDirectory\)[\s\S]*RunInstalledMaintenanceUnlock\(installDirectory\)[\s\S]*RequestMaintenanceUnlock\(\)' 'Self-uninstall must try native LocalSystem unlock before client and broker fallbacks.'
 Assert-Contains "$root\src\electron\build\installer.nsh" '--maintenance-stop[\s\S]*ExecWait.*\$R1 /S' 'Installer must stop the existing product before invoking its uninstaller.'
+Assert-Contains "$root\src\electron\build\installer.nsh" 'IfFileExists "\$R0\\resources\\broker\\PersonalSaferBroker\.exe"[\s\S]*StrCpy \$R6 "\$R0\\resources\\broker\\PersonalSaferBroker\.exe"[\s\S]*nsExec::ExecToStack[^\r\n]*"\$R6" --maintenance-stop' 'Upgrade maintenance must use the installed broker that matches the loaded driver before replacing files.'
 Assert-Contains "$root\src\electron\main\modules\protection_maintenance.ts" "transport = 'direct'" 'Maintenance mode has no direct native fallback.'
 Assert-Contains "$root\src\electron\renderer\src\stores\dlp.ts" 'JSON\.parse\(JSON\.stringify\(policyDto\)\)' 'Policy IPC still sends nested Vue proxies across contextBridge.'
 Assert-Contains "$root\src\electron\main\modules\system_broker.ts" 'SYSTEM_BROKER_REQUIRES_LOCAL_SYSTEM' 'Packaged broker does not enforce LocalSystem identity.'

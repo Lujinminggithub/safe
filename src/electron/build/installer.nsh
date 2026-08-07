@@ -55,6 +55,7 @@
   DeleteRegValue HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce" "${PS_UPGRADE_RUNONCE}"
   InitPluginsDir
   File /oname=$PLUGINSDIR\PersonalSaferMaintenance.exe "${PROJECT_DIR}\broker\PersonalSaferBroker.exe"
+  StrCpy $R6 "$PLUGINSDIR\PersonalSaferMaintenance.exe"
 
   ; Resolve the existing install and its registered uninstaller before changing files.
   StrCpy $R0 "$INSTDIR"
@@ -86,7 +87,12 @@ ps_existing_install_found:
   StrCpy $R1 '$\"$R0\Uninstall PersonalSafer.exe$\"'
 
 ps_run_native_maintenance:
-  nsExec::ExecToStack /TIMEOUT=90000 '"$PLUGINSDIR\PersonalSaferMaintenance.exe" --maintenance-stop --install-dir="$R0"'
+  ; The installed broker and loaded driver share one maintenance protocol version.
+  ; Prefer that broker during upgrades; the embedded current broker is only the
+  ; first-install/corrupt-install fallback.
+  IfFileExists "$R0\resources\broker\PersonalSaferBroker.exe" 0 +2
+  StrCpy $R6 "$R0\resources\broker\PersonalSaferBroker.exe"
+  nsExec::ExecToStack /TIMEOUT=90000 '"$R6" --maintenance-stop --install-dir="$R0"'
   Pop $0
   Pop $1
   StrCmp $0 "0" ps_native_maintenance_complete
