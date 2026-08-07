@@ -7,6 +7,7 @@ import {
   AGENT_UPDATE_FIELDS,
   AGENT_UPLOAD_FIELDS,
   captureManagedPolicyEnvelope,
+  cloneOwnJsonValue,
   compareManagedAgentVersions,
   formatManagedPolicyUnknownFieldError,
   MANAGEMENT_BYPASS_FIELDS,
@@ -264,8 +265,8 @@ export function projectManagedPolicyEnvelope(
 
   const generation = captured.generation as number
   const minimumAgentVersion = captured.minimumAgentVersion as string
-  const protection = captured.protection as Record<string, unknown>
-  const detections = captured.detections as Record<string, unknown>
+  const protection = cloneOwnJsonValue(captured.protection) as Record<string, unknown>
+  const detections = cloneOwnJsonValue(captured.detections) as Record<string, unknown>
   const management = captured.management as ManagedManagementPolicy
   const agent = captured.agent as ManagedAgentPolicy
   const responses = captured.responses as ManagedResponsesPolicy
@@ -283,9 +284,10 @@ export function projectManagedPolicyEnvelope(
 
   assertProtectionSchema(protection)
 
-  const managedProtection = structuredClone(protection)
+  const managedProtection = protection
+  const applicationControl = record(ownDataValue(managedProtection, 'applicationControl'))
   managedProtection.applicationControl = {
-    ...(managedProtection.applicationControl as Record<string, unknown> | undefined),
+    ...applicationControl,
     autoDiscoverSyncDirectories: false,
   }
   let protectionPolicy: any

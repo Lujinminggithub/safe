@@ -149,7 +149,7 @@ function main() {
       delete inheritedEnvelope[field]
       try {
         Object.defineProperty(Object.prototype, field, {
-          value: inheritedValue, enumerable: false, configurable: true,
+          value: inheritedValue, enumerable: false, configurable: true, writable: true,
         })
         assert(validateManagedPolicyEnvelope(inheritedEnvelope, nowMs)
           .includes('MANAGED_POLICY_FIELD_MISSING:' + field))
@@ -364,11 +364,104 @@ function main() {
       delete inheritedRuntimeEnvelope[field]
       try {
         Object.defineProperty(Object.prototype, field, {
-          value: inheritedValue, enumerable: false, configurable: true,
+          value: inheritedValue, enumerable: false, configurable: true, writable: true,
         })
         assert.equal(captureError(
           () => projectManagedPolicyEnvelope(inheritedRuntimeEnvelope, '1.0.0.1')).message,
         'MANAGED_POLICY_ENVELOPE_INVALID:MANAGED_POLICY_FIELD_MISSING:' + field)
+      } finally {
+        delete Object.prototype[field]
+      }
+    }
+
+    for (const field of ['rules', 'managementEndpoints', 'responseAuthorizations']) {
+      const inheritedDetectionsEnvelope = runtimeEnvelope()
+      const inheritedValue = inheritedDetectionsEnvelope.detections[field]
+      delete inheritedDetectionsEnvelope.detections[field]
+      try {
+        Object.defineProperty(Object.prototype, field, {
+          value: inheritedValue, enumerable: false, configurable: true, writable: true,
+        })
+        const payload = JSON.parse(canonicalManagedPolicyPayload(inheritedDetectionsEnvelope).toString('utf8'))
+        assert.equal(Object.hasOwn(payload.detections, field), false)
+        assert.equal(captureError(
+          () => projectManagedPolicyEnvelope(inheritedDetectionsEnvelope, '1.0.0.1')).message,
+        'MANAGED_POLICY_DETECTIONS_INVALID')
+      } finally {
+        delete Object.prototype[field]
+      }
+    }
+
+    const inheritedNestedDetectionCases = [
+      ['requiredCapabilities', (value) => value.detections.rules[0]],
+      ['actions', (value) => value.detections.responseAuthorizations[0]],
+    ]
+    for (const [field, selectTarget] of inheritedNestedDetectionCases) {
+      const inheritedNestedEnvelope = runtimeEnvelope()
+      const target = selectTarget(inheritedNestedEnvelope)
+      const inheritedValue = target[field]
+      delete target[field]
+      try {
+        Object.defineProperty(Object.prototype, field, {
+          value: inheritedValue, enumerable: false, configurable: true, writable: true,
+        })
+        assert.equal(captureError(
+          () => projectManagedPolicyEnvelope(inheritedNestedEnvelope, '1.0.0.1')).message,
+        'MANAGED_POLICY_DETECTIONS_INVALID')
+      } finally {
+        delete Object.prototype[field]
+      }
+    }
+
+    const inheritedEndpointEnvelope = runtimeEnvelope()
+    inheritedEndpointEnvelope.detections.managementEndpoints.push({
+      id: 'management-1',
+      purpose: 'management',
+      family: 'ipv4',
+      address: '127.0.0.1',
+      prefixLength: 32,
+      protocol: 'tcp',
+      port: 443,
+      expiresAtMs: inheritedEndpointEnvelope.detections.issuedAtMs + 60_000,
+    })
+    const inheritedEndpoint = inheritedEndpointEnvelope.detections.managementEndpoints[0]
+    delete inheritedEndpoint.address
+    try {
+      Object.defineProperty(Object.prototype, 'address', {
+        value: '127.0.0.1', enumerable: false, configurable: true, writable: true,
+      })
+      assert.equal(captureError(
+        () => projectManagedPolicyEnvelope(inheritedEndpointEnvelope, '1.0.0.1')).message,
+      'MANAGED_POLICY_DETECTIONS_INVALID')
+    } finally {
+      delete Object.prototype.address
+    }
+
+    const inheritedProtectionCases = [
+      ['fileActions', { create: 'block' }, (projected) => {
+        assert.notEqual(projected.fileActions.create, 'block')
+      }],
+      ['networkActions', { https: 'block' }, (projected) => {
+        assert.notEqual(projected.networkActions.https, 'block')
+      }],
+      ['applicationControl', {
+        enabled: false, imProcessNames: ['PrototypeInjected.exe'], autoDiscoverSyncDirectories: false,
+      }, (projected) => {
+        assert.equal(projected.applicationControl.enabled, true)
+        assert.equal(projected.applicationControl.imProcessNames.includes('PrototypeInjected.exe'), false)
+      }],
+    ]
+    for (const [field, inheritedValue, verify] of inheritedProtectionCases) {
+      const inheritedProtectionEnvelope = runtimeEnvelope()
+      delete inheritedProtectionEnvelope.protection[field]
+      try {
+        Object.defineProperty(Object.prototype, field, {
+          value: inheritedValue, enumerable: false, configurable: true, writable: true,
+        })
+        const payload = JSON.parse(canonicalManagedPolicyPayload(inheritedProtectionEnvelope).toString('utf8'))
+        assert.equal(Object.hasOwn(payload.protection, field), false)
+        const inheritedProtectionProjection = projectManagedPolicyEnvelope(inheritedProtectionEnvelope, '1.0.0.1')
+        verify(inheritedProtectionProjection.protectionPolicy)
       } finally {
         delete Object.prototype[field]
       }

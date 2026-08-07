@@ -137,6 +137,45 @@ export function ownDataValue<T = unknown>(source: object, key: PropertyKey): T |
   return descriptor && Object.hasOwn(descriptor, 'value') ? descriptor.value as T : undefined
 }
 
+function cloneOwnJsonValueInternal(value: unknown, ancestors: Set<object>): unknown {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return value
+  if (typeof value === 'number') return Number.isFinite(value) ? value : nonJsonValue()
+  if (typeof value !== 'object' || isProxy(value) || ancestors.has(value)) return nonJsonValue()
+
+  ancestors.add(value)
+  try {
+    if (Array.isArray(value)) {
+      const clone: unknown[] = []
+      for (let index = 0; index < value.length; index++) {
+        const descriptor = Object.getOwnPropertyDescriptor(value, String(index))
+        if (!descriptor?.enumerable || !Object.hasOwn(descriptor, 'value')) return nonJsonValue()
+        clone.push(cloneOwnJsonValueInternal(descriptor.value, ancestors))
+      }
+      return clone
+    }
+
+    if (!isPlainObject(value)) return nonJsonValue()
+    const clone = Object.create(null) as Record<string, unknown>
+    for (const key of Object.keys(value)) {
+      const descriptor = Object.getOwnPropertyDescriptor(value, key)
+      if (!descriptor?.enumerable || !Object.hasOwn(descriptor, 'value')) return nonJsonValue()
+      Object.defineProperty(clone, key, {
+        value: cloneOwnJsonValueInternal(descriptor.value, ancestors),
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      })
+    }
+    return clone
+  } finally {
+    ancestors.delete(value)
+  }
+}
+
+export function cloneOwnJsonValue<T>(value: T): T {
+  return cloneOwnJsonValueInternal(value, new Set<object>()) as T
+}
+
 export function captureManagedPolicyEnvelope(value: object): CapturedManagedPolicyEnvelope {
   return Object.fromEntries(ENVELOPE_FIELDS.map((field) => [field, ownDataValue(value, field)])) as
     CapturedManagedPolicyEnvelope
