@@ -1,5 +1,5 @@
 const { strict: assert } = require('node:assert')
-const { mkdtempSync, rmSync } = require('node:fs')
+const { existsSync, mkdtempSync, rmSync } = require('node:fs')
 const { tmpdir } = require('node:os')
 const { join, resolve } = require('node:path')
 const { spawnSync } = require('node:child_process')
@@ -19,12 +19,20 @@ const sources = [
   'edr_rule_catalog.ts',
   'edr_engine.ts',
 ].map((name) => join(moduleRoot, name))
-const compiler = join(electronRoot, 'node_modules', 'typescript', 'bin', 'tsc')
+const compiler = [
+  join(electronRoot, 'node_modules', 'typescript', 'bin', 'tsc'),
+  join(electronRoot, 'node_modules', '.ignored', 'typescript', 'bin', 'tsc'),
+].find(existsSync)
 const nowMs = Date.parse('2026-08-07T12:00:00.000Z')
 
 function compile(outputRoot) {
-  const result = spawnSync(process.execPath, [compiler, '--target', 'ES2022', '--module', 'commonjs', '--moduleResolution', 'node',
-    '--strict', '--skipLibCheck', '--rootDir', electronRoot, '--outDir', outputRoot, ...sources], { cwd: electronRoot, encoding: 'utf8' })
+  assert(compiler, 'TypeScript compiler is unavailable')
+  const compilerArgs = [compiler, '--target', 'ES2022', '--module', 'commonjs', '--moduleResolution', 'node',
+    '--strict', '--skipLibCheck', '--rootDir', electronRoot, '--outDir', outputRoot]
+  if (!existsSync(join(electronRoot, 'node_modules', '@types', 'node'))) {
+    compilerArgs.push('--typeRoots', join(electronRoot, 'node_modules', '.ignored', '@types'))
+  }
+  const result = spawnSync(process.execPath, [...compilerArgs, ...sources], { cwd: electronRoot, encoding: 'utf8' })
   if (result.status !== 0) throw new Error(`managed policy contract compilation failed:\n${result.stdout}${result.stderr}`)
 }
 
@@ -134,6 +142,37 @@ function main() {
     assert(unboundedError)
     assert(unboundedError.length <= 256)
     assert.equal(unboundedError.includes('\n'), false)
+
+    for (const field of ['agent', 'management', 'responses', 'signature']) {
+      const inheritedEnvelope = validEnvelope()
+      const inheritedValue = inheritedEnvelope[field]
+      delete inheritedEnvelope[field]
+      try {
+        Object.defineProperty(Object.prototype, field, {
+          value: inheritedValue, enumerable: false, configurable: true,
+        })
+        assert(validateManagedPolicyEnvelope(inheritedEnvelope, nowMs)
+          .includes('MANAGED_POLICY_FIELD_MISSING:' + field))
+        const unsignedInheritedPayload = JSON.parse(canonicalManagedPolicyPayload(inheritedEnvelope).toString('utf8'))
+        assert.equal(Object.hasOwn(unsignedInheritedPayload, field), false)
+      } finally {
+        delete Object.prototype[field]
+      }
+    }
+    const inheritedPolicyIdEnvelope = validEnvelope()
+    delete inheritedPolicyIdEnvelope.generation
+    try {
+      Object.defineProperty(Object.prototype, 'policyId', {
+        value: 'inherited-policy', enumerable: false, configurable: true,
+      })
+      assert(validateManagedPolicyEnvelope(inheritedPolicyIdEnvelope, nowMs)
+        .includes('MANAGED_POLICY_FIELD_MISSING:generation'))
+      const payload = JSON.parse(canonicalManagedPolicyPayload(inheritedPolicyIdEnvelope).toString('utf8'))
+      assert.equal(Object.hasOwn(payload, 'policyId'), false)
+      assert.equal(Object.hasOwn(payload, 'generation'), false)
+    } finally {
+      delete Object.prototype.policyId
+    }
 
     assertRejected(validateManagedPolicyEnvelope,
       (value) => { value.agent.notifications = [] }, 'MANAGED_POLICY_AGENT_INVALID')
@@ -318,6 +357,22 @@ function main() {
     assert.deepEqual(pollutedEnvelope.responses.rules[0], {
       actions: ['isolate_network'], maxTargets: 1, timeoutMs: 10000, failureMode: 'deny',
     })
+
+    for (const field of ['agent', 'management', 'responses']) {
+      const inheritedRuntimeEnvelope = runtimeEnvelope()
+      const inheritedValue = inheritedRuntimeEnvelope[field]
+      delete inheritedRuntimeEnvelope[field]
+      try {
+        Object.defineProperty(Object.prototype, field, {
+          value: inheritedValue, enumerable: false, configurable: true,
+        })
+        assert.equal(captureError(
+          () => projectManagedPolicyEnvelope(inheritedRuntimeEnvelope, '1.0.0.1')).message,
+        'MANAGED_POLICY_ENVELOPE_INVALID:MANAGED_POLICY_FIELD_MISSING:' + field)
+      } finally {
+        delete Object.prototype[field]
+      }
+    }
 
     assert.doesNotThrow(() => projectManagedPolicyEnvelope(runtimeEnvelope(), '1.0.0.2'))
     assert.doesNotThrow(() => projectManagedPolicyEnvelope(runtimeEnvelope(), '1.0.1'))

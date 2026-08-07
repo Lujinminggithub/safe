@@ -6,6 +6,7 @@ import {
   AGENT_RETENTION_FIELDS,
   AGENT_UPDATE_FIELDS,
   AGENT_UPLOAD_FIELDS,
+  captureManagedPolicyEnvelope,
   compareManagedAgentVersions,
   formatManagedPolicyUnknownFieldError,
   MANAGEMENT_BYPASS_FIELDS,
@@ -253,25 +254,36 @@ export function projectManagedPolicyEnvelope(
   envelope: ManagedPolicyEnvelope,
   currentAgentVersion: string,
 ): ManagedPolicyRuntimeProjection {
+  const captured = captureManagedPolicyEnvelope(envelope)
   const envelopeErrors = validateManagedPolicyEnvelope(envelope)
   if (envelopeErrors.length > 0) {
+    const missingField = envelopeErrors.find((error) => error.startsWith('MANAGED_POLICY_FIELD_MISSING:'))
+    if (missingField) throw new Error('MANAGED_POLICY_ENVELOPE_INVALID:' + missingField)
     throw new Error(`MANAGED_POLICY_ENVELOPE_INVALID:${envelopeErrors.join(',')}`)
   }
 
-  const versionComparison = compareManagedAgentVersions(currentAgentVersion, envelope.minimumAgentVersion)
+  const generation = captured.generation as number
+  const minimumAgentVersion = captured.minimumAgentVersion as string
+  const protection = captured.protection as Record<string, unknown>
+  const detections = captured.detections as Record<string, unknown>
+  const management = captured.management as ManagedManagementPolicy
+  const agent = captured.agent as ManagedAgentPolicy
+  const responses = captured.responses as ManagedResponsesPolicy
+
+  const versionComparison = compareManagedAgentVersions(currentAgentVersion, minimumAgentVersion)
   if (versionComparison === null) throw new Error('MANAGED_POLICY_CURRENT_AGENT_VERSION_INVALID')
   if (versionComparison < 0) throw new Error('MANAGED_POLICY_AGENT_VERSION_UNSUPPORTED')
 
-  if (envelope.protection.policyGeneration !== envelope.generation) {
+  if (ownDataValue(protection, 'policyGeneration') !== generation) {
     throw new Error('MANAGED_POLICY_PROTECTION_GENERATION_MISMATCH')
   }
-  if (envelope.detections.policyGeneration !== envelope.generation) {
+  if (ownDataValue(detections, 'policyGeneration') !== generation) {
     throw new Error('MANAGED_POLICY_DETECTION_GENERATION_MISMATCH')
   }
 
-  assertProtectionSchema(envelope.protection)
+  assertProtectionSchema(protection)
 
-  const managedProtection = structuredClone(envelope.protection)
+  const managedProtection = structuredClone(protection)
   managedProtection.applicationControl = {
     ...(managedProtection.applicationControl as Record<string, unknown> | undefined),
     autoDiscoverSyncDirectories: false,
@@ -285,27 +297,27 @@ export function projectManagedPolicyEnvelope(
     throw externalError('MANAGED_POLICY_PROTECTION_INVALID', error)
   }
 
-  assertDetectionSchema(envelope.detections)
+  assertDetectionSchema(detections)
   let normalizedDetections: EdrPolicy
   try {
-    normalizedDetections = new EdrEngine({ policy: envelope.detections as unknown as EdrPolicy }).getPolicy()
+    normalizedDetections = new EdrEngine({ policy: detections as unknown as EdrPolicy }).getPolicy()
   } catch (error) {
     throw externalError('MANAGED_POLICY_DETECTIONS_INVALID', error)
   }
 
-  if (protectionPolicy.policyGeneration !== envelope.generation) {
+  if (protectionPolicy.policyGeneration !== generation) {
     throw new Error('MANAGED_POLICY_PROTECTION_GENERATION_MISMATCH')
   }
-  if (normalizedDetections.policyGeneration !== envelope.generation) {
+  if (normalizedDetections.policyGeneration !== generation) {
     throw new Error('MANAGED_POLICY_DETECTION_GENERATION_MISMATCH')
   }
 
   return {
-    generation: envelope.generation,
+    generation,
     protectionPolicy,
     edrPolicy: normalizedDetections,
-    management: projectManagementPolicy(envelope.management),
-    agent: projectAgentPolicy(envelope.agent),
-    responses: projectResponsesPolicy(envelope.responses),
+    management: projectManagementPolicy(management),
+    agent: projectAgentPolicy(agent),
+    responses: projectResponsesPolicy(responses),
   }
 }

@@ -109,6 +109,10 @@ const ENVELOPE_FIELDS = [
   'schemaVersion', 'tenantId', 'deviceId', 'generation', 'issuedAt', 'expiresAt', 'minimumAgentVersion',
   'agent', 'protection', 'detections', 'responses', 'management', 'signature',
 ] as const
+type ManagedPolicyEnvelopeField = typeof ENVELOPE_FIELDS[number]
+export type CapturedManagedPolicyEnvelope = {
+  readonly [Field in ManagedPolicyEnvelopeField]: unknown
+}
 const SIGNATURE_FIELDS = ['algorithm', 'keyId', 'value'] as const
 const AGENT_FIELDS = ['collection', 'retention', 'upload', 'update', 'notifications'] as const
 export const AGENT_COLLECTION_FIELDS = ['processes', 'files', 'network', 'securityEvents'] as const
@@ -133,6 +137,11 @@ export function ownDataValue<T = unknown>(source: object, key: PropertyKey): T |
   return descriptor && Object.hasOwn(descriptor, 'value') ? descriptor.value as T : undefined
 }
 
+export function captureManagedPolicyEnvelope(value: object): CapturedManagedPolicyEnvelope {
+  return Object.fromEntries(ENVELOPE_FIELDS.map((field) => [field, ownDataValue(value, field)])) as
+    CapturedManagedPolicyEnvelope
+}
+
 export function formatManagedPolicyUnknownFieldError(code: string, path: string, field: string): string {
   const safeCode = /^MANAGED_POLICY_[A-Z_]{1,96}$/.test(code) ? code : 'MANAGED_POLICY_FIELD_UNKNOWN'
   const safePath = /^[A-Za-z0-9_.\[\]-]{0,160}$/.test(path) ? path : 'field'
@@ -154,11 +163,15 @@ function addUnknownFields(
   }
 }
 
-function validateEnvelopeSchema(value: Record<string, unknown>, add: (code: string) => void): void {
+function validateEnvelopeSchema(
+  value: Record<string, unknown>,
+  captured: CapturedManagedPolicyEnvelope,
+  add: (code: string) => void,
+): void {
   addUnknownFields(value, ENVELOPE_FIELDS, '', add)
-  addUnknownFields(value.signature, SIGNATURE_FIELDS, 'signature', add)
+  addUnknownFields(captured.signature, SIGNATURE_FIELDS, 'signature', add)
 
-  const agent = isPlainObject(value.agent) ? value.agent : undefined
+  const agent = isPlainObject(captured.agent) ? captured.agent : undefined
   addUnknownFields(agent, AGENT_FIELDS, 'agent', add)
   addUnknownFields(agent?.collection, AGENT_COLLECTION_FIELDS, 'agent.collection', add)
   addUnknownFields(agent?.retention, AGENT_RETENTION_FIELDS, 'agent.retention', add)
@@ -166,7 +179,7 @@ function validateEnvelopeSchema(value: Record<string, unknown>, add: (code: stri
   addUnknownFields(agent?.update, AGENT_UPDATE_FIELDS, 'agent.update', add)
   addUnknownFields(agent?.notifications, AGENT_NOTIFICATION_FIELDS, 'agent.notifications', add)
 
-  const responses = isPlainObject(value.responses) ? value.responses : undefined
+  const responses = isPlainObject(captured.responses) ? captured.responses : undefined
   addUnknownFields(responses, RESPONSE_FIELDS, 'responses', add)
   addUnknownFields(responses?.defaults, RESPONSE_DEFAULT_FIELDS, 'responses.defaults', add)
   if (Array.isArray(responses?.rules)) {
@@ -175,7 +188,7 @@ function validateEnvelopeSchema(value: Record<string, unknown>, add: (code: stri
     })
   }
 
-  const management = isPlainObject(value.management) ? value.management : undefined
+  const management = isPlainObject(captured.management) ? captured.management : undefined
   addUnknownFields(management, MANAGEMENT_FIELDS, 'management', add)
   if (Array.isArray(management?.endpoints)) {
     management.endpoints.forEach((endpoint, index) => {
@@ -382,17 +395,22 @@ export function validateManagedPolicyEnvelope(value: unknown, nowMs = Date.now()
       return [...errors]
     }
 
-    validateEnvelopeSchema(value, add)
+    const captured = captureManagedPolicyEnvelope(value)
+    for (const field of ENVELOPE_FIELDS) {
+      if (captured[field] === undefined) add('MANAGED_POLICY_FIELD_MISSING:' + field)
+    }
+    validateEnvelopeSchema(value, captured, add)
 
-    if (value.schemaVersion !== 1) add('MANAGED_POLICY_SCHEMA_VERSION_INVALID')
-    if (!isBoundedIdentifier(value.tenantId)) add('MANAGED_POLICY_TENANT_ID_INVALID')
-    if (!isBoundedIdentifier(value.deviceId)) add('MANAGED_POLICY_DEVICE_ID_INVALID')
-    if (!Number.isInteger(value.generation) || (value.generation as number) < 1 || (value.generation as number) > 0xffff_ffff) {
+    if (captured.schemaVersion !== 1) add('MANAGED_POLICY_SCHEMA_VERSION_INVALID')
+    if (!isBoundedIdentifier(captured.tenantId)) add('MANAGED_POLICY_TENANT_ID_INVALID')
+    if (!isBoundedIdentifier(captured.deviceId)) add('MANAGED_POLICY_DEVICE_ID_INVALID')
+    if (!Number.isInteger(captured.generation) || (captured.generation as number) < 1 ||
+        (captured.generation as number) > 0xffff_ffff) {
       add('MANAGED_POLICY_GENERATION_INVALID')
     }
 
-    const issuedAtMs = parseIsoDate(value.issuedAt)
-    const expiresAtMs = parseIsoDate(value.expiresAt)
+    const issuedAtMs = parseIsoDate(captured.issuedAt)
+    const expiresAtMs = parseIsoDate(captured.expiresAt)
     if (issuedAtMs === null) add('MANAGED_POLICY_ISSUED_AT_INVALID')
     else if (issuedAtMs > nowMs + MAX_CLOCK_SKEW_MS) add('MANAGED_POLICY_ISSUED_AT_IN_FUTURE')
     if (expiresAtMs === null) add('MANAGED_POLICY_EXPIRES_AT_INVALID')
@@ -402,33 +420,36 @@ export function validateManagedPolicyEnvelope(value: unknown, nowMs = Date.now()
       if (expiresAtMs - issuedAtMs > MAX_VALIDITY_MS) add('MANAGED_POLICY_VALIDITY_TOO_LONG')
     }
 
-    if (typeof value.minimumAgentVersion !== 'string' ||
-        compareManagedAgentVersions(value.minimumAgentVersion, value.minimumAgentVersion) === null) {
+    if (typeof captured.minimumAgentVersion !== 'string' ||
+        compareManagedAgentVersions(captured.minimumAgentVersion, captured.minimumAgentVersion) === null) {
       add('MANAGED_POLICY_MINIMUM_AGENT_VERSION_INVALID')
     }
 
     const objectFields = ['agent', 'protection', 'detections', 'responses', 'management'] as const
     for (const field of objectFields) {
-      if (!isPlainObject(value[field])) add(`MANAGED_POLICY_${field.toUpperCase()}_INVALID`)
+      if (!isPlainObject(captured[field])) add(`MANAGED_POLICY_${field.toUpperCase()}_INVALID`)
     }
 
-    if (!isManagedAgentPolicy(value.agent)) add('MANAGED_POLICY_AGENT_INVALID')
-    if (!isManagedResponsesPolicy(value.responses)) add('MANAGED_POLICY_RESPONSES_INVALID')
-    if (!isManagedManagementPolicy(value.management)) add('MANAGED_POLICY_MANAGEMENT_INVALID')
+    if (!isManagedAgentPolicy(captured.agent)) add('MANAGED_POLICY_AGENT_INVALID')
+    if (!isManagedResponsesPolicy(captured.responses)) add('MANAGED_POLICY_RESPONSES_INVALID')
+    if (!isManagedManagementPolicy(captured.management)) add('MANAGED_POLICY_MANAGEMENT_INVALID')
 
-    if (!isPlainObject(value.signature)) {
+    if (!isPlainObject(captured.signature)) {
       add('MANAGED_POLICY_SIGNATURE_INVALID')
     } else {
-      if (value.signature.algorithm !== 'ed25519' && value.signature.algorithm !== 'rsa-sha256') {
+      const algorithm = ownDataValue(captured.signature, 'algorithm')
+      const keyId = ownDataValue(captured.signature, 'keyId')
+      const signatureValue = ownDataValue(captured.signature, 'value')
+      if (algorithm !== 'ed25519' && algorithm !== 'rsa-sha256') {
         add('MANAGED_POLICY_SIGNATURE_ALGORITHM_INVALID')
       }
-      if (!isBoundedIdentifier(value.signature.keyId)) add('MANAGED_POLICY_SIGNATURE_KEY_ID_INVALID')
-      if (typeof value.signature.value !== 'string' || !value.signature.value.length ||
-          !BASE64_PATTERN.test(value.signature.value)) {
+      if (!isBoundedIdentifier(keyId)) add('MANAGED_POLICY_SIGNATURE_KEY_ID_INVALID')
+      if (typeof signatureValue !== 'string' || !signatureValue.length ||
+          !BASE64_PATTERN.test(signatureValue)) {
         add('MANAGED_POLICY_SIGNATURE_VALUE_INVALID')
       } else {
-        const decoded = Buffer.from(value.signature.value, 'base64')
-        if (!decoded.length || decoded.toString('base64') !== value.signature.value) {
+        const decoded = Buffer.from(signatureValue, 'base64')
+        if (!decoded.length || decoded.toString('base64') !== signatureValue) {
           add('MANAGED_POLICY_SIGNATURE_VALUE_INVALID')
         } else if (decoded.length > MAX_SIGNATURE_BYTES) {
           add('MANAGED_POLICY_SIGNATURE_VALUE_TOO_LARGE')
