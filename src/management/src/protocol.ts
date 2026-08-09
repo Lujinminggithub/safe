@@ -190,9 +190,7 @@ export function parseRemoteTask(value: unknown): RemoteTaskEnvelope {
   if (typeof task.type !== 'string' || !(REMOTE_TASK_TYPES as readonly string[]).includes(task.type)) {
     throw new Error('TASK_TYPE_UNSUPPORTED')
   }
-  const payload = record(task.payload, 'TASK_PAYLOAD_INVALID')
-  assertPayloadValue(payload)
-  if (Buffer.byteLength(JSON.stringify(payload), 'utf8') > MAX_PAYLOAD_BYTES) throw new Error('TASK_PAYLOAD_TOO_LARGE')
+  const payload = parseRemoteTaskPayload(task.type as RemoteTaskType, task.payload)
 
   const issuedAt = dateTime(task.issuedAt, 'TASK_ISSUED_AT_INVALID')
   const expiresAt = dateTime(task.expiresAt, 'TASK_EXPIRES_AT_INVALID')
@@ -220,4 +218,12 @@ export function parseRemoteTask(value: unknown): RemoteTaskEnvelope {
       value: signature.value,
     },
   }
+}
+
+export function parseRemoteTaskPayload(type: RemoteTaskType, value: unknown): Record<string, unknown> {
+  if (!(REMOTE_TASK_TYPES as readonly string[]).includes(type)) throw new Error('TASK_TYPE_UNSUPPORTED')
+  const payload = record(value, 'TASK_PAYLOAD_INVALID')
+  assertPayloadValue(payload)
+  if (Buffer.byteLength(JSON.stringify(payload), 'utf8') > MAX_PAYLOAD_BYTES) throw new Error('TASK_PAYLOAD_TOO_LARGE')
+  return payload
 }
