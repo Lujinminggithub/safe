@@ -5,6 +5,17 @@ export interface ManagementConfig {
   redisUrl: string | null
   sessionSecret: string
   masterKey: Buffer
+  tenantId: string
+  minimumAgentVersion: string
+  managementUrl: string
+  tlsCertificatePath: string
+  tlsPrivateKeyPath: string
+  caCertificatePath: string
+  caPrivateKeyPath: string
+  policySigningKeyPath: string
+  taskSigningKeyPath: string
+  edrRulePackPath: string
+  migrationDirectoryPath: string
 }
 
 type Environment = Record<string, string | undefined>
@@ -26,6 +37,18 @@ function parsePort(value: string | undefined): number {
   const port = Number(value)
   if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error('CONFIG_PORT_INVALID')
   return port
+}
+
+function identifier(value: string | undefined, fallback: string, code: string): string {
+  const result = value?.trim() || fallback
+  if (!/^[A-Za-z0-9._:-]{1,128}$/u.test(result)) throw new Error(code)
+  return result
+}
+
+function pathValue(value: string | undefined, fallback: string, code: string): string {
+  const result = value?.trim() || fallback
+  if (result.length < 1 || result.length > 4096 || /[\u0000-\u001f\u007f]/u.test(result)) throw new Error(code)
+  return result
 }
 
 export function loadConfig(environment: Environment = process.env): ManagementConfig {
@@ -51,5 +74,21 @@ export function loadConfig(environment: Environment = process.env): ManagementCo
       : null,
     sessionSecret,
     masterKey,
+    tenantId: identifier(environment.PS_TENANT_ID, 'tenant-local', 'CONFIG_TENANT_ID_INVALID'),
+    minimumAgentVersion: environment.PS_MINIMUM_AGENT_VERSION?.trim() || '1.0.0.1',
+    managementUrl: parseUrl(environment.PS_MANAGEMENT_URL ?? 'https://localhost:8443', ['https:'],
+      'CONFIG_MANAGEMENT_URL_INVALID'),
+    tlsCertificatePath: pathValue(environment.PS_TLS_CERT_PATH, '/run/secrets/server.crt', 'CONFIG_TLS_CERT_PATH_INVALID'),
+    tlsPrivateKeyPath: pathValue(environment.PS_TLS_KEY_PATH, '/run/secrets/server.key', 'CONFIG_TLS_KEY_PATH_INVALID'),
+    caCertificatePath: pathValue(environment.PS_CA_CERT_PATH, '/run/secrets/device-ca.crt', 'CONFIG_CA_CERT_PATH_INVALID'),
+    caPrivateKeyPath: pathValue(environment.PS_CA_KEY_PATH, '/run/secrets/device-ca.key', 'CONFIG_CA_KEY_PATH_INVALID'),
+    policySigningKeyPath: pathValue(environment.PS_POLICY_SIGNING_KEY_PATH, '/run/secrets/policy-signing.key',
+      'CONFIG_POLICY_KEY_PATH_INVALID'),
+    taskSigningKeyPath: pathValue(environment.PS_TASK_SIGNING_KEY_PATH, '/run/secrets/task-signing.key',
+      'CONFIG_TASK_KEY_PATH_INVALID'),
+    edrRulePackPath: pathValue(environment.PS_EDR_RULE_PACK_PATH, '/opt/personalsafer/rules/edr-rule-pack.v2.json',
+      'CONFIG_EDR_RULE_PACK_PATH_INVALID'),
+    migrationDirectoryPath: pathValue(environment.PS_MIGRATION_DIR, '/opt/personalsafer/migrations',
+      'CONFIG_MIGRATION_PATH_INVALID'),
   }
 }

@@ -12,6 +12,7 @@ import { hashPassword } from '../src/auth/passwords.ts'
 import { createTotpToken, encryptTotpSecret, generateTotpSecret } from '../src/auth/totp.ts'
 import { runMigrations } from '../src/database.ts'
 import { registerAdminAuthRoutes } from '../src/routes/admin_auth.ts'
+import { registerManagementErrorHandler } from '../src/error_handler.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const migrationDirectory = join(here, '..', 'src', 'migrations')
@@ -30,6 +31,7 @@ async function fixture() {
     encryptTotpSecret(secret, masterKey), 'auditor'])
   const service = await AdminAuthService.create({ pool, masterKey, secureCookies: true })
   const app = Fastify({ logger: false })
+  registerManagementErrorHandler(app)
   await app.register(cookie)
   registerAdminAuthRoutes(app, service)
   app.post('/api/v1/test/policy-publish', async (request, reply) => {

@@ -1,0 +1,77 @@
+services:
+  postgres:
+    image: postgres:17-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: personalsafer
+      POSTGRES_USER: personalsafer
+      POSTGRES_PASSWORD: ${PS_POSTGRES_PASSWORD:?PS_POSTGRES_PASSWORD is required}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U personalsafer -d personalsafer"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:8-bookworm
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  management-api:
+    build:
+      context: ../../src
+      dockerfile: management/Dockerfile
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    ports:
+      - "${PS_MANAGEMENT_PORT:-8443}:8443"
+    environment:
+      PS_HOST: 0.0.0.0
+      PS_PORT: 8443
+      PS_DATABASE_URL: postgresql://personalsafer:${PS_POSTGRES_PASSWORD}@postgres:5432/personalsafer
+      PS_REDIS_URL: redis://redis:6379
+      PS_SESSION_SECRET: ${PS_SESSION_SECRET:?PS_SESSION_SECRET is required}
+      PS_MASTER_KEY: ${PS_MASTER_KEY:?PS_MASTER_KEY is required}
+      PS_TENANT_ID: ${PS_TENANT_ID:-tenant-local}
+      PS_MANAGEMENT_URL: ${PS_MANAGEMENT_URL:?PS_MANAGEMENT_URL is required}
+      PS_MINIMUM_AGENT_VERSION: ${PS_MINIMUM_AGENT_VERSION:-1.0.0.1}
+      PS_TLS_CERT_PATH: /run/secrets/server.crt
+      PS_TLS_KEY_PATH: /run/secrets/server.key
+      PS_CA_CERT_PATH: /run/secrets/device-ca.crt
+      PS_CA_KEY_PATH: /run/secrets/device-ca.key
+      PS_POLICY_SIGNING_KEY_PATH: /run/secrets/policy-signing.key
+      PS_TASK_SIGNING_KEY_PATH: /run/secrets/task-signing.key
+      PS_EDR_RULE_PACK_PATH: /opt/personalsafer/rules/edr-rule-pack.v2.json
+      PS_MIGRATION_DIR: /opt/personalsafer/migrations
+    volumes:
+      - ./secrets/server.crt:/run/secrets/server.crt:ro
+      - ./secrets/server.key:/run/secrets/server.key:ro
+      - ./secrets/device-ca.crt:/run/secrets/device-ca.crt:ro
+      - ./secrets/device-ca.key:/run/secrets/device-ca.key:ro
+      - ./secrets/policy-signing.key:/run/secrets/policy-signing.key:ro
+      - ./secrets/task-signing.key:/run/secrets/task-signing.key:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "node", "-e", "process.env.NODE_TLS_REJECT_UNAUTHORIZED='0';fetch('https://127.0.0.1:8443/readyz').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  postgres-data:
+  redis-data:

@@ -1,0 +1,119 @@
+import { readFile } from 'node:fs/promises'
+import Fastify from 'fastify'
+import { AdminAuthService } from './auth/admin_auth_service.ts'
+import { AgentIdentityResolver } from './agent_identity.ts'
+import { assembleManagementApp } from './app.ts'
+import { loadConfig } from './config.ts'
+import { createDatabasePool, runMigrations } from './database.ts'
+import { PersistentCertificateAuthority } from './pki/certificate_authority.ts'
+import { EnrollmentService } from './pki/enrollment.ts'
+import type { EdrRulePack } from './policy/policy_compiler.ts'
+import { PolicyService } from './policy/policy_service.ts'
+import { PolicySigner } from './policy/policy_signer.ts'
+import { InMemoryNotificationBus, RedisNotificationBus, type NotificationBus } from './redis.ts'
+import { DeviceRepository } from './repositories/device_repository.ts'
+import { PolicyRepository } from './repositories/policy_repository.ts'
+import { TaskRepository } from './repositories/task_repository.ts'
+import { TaskSigner } from './task/task_signer.ts'
+
+async function main(): Promise<void> {
+  const config = loadConfig()
+  const [tlsCertificate, tlsPrivateKey, caCertificatePem, caPrivateKeyPem, policyKeyPem, taskKeyPem, rulePackRaw] =
+    await Promise.all([
+      readFile(config.tlsCertificatePath),
+      readFile(config.tlsPrivateKeyPath),
+      readFile(config.caCertificatePath, 'utf8'),
+      readFile(config.caPrivateKeyPath, 'utf8'),
+      readFile(config.policySigningKeyPath, 'utf8'),
+      readFile(config.taskSigningKeyPath, 'utf8'),
+      readFile(config.edrRulePackPath, 'utf8'),
+    ])
+  const pool = createDatabasePool(config.databaseUrl)
+  await runMigrations(pool, config.migrationDirectoryPath)
+  const certificateAuthority = await PersistentCertificateAuthority.create({
+    certificatePem: caCertificatePem,
+    privateKeyPkcs8Pem: caPrivateKeyPem,
+  })
+  const policySigner = PolicySigner.fromPrivateKeyPem('policy-key-1', policyKeyPem)
+  const taskSigner = TaskSigner.fromPrivateKeyPem('task-key-1', taskKeyPem)
+  let rulePack: EdrRulePack
+  try {
+    rulePack = JSON.parse(rulePackRaw) as EdrRulePack
+  } catch {
+    throw new Error('EDR_RULE_PACK_INVALID')
+  }
+  let notificationBus: NotificationBus = new InMemoryNotificationBus()
+  let redisState: 'ready' | 'degraded' | 'disabled' = config.redisUrl ? 'degraded' : 'disabled'
+  if (config.redisUrl) {
+    try {
+      notificationBus = await RedisNotificationBus.connect(config.redisUrl)
+      redisState = 'ready'
+    } catch {
+      redisState = 'degraded'
+    }
+  }
+
+  const auth = await AdminAuthService.create({ pool, masterKey: config.masterKey, secureCookies: true })
+  const devices = new DeviceRepository(pool)
+  const tasks = new TaskRepository(pool)
+  const identity = new AgentIdentityResolver(pool)
+  const managementWebsocketUrl = config.managementUrl.replace(/^https:/u, 'wss:') + '/api/v1/agent/control'
+  const policies = new PolicyService(new PolicyRepository(pool), policySigner, {
+    tenantId: config.tenantId,
+    minimumAgentVersion: config.minimumAgentVersion,
+    rulePack,
+    management: {
+      endpoints: [{ id: 'primary', httpsUrl: config.managementUrl, websocketUrl: managementWebsocketUrl, priority: 1 }],
+      tls: { minimumVersion: '1.2', requireMutualTls: true, trustAnchorIds: ['device-ca-1'] },
+      connection: { heartbeatSeconds: 30, pollIntervalSeconds: 300, requestTimeoutMs: 15_000, maxBackoffSeconds: 300 },
+      bypass: { addresses: [], ports: [] },
+    },
+  })
+  const app = Fastify({
+    logger: true,
+    bodyLimit: 1024 * 1024,
+    https: {
+      cert: tlsCertificate,
+      key: tlsPrivateKey,
+      ca: caCertificatePem,
+      requestCert: true,
+      rejectUnauthorized: false,
+      minVersion: 'TLSv1.2',
+    },
+  })
+  await assembleManagementApp(app, {
+    pool,
+    auth,
+    enrollment: new EnrollmentService(pool, certificateAuthority),
+    policies,
+    devices,
+    tasks,
+    taskSigner,
+    notifications: notificationBus,
+    resolveDeviceId: (request) => identity.resolve(request),
+    readiness: {
+      database: async () => { await pool.query('select 1') },
+      signingReady: () => Boolean(policySigner.publicKeyPem && taskSigner.publicKeyPem),
+      redisState: () => redisState,
+    },
+    tenantId: config.tenantId,
+  })
+
+  let shuttingDown = false
+  const shutdown = async (): Promise<void> => {
+    if (shuttingDown) return
+    shuttingDown = true
+    await app.close()
+    await notificationBus.close()
+    await pool.end()
+  }
+  process.once('SIGTERM', () => { void shutdown() })
+  process.once('SIGINT', () => { void shutdown() })
+  await app.listen({ host: config.host, port: config.port })
+}
+
+void main().catch((error: unknown) => {
+  const code = error instanceof Error && /^[A-Z][A-Z0-9_]+$/u.test(error.message) ? error.message : 'MANAGEMENT_START_FAILED'
+  process.stderr.write(`${code}\n`)
+  process.exitCode = 1
+})
