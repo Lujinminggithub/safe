@@ -1,0 +1,2 @@
+<script setup lang="ts">import type { PolicyFormModel } from '@/stores/policies'; defineProps<{ model: PolicyFormModel['edr'] }>()</script>
+<template><section class="policy-section"><header><div><h2>终端威胁防护</h2><p>检测恶意行为并按所选强度执行本地响应。</p></div><label class="switch"><input v-model="model.enabled" type="checkbox"><span /></label></header><div v-if="model.enabled" class="policy-fields"><label>防护强度<select v-model="model.profile"><option value="monitor">观察</option><option value="balanced">均衡（推荐）</option><option value="strict">严格</option></select></label></div></section></template>

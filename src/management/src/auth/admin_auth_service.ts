@@ -201,6 +201,23 @@ export class AdminAuthService {
     return session
   }
 
+  async requireReadPermission(request: FastifyRequest, permission: Permission): Promise<AdminSessionView> {
+    const session = await this.sessionFromRequest(request)
+    requirePermission(session.user.role, permission)
+    return session
+  }
+
+  async refreshSession(request: FastifyRequest): Promise<{ session: AdminSessionView; csrfToken: string }> {
+    const session = await this.sessionFromRequest(request)
+    const credentials = createSessionCredentials()
+    await this.pool.query('update admin_sessions set csrf_hash = $1, last_seen_at = $2 where id = $3',
+      [credentials.csrfTokenHash, this.now().toISOString(), session.sessionId])
+    return {
+      session: { ...session, csrfTokenHash: credentials.csrfTokenHash },
+      csrfToken: credentials.csrfToken,
+    }
+  }
+
   async logout(request: FastifyRequest): Promise<void> {
     const session = await this.sessionFromRequest(request)
     this.requireCsrf(request, session)

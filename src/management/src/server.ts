@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
 import Fastify from 'fastify'
 import { AdminAuthService } from './auth/admin_auth_service.ts'
 import { AgentIdentityResolver } from './agent_identity.ts'
@@ -15,6 +16,7 @@ import { DeviceRepository } from './repositories/device_repository.ts'
 import { PolicyRepository } from './repositories/policy_repository.ts'
 import { TaskRepository } from './repositories/task_repository.ts'
 import { TaskSigner } from './task/task_signer.ts'
+import { registerManagementWeb } from './web_assets.ts'
 
 async function main(): Promise<void> {
   const config = loadConfig()
@@ -98,6 +100,7 @@ async function main(): Promise<void> {
     },
     tenantId: config.tenantId,
   })
+  await registerManagementWeb(app, fileURLToPath(new URL('../web', import.meta.url)))
 
   let shuttingDown = false
   const shutdown = async (): Promise<void> => {

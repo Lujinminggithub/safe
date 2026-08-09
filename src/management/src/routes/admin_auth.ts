@@ -35,8 +35,8 @@ export function registerAdminAuthRoutes(app: FastifyInstance, service: AdminAuth
   })
 
   app.get('/api/v1/auth/me', async (request) => {
-    const session = await service.sessionFromRequest(request)
-    return { user: session.user, expiresAt: session.expiresAt }
+    const refreshed = await service.refreshSession(request)
+    return { user: refreshed.session.user, expiresAt: refreshed.session.expiresAt, csrfToken: refreshed.csrfToken }
   })
 
   app.post('/api/v1/auth/logout', async (request, reply) => {

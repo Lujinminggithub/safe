@@ -6,6 +6,7 @@ RUN pnpm install --frozen-lockfile
 COPY management/tsconfig.json ./
 COPY management/src ./src
 COPY management/test ./test
+COPY management/web ./web
 RUN pnpm build && pnpm prune --prod
 
 FROM node:22-bookworm-slim AS runtime

@@ -14,6 +14,7 @@ import { registerAdminAuthRoutes } from './routes/admin_auth.ts'
 import { registerAdminEnrollmentRoutes } from './routes/admin_enrollment.ts'
 import { registerAdminPolicyRoutes } from './routes/admin_policies.ts'
 import { registerAdminTaskRoutes } from './routes/admin_tasks.ts'
+import { registerAdminQueryRoutes } from './routes/admin_queries.ts'
 import { registerAgentEnrollmentRoutes } from './routes/agent_enrollment.ts'
 import { registerAgentEventRoutes } from './routes/agent_events.ts'
 import { registerAgentHealthRoutes } from './routes/agent_health.ts'
@@ -66,6 +67,7 @@ export async function assembleManagementApp(app: AnyFastifyInstance,
   registerAdminEnrollmentRoutes(app, dependencies.auth, dependencies.enrollment)
   registerAdminPolicyRoutes(app, dependencies.auth, dependencies.policies)
   registerAdminTaskRoutes(app, dependencies.auth, dependencies.tasks, dependencies.notifications)
+  registerAdminQueryRoutes(app, dependencies.auth, dependencies.pool)
   registerAgentEnrollmentRoutes(app, dependencies.enrollment)
   registerAgentPolicyRoutes(app, dependencies.policies, dependencies.resolveDeviceId)
   registerAgentHealthRoutes(app, dependencies.devices, dependencies.resolveDeviceId)
