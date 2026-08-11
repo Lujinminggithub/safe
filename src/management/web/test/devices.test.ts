@@ -3,6 +3,10 @@ import { createPinia, setActivePinia } from 'pinia'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { useDevicesStore } from '@/stores/devices'
+import { flushPromises, mount } from '@vue/test-utils'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import { useSessionStore } from '@/stores/session'
+import DeviceDetailView from '@/views/DeviceDetailView.vue'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -48,5 +52,32 @@ describe('device inventory', () => {
     expect(source).toContain('终端详情')
     expect(source).toContain('保护状态')
     expect(source.match(/<\/template>/gu)).toHaveLength(2)
+  })
+
+  it('offers uninstall authorization only to system administrators and binds the installation', () => {
+    const source = readFileSync(join(process.cwd(), 'web', 'src', 'views', 'DeviceDetailView.vue'), 'utf8')
+    expect(source).toContain('data-testid="uninstall-authorization-entry"')
+    expect(source).toContain("session.user?.role === 'system_admin'")
+    expect(source).toContain('installationId: data.device.installation_id')
+  })
+
+  it('binds the installation returned by the detail API into the authorization route', async () => {
+    const pinia = createPinia(); setActivePinia(pinia)
+    useSessionStore().apply({ user: { id: 'admin-1', username: 'admin', role: 'system_admin' },
+      csrfToken: 'csrf', expiresAt: '2026-08-12T01:00:00.000Z',
+      bootstrap: { mustChangePassword: false, mustEnrollTotp: false } })
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      device: { id: 'device-1', name: 'PC', installation_id: 'install-api-1', state: 'protected' },
+      health: null, scans: [], events: [],
+    }), { status: 200, headers: { 'content-type': 'application/json' } })))
+    const router = createRouter({ history: createMemoryHistory(), routes: [
+      { path: '/devices/:deviceId', name: 'device-detail', component: DeviceDetailView },
+      { path: '/devices/:deviceId/uninstall-authorization', name: 'uninstall-authorization', component: { template: '<div />' } },
+    ] })
+    await router.push('/devices/device-1'); await router.isReady()
+    const wrapper = mount(DeviceDetailView, { global: { plugins: [pinia, router] } })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="uninstall-authorization-entry"] a').attributes('href'))
+      .toContain('installationId=install-api-1')
   })
 })

@@ -13,6 +13,8 @@ export const router = createRouter({
     { path: '/', name: 'dashboard', component: () => import('@/views/DashboardView.vue') },
     { path: '/devices', name: 'devices', component: () => import('@/views/DevicesView.vue') },
     { path: '/devices/:deviceId', name: 'device-detail', component: () => import('@/views/DeviceDetailView.vue') },
+    { path: '/devices/:deviceId/uninstall-authorization', name: 'uninstall-authorization',
+      component: () => import('@/views/UninstallAuthorizationView.vue'), meta: { roles: ['system_admin'] } },
     { path: '/policies', name: 'policies', component: () => import('@/views/PoliciesView.vue') },
     { path: '/events', name: 'events', component: () => import('@/views/EventsView.vue') },
     { path: '/tasks', name: 'tasks', component: () => import('@/views/TasksView.vue') },

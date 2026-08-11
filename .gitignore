@@ -1,6 +1,7 @@
 # 构建产物
 build/
 dist/
+/src/management/offline-tool-dist/
 !src/electron/build/
 src/electron/build/*
 !src/electron/build/installer.nsh

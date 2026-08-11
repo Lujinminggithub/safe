@@ -8,14 +8,18 @@
   },
   "scripts": {
     "build": "pnpm build:server && pnpm build:web",
-    "build:server": "tsc -p tsconfig.json",
+    "clean:server": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
+    "clean:offline-tool": "node -e \"const fs=require('node:fs');fs.rmSync('offline-tool-dist',{recursive:true,force:true});fs.mkdirSync('offline-tool-dist');fs.copyFileSync('offline-tool-package.json','offline-tool-dist/package.json')\"",
+    "build:server": "pnpm clean:server && tsc -p tsconfig.json",
+    "build:offline-tool": "pnpm clean:offline-tool && tsc -p offline-tool-tsconfig.json",
+    "create-offline-uninstall-token": "node offline-tool-dist/offline-tool-src/create_offline_uninstall_token.js",
     "build:web": "vite build --config web/vite.config.ts",
     "dev:web": "vite --config web/vite.config.ts",
     "test": "node --test test/**/*.test.mjs test/**/*.test.ts",
     "test:bootstrap": "node --test test/bootstrap_admin.test.ts",
     "test:postgres:uninstall": "node --test test/uninstall_postgres_integration.test.ts",
     "test:web": "vitest run --config web/vitest.config.ts",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p test/tsconfig.json --noEmit && vue-tsc -p web/tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p offline-tool-tsconfig.json --noEmit && tsc -p test/tsconfig.json --noEmit && vue-tsc -p web/tsconfig.json --noEmit"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

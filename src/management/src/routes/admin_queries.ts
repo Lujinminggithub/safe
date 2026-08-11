@@ -83,7 +83,7 @@ export function registerAdminQueryRoutes(app: FastifyInstance, auth: AdminAuthSe
 
   app.get('/api/v1/devices/:deviceId', async (request: FastifyRequest<{ Params: { deviceId: string } }>) => {
     await auth.requireReadPermission(request, 'device.read')
-    const device = await pool.query(`select id, name, agent_version, operating_system, state, policy_generation,
+    const device = await pool.query(`select id, name, installation_id, agent_version, operating_system, state, policy_generation,
       certificate_serial, last_seen_at, created_at from devices where id = $1`, [request.params.deviceId])
     if (!device.rows[0]) throw new Error('DEVICE_NOT_FOUND')
     const [health, events, scans] = await Promise.all([

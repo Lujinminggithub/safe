@@ -7,7 +7,7 @@ COPY management/tsconfig.json ./
 COPY management/src ./src
 COPY management/test ./test
 COPY management/web ./web
-RUN pnpm build && pnpm prune --prod
+RUN pnpm build:server && pnpm build:web && pnpm prune --prod
 
 FROM node:22-bookworm-slim AS runtime
 ENV NODE_ENV=production
