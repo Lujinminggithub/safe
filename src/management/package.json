@@ -13,6 +13,7 @@
     "dev:web": "vite --config web/vite.config.ts",
     "test": "node --test test/**/*.test.mjs test/**/*.test.ts",
     "test:bootstrap": "node --test test/bootstrap_admin.test.ts",
+    "test:postgres:uninstall": "node --test test/uninstall_postgres_integration.test.ts",
     "test:web": "vitest run --config web/vitest.config.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p test/tsconfig.json --noEmit && vue-tsc -p web/tsconfig.json --noEmit"
   },

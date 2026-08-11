@@ -8,6 +8,9 @@ function errorStatus(message: string): number {
       message === 'AUTH_TOTP_ENROLLMENT_NOT_STARTED') return 409
   if (message.startsWith('AUTH_CSRF_') || message.startsWith('AUTH_FORBIDDEN')) return 403
   if (message === 'AUTH_ACCOUNT_LOCKED') return 423
+  if (message === 'UNINSTALL_AUTHORIZATION_LOCKED') return 423
+  if (message === 'UNINSTALL_AUTHORIZATION_REJECTED') return 401
+  if (message === 'UNINSTALL_INSTALLATION_MISMATCH') return 409
   if (message.startsWith('AUTH_SESSION_') || message === 'AUTH_INVALID_CREDENTIALS' ||
       message.startsWith('AGENT_MTLS_') || message.startsWith('AGENT_CERTIFICATE_')) return 401
   if (message.endsWith('_NOT_FOUND') || message === 'POLICY_NOT_PUBLISHED') return 404

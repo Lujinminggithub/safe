@@ -14,6 +14,7 @@ export interface ManagementConfig {
   caPrivateKeyPath: string
   policySigningKeyPath: string
   taskSigningKeyPath: string
+  uninstallSigningKeyPath: string
   edrRulePackPath: string
   migrationDirectoryPath: string
 }
@@ -86,6 +87,8 @@ export function loadConfig(environment: Environment = process.env): ManagementCo
       'CONFIG_POLICY_KEY_PATH_INVALID'),
     taskSigningKeyPath: pathValue(environment.PS_TASK_SIGNING_KEY_PATH, '/run/secrets/task-signing.key',
       'CONFIG_TASK_KEY_PATH_INVALID'),
+    uninstallSigningKeyPath: pathValue(environment.PS_UNINSTALL_SIGNING_KEY_PATH,
+      '/run/secrets/uninstall-signing.key', 'CONFIG_UNINSTALL_KEY_PATH_INVALID'),
     edrRulePackPath: pathValue(environment.PS_EDR_RULE_PACK_PATH, '/opt/personalsafer/rules/edr-rule-pack.v2.json',
       'CONFIG_EDR_RULE_PACK_PATH_INVALID'),
     migrationDirectoryPath: pathValue(environment.PS_MIGRATION_DIR, '/opt/personalsafer/migrations',

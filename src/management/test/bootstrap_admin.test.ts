@@ -118,7 +118,7 @@ test('migration adds bootstrap and uninstall authorization schema', async (t) =>
     where table_schema = 'public'
       and table_name in (
         'admin_sessions', 'devices', 'uninstall_authorizations',
-        'uninstall_authorization_attempts', 'offline_uninstall_nonces'
+        'uninstall_authorization_attempts', 'offline_uninstall_nonces', 'uninstall_device_authorization_locks'
       )
   `)
   const present = new Set(columns.rows.map((column: { table_name: string; column_name: string }) =>
@@ -137,6 +137,10 @@ test('migration adds bootstrap and uninstall authorization schema', async (t) =>
     'uninstall_authorizations.reason',
     'uninstall_authorization_attempts.authorization_id',
     'offline_uninstall_nonces.nonce_hash',
+    'uninstall_device_authorization_locks.device_id',
+    'uninstall_device_authorization_locks.failed_attempts',
+    'uninstall_device_authorization_locks.locked_until',
+    'uninstall_device_authorization_locks.updated_at',
   ]) assert(present.has(column), `missing ${column}`)
 
   const passwordHash = await hashPassword('Schema verification password 2026!')
@@ -230,11 +234,14 @@ test('migration adds bootstrap and uninstall authorization schema', async (t) =>
   `, ['nonce-3', 'nonce-hash-3', 'missing-device', 'installation-1', '2026-12-01T00:00:00.000Z']))
 
   const migrationSql = await readFile(join(migrationDirectory, '002_bootstrap_uninstall_authorization.sql'), 'utf8')
+  const deviceLockMigrationSql = await readFile(
+    join(migrationDirectory, '003_uninstall_device_authorization_locks.sql'), 'utf8')
   for (const definition of [
     /create index if not exists idx_uninstall_authorizations_device_installation_expires\s+on uninstall_authorizations\(device_id, installation_id, expires_at\);/u,
     /create index if not exists idx_uninstall_authorization_attempts_authorization_time\s+on uninstall_authorization_attempts\(authorization_id, attempted_at desc\);/u,
     /create index if not exists idx_offline_uninstall_nonces_device_installation_expires\s+on offline_uninstall_nonces\(device_id, installation_id, expires_at\);/u,
   ]) assert.match(migrationSql, definition)
+  assert.match(deviceLockMigrationSql, /check\s*\(locked_until is null or failed_attempts >= 5\)/u)
 })
 
 test('bootstrap uses one locked transaction and releases the checked-out client', async () => {

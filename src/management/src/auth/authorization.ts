@@ -21,12 +21,13 @@ export type Permission =
   | 'task.client_upgrade'
   | 'audit.read'
   | 'settings.manage'
+  | 'uninstall.authorize'
 
 const ALL_PERMISSIONS: readonly Permission[] = [
   'device.read', 'device.manage', 'policy.read', 'policy.write', 'policy.publish', 'event.read', 'task.read',
   'task.quick_scan', 'task.full_scan', 'task.signature_update', 'task.diagnostics', 'task.file_quarantine',
   'task.file_restore', 'task.process_terminate', 'task.network_isolate', 'task.network_release',
-  'task.client_repair', 'task.client_upgrade', 'audit.read', 'settings.manage',
+  'task.client_repair', 'task.client_upgrade', 'audit.read', 'settings.manage', 'uninstall.authorize',
 ]
 
 export const ROLE_PERMISSIONS: Readonly<Record<AdminRole, readonly Permission[]>> = {

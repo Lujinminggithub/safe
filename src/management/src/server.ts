@@ -17,11 +17,15 @@ import { DeviceRepository } from './repositories/device_repository.ts'
 import { PolicyRepository } from './repositories/policy_repository.ts'
 import { TaskRepository } from './repositories/task_repository.ts'
 import { TaskSigner } from './task/task_signer.ts'
+import { UninstallAuthorizationService } from './uninstall/uninstall_authorization_service.ts'
+import { deriveUninstallCodeHmacKey } from './uninstall/uninstall_code_key.ts'
+import { UninstallTicketSigner } from './uninstall/uninstall_ticket_signer.ts'
 import { registerManagementWeb } from './web_assets.ts'
 
 async function main(): Promise<void> {
   const config = loadConfig()
-  const [tlsCertificate, tlsPrivateKey, caCertificatePem, caPrivateKeyPem, policyKeyPem, taskKeyPem, rulePackRaw] =
+  const [tlsCertificate, tlsPrivateKey, caCertificatePem, caPrivateKeyPem, policyKeyPem, taskKeyPem,
+    uninstallKeyPem, rulePackRaw] =
     await Promise.all([
       readFile(config.tlsCertificatePath),
       readFile(config.tlsPrivateKeyPath),
@@ -29,6 +33,7 @@ async function main(): Promise<void> {
       readFile(config.caPrivateKeyPath, 'utf8'),
       readFile(config.policySigningKeyPath, 'utf8'),
       readFile(config.taskSigningKeyPath, 'utf8'),
+      readFile(config.uninstallSigningKeyPath, 'utf8'),
       readFile(config.edrRulePackPath, 'utf8'),
     ])
   const pool = createDatabasePool(config.databaseUrl)
@@ -40,6 +45,7 @@ async function main(): Promise<void> {
   })
   const policySigner = PolicySigner.fromPrivateKeyPem('policy-key-1', policyKeyPem)
   const taskSigner = TaskSigner.fromPrivateKeyPem('task-key-1', taskKeyPem)
+  const uninstallSigner = UninstallTicketSigner.fromPrivateKeyPem('uninstall-key-1', uninstallKeyPem)
   let rulePack: EdrRulePack
   try {
     rulePack = JSON.parse(rulePackRaw) as EdrRulePack
@@ -93,11 +99,17 @@ async function main(): Promise<void> {
     devices,
     tasks,
     taskSigner,
+    uninstallAuthorizations: new UninstallAuthorizationService({
+      pool,
+      tenantId: config.tenantId,
+      codeHmacKey: deriveUninstallCodeHmacKey(config.masterKey, config.tenantId),
+      ticketSigner: uninstallSigner,
+    }),
     notifications: notificationBus,
     resolveDeviceId: (request) => identity.resolve(request),
     readiness: {
       database: async () => { await pool.query('select 1') },
-      signingReady: () => Boolean(policySigner.publicKeyPem && taskSigner.publicKeyPem),
+      signingReady: () => Boolean(policySigner.publicKeyPem && taskSigner.publicKeyPem && uninstallSigner.publicKeyPem),
       redisState: () => redisState,
     },
     tenantId: config.tenantId,

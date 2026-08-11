@@ -14,13 +14,16 @@ import { registerAdminAuthRoutes } from './routes/admin_auth.ts'
 import { registerAdminEnrollmentRoutes } from './routes/admin_enrollment.ts'
 import { registerAdminPolicyRoutes } from './routes/admin_policies.ts'
 import { registerAdminTaskRoutes } from './routes/admin_tasks.ts'
+import { registerAdminUninstallRoutes } from './routes/admin_uninstall.ts'
 import { registerAdminQueryRoutes } from './routes/admin_queries.ts'
 import { registerAgentEnrollmentRoutes } from './routes/agent_enrollment.ts'
 import { registerAgentEventRoutes } from './routes/agent_events.ts'
 import { registerAgentHealthRoutes } from './routes/agent_health.ts'
 import { registerAgentPolicyRoutes, type AgentDeviceResolver } from './routes/agent_policy.ts'
 import { registerAgentTaskRoutes } from './routes/agent_tasks.ts'
+import { registerAgentUninstallRoutes } from './routes/agent_uninstall.ts'
 import type { TaskSigner } from './task/task_signer.ts'
+import type { UninstallAuthorizationService } from './uninstall/uninstall_authorization_service.ts'
 
 type AnyFastifyInstance = FastifyInstance<any, any, any, any, any>
 
@@ -38,6 +41,7 @@ export interface ManagementAppDependencies {
   devices: DeviceRepository
   tasks: TaskRepository
   taskSigner: TaskSigner
+  uninstallAuthorizations: UninstallAuthorizationService
   notifications: NotificationBus
   resolveDeviceId: AgentDeviceResolver
   readiness: ReadinessProbe
@@ -67,6 +71,7 @@ export async function assembleManagementApp(app: AnyFastifyInstance,
   registerAdminEnrollmentRoutes(app, dependencies.auth, dependencies.enrollment)
   registerAdminPolicyRoutes(app, dependencies.auth, dependencies.policies)
   registerAdminTaskRoutes(app, dependencies.auth, dependencies.tasks, dependencies.notifications)
+  registerAdminUninstallRoutes(app, dependencies.auth, dependencies.uninstallAuthorizations)
   registerAdminQueryRoutes(app, dependencies.auth, dependencies.pool)
   registerAgentEnrollmentRoutes(app, dependencies.enrollment)
   registerAgentPolicyRoutes(app, dependencies.policies, dependencies.resolveDeviceId)
@@ -74,6 +79,7 @@ export async function assembleManagementApp(app: AnyFastifyInstance,
   registerAgentEventRoutes(app, dependencies.pool, dependencies.resolveDeviceId)
   registerAgentTaskRoutes(app, dependencies.tasks, dependencies.taskSigner, dependencies.resolveDeviceId,
     { tenantId: dependencies.tenantId })
+  registerAgentUninstallRoutes(app, dependencies.uninstallAuthorizations, dependencies.resolveDeviceId)
   registerControlGateway(app, dependencies.notifications, dependencies.resolveDeviceId)
   return app
 }
