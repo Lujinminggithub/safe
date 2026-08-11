@@ -3,6 +3,7 @@ import { generate, generateSecret, verify } from 'otplib'
 
 const AAD = Buffer.from('PersonalSafer:TOTP:v1', 'utf8')
 const TOKEN_PATTERN = /^\d{6}$/u
+const SECRET_PATTERN = /^[A-Z2-7]{26,256}$/u
 
 function assertMasterKey(masterKey: Buffer): void {
   if (!Buffer.isBuffer(masterKey) || masterKey.length !== 32) throw new Error('TOTP_MASTER_KEY_INVALID')
@@ -10,6 +11,19 @@ function assertMasterKey(masterKey: Buffer): void {
 
 export function generateTotpSecret(): string {
   return generateSecret({ length: 32 })
+}
+
+export function createTotpAuthUri(secret: string, accountName: string): string {
+  if (!SECRET_PATTERN.test(secret) || typeof accountName !== 'string' || accountName.length < 1 ||
+      accountName.length > 128 || /[\u0000-\u001f\u007f]/u.test(accountName)) throw new Error('TOTP_URI_INPUT_INVALID')
+  const issuer = 'PersonalSafer'
+  const uri = new URL(`otpauth://totp/${encodeURIComponent(`${issuer}:${accountName}`)}`)
+  uri.searchParams.set('secret', secret)
+  uri.searchParams.set('issuer', issuer)
+  uri.searchParams.set('algorithm', 'SHA1')
+  uri.searchParams.set('digits', '6')
+  uri.searchParams.set('period', '30')
+  return uri.toString()
 }
 
 export function encryptTotpSecret(secret: string, masterKey: Buffer): string {
