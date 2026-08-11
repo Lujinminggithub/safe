@@ -60,3 +60,6 @@ PersonalSafer-Test.cer
 # 审计日志
 *.log
 audit_logs/
+
+# Local visual design companion
+.superpowers/
