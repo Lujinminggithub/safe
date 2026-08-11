@@ -4,16 +4,17 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=22.0.0"
+    "node": ">=22.18.0"
   },
   "scripts": {
     "build": "pnpm build:server && pnpm build:web",
     "build:server": "tsc -p tsconfig.json",
     "build:web": "vite build --config web/vite.config.ts",
     "dev:web": "vite --config web/vite.config.ts",
-    "test": "node --test test/**/*.test.mjs",
+    "test": "node --test test/**/*.test.mjs test/**/*.test.ts",
+    "test:bootstrap": "node --test test/bootstrap_admin.test.ts",
     "test:web": "vitest run --config web/vitest.config.ts",
-    "typecheck": "tsc -p tsconfig.json --noEmit && vue-tsc -p web/tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p test/tsconfig.json --noEmit && vue-tsc -p web/tsconfig.json --noEmit"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

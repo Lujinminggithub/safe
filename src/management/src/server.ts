@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import Fastify from 'fastify'
 import { AdminAuthService } from './auth/admin_auth_service.ts'
+import { ensureBootstrapAdmin } from './auth/bootstrap_admin.ts'
 import { AgentIdentityResolver } from './agent_identity.ts'
 import { assembleManagementApp } from './app.ts'
 import { loadConfig } from './config.ts'
@@ -32,6 +33,7 @@ async function main(): Promise<void> {
     ])
   const pool = createDatabasePool(config.databaseUrl)
   await runMigrations(pool, config.migrationDirectoryPath)
+  await ensureBootstrapAdmin(pool)
   const certificateAuthority = await PersistentCertificateAuthority.create({
     certificatePem: caCertificatePem,
     privateKeyPkcs8Pem: caPrivateKeyPem,
