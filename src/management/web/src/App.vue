@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  Activity, ClipboardList, FileClock, LayoutDashboard, LogOut, MonitorCog, ScrollText,
+  Activity, ClipboardList, FileClock, LayoutDashboard, LogOut, MonitorCog, PackageCheck, ScrollText,
   Settings, ShieldCheck, SlidersHorizontal,
 } from '@lucide/vue'
 import { useSessionStore } from '@/stores/session'
@@ -14,6 +14,7 @@ const standalonePage = computed(() => route.meta.public === true || route.meta.s
 const items = computed(() => [
   { to: '/', label: '总览', icon: LayoutDashboard },
   { to: '/devices', label: '终端', icon: MonitorCog },
+  ...(session.user?.role === 'system_admin' ? [{ to: '/client-releases', label: '客户端发布', icon: PackageCheck }] : []),
   { to: '/policies', label: '策略', icon: SlidersHorizontal },
   { to: '/events', label: '事件', icon: Activity },
   { to: '/tasks', label: '任务', icon: ClipboardList },

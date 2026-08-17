@@ -58,26 +58,47 @@ async function main() {
   assert(productMain.includes("window.webContents.send(channel, alert)"),
     'product main has no security alert producer')
   let current = [event('history', { outcome: 'blocked' })]
+  let scans = [{ taskId: 'scan-history', state: 'completed', findings: 2, quarantinedCount: 2,
+    quarantineFailedCount: 0 }]
   let fail = false
   let available = true
   let timerCallback = null
   let clearedTimer = null
   const alerts = []
+  const notices = []
+  let nowMs = Date.parse('2026-08-07T10:00:00.000Z')
   const bridge = new SecurityAlertBridge({
     requestEvents: async () => {
       if (fail) throw new Error('private broker path')
       return current
     },
+    requestScans: async () => scans,
+    showNotice: (notice) => notices.push(notice),
     getTarget: () => available ? { send: (channel, payload) => alerts.push([channel, payload]) } : null,
     setInterval: (callback) => { timerCallback = callback; return 17 },
     clearInterval: (timer) => { clearedTimer = timer },
     intervalMs: 1000,
+    now: () => nowMs,
   })
 
   bridge.start()
   await bridge.pollNow()
   assert.equal(alerts.length, 0, 'startup baseline replayed historical alerts')
+  assert.equal(notices.length, 0, 'startup baseline replayed historical scan notices')
   assert.equal(typeof timerCallback, 'function')
+
+  scans = [...scans, { taskId: 'scan-new', state: 'scanning', findings: 1, quarantinedCount: 0,
+    quarantineFailedCount: 0 }]
+  await bridge.pollNow()
+  assert.equal(notices.length, 0, 'running scan emitted a completion notice')
+  scans = scans.map((scan) => scan.taskId === 'scan-new'
+    ? { ...scan, state: 'completed', findings: 3, quarantinedCount: 2, quarantineFailedCount: 1 }
+    : scan)
+  await bridge.pollNow()
+  assert.equal(notices.length, 1, 'completed scan did not emit exactly one aggregate notice')
+  assert(notices[0].message.includes('3') && notices[0].message.includes('2') && notices[0].message.includes('1'))
+  await bridge.pollNow()
+  assert.equal(notices.length, 1, 'completed scan notice was repeated')
 
   current = [event('history', { outcome: 'blocked' }), event('new-blocked', { outcome: 'blocked' })]
   await bridge.pollNow()
@@ -91,6 +112,10 @@ async function main() {
 
   await bridge.pollNow()
   assert.equal(alerts.length, 1, 'duplicate event emitted another alert')
+
+  current = [...current, event('same-block-new-id', { outcome: 'blocked' })]
+  await bridge.pollNow()
+  assert.equal(alerts.length, 1, 'same blocked action with a new finding id bypassed semantic cooldown')
 
   current = [...current, event('embedded-internals', {
     outcome: 'blocked',
@@ -114,10 +139,11 @@ async function main() {
     ...EDR_CAPABILITY_IDS.map((capabilityId) => [`状态 ${capabilityId}`, 'normal-target']),
   ]
   const boundaryStart = alerts.length
-  current = [...current, ...boundaryCases.map(([application, target], index) => event(`boundary-${index}`, {
-    outcome: 'blocked', application, target,
-  }))]
-  await bridge.pollNow()
+  for (const [index, [application, target]] of boundaryCases.entries()) {
+    nowMs += 30_001
+    current = [...current, event(`boundary-${index}`, { outcome: 'blocked', application, target })]
+    await bridge.pollNow()
+  }
   assert.equal(alerts.length, boundaryStart + boundaryCases.length)
   for (const [index, [application, target]] of boundaryCases.entries()) {
     const output = JSON.stringify(alerts[boundaryStart + index][1])
@@ -144,12 +170,12 @@ async function main() {
 
   current = [...current, event('critical-observed', { severity: 'critical' })]
   await bridge.pollNow()
-  assert.equal(alerts.length, beforeLowObserved + 1, 'critical observed event did not produce an alert')
+  assert.equal(alerts.length, beforeLowObserved, 'critical observed event interrupted the user without a response action')
 
   available = false
   current = [...current, event('destroyed-window', { outcome: 'contained' })]
   await bridge.pollNow()
-  assert.equal(alerts.length, beforeLowObserved + 1, 'destroyed window still received an alert')
+  assert.equal(alerts.length, beforeLowObserved, 'destroyed window still received an alert')
 
   fail = true
   await bridge.pollNow()
@@ -157,12 +183,12 @@ async function main() {
   available = true
   current = [...current, event('after-recovery', { outcome: 'failed' })]
   await bridge.pollNow()
-  assert.equal(alerts.length, beforeLowObserved + 2, 'bridge did not recover after a broker poll failure')
+  assert.equal(alerts.length, beforeLowObserved + 1, 'bridge did not recover after a broker poll failure')
 
   bridge.stop()
   assert.equal(clearedTimer, 17, 'stop did not clear the poll timer')
   await timerCallback()
-  assert.equal(alerts.length, beforeLowObserved + 2, 'stopped bridge continued polling')
+  assert.equal(alerts.length, beforeLowObserved + 1, 'stopped bridge continued polling')
 
   process.stdout.write('Security alert bridge behavior passed.\n')
 }

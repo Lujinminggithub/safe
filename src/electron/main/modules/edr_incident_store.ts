@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from 'node:fs'
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeSync } from 'node:fs'
 import { join } from 'node:path'
 import { EDR_SCHEMA_VERSION, type EdrBoundedValue, type EdrCapabilityState, type EdrCheckpoint, type EdrFinding, type EdrIncident, type EdrIncidentStatus, type EdrSeverity } from './edr_types'
 
@@ -9,6 +9,7 @@ interface IncidentStoreOptions {
   maxIncidents?: number
   maxAgeMs?: number
   maxBytes?: number
+  maxCheckpointBytes?: number
 }
 
 interface RedundantEnvelope<T> {
@@ -19,6 +20,9 @@ interface RedundantEnvelope<T> {
 }
 
 const SEVERITY_RANK: Record<EdrSeverity, number> = { info: 0, low: 1, medium: 2, high: 3, critical: 4 }
+const DEFAULT_MAX_INCIDENT_BYTES = 64 * 1024 * 1024
+const DEFAULT_MAX_CHECKPOINT_BYTES = 64 * 1024 * 1024
+const STORE_TEMP_PATTERN = /^(?:incidents|checkpoint)(?:\.backup)?\.json\.(\d+)\.\d+\.tmp$/
 
 export class EdrIncidentStore {
   private readonly now: () => number
@@ -26,6 +30,7 @@ export class EdrIncidentStore {
   private readonly maxIncidents: number
   private readonly maxAgeMs: number
   private readonly maxBytes: number
+  private readonly maxCheckpointBytes: number
   private readonly incidentPath: string
   private readonly incidentBackupPath: string
   private readonly checkpointPath: string
@@ -40,13 +45,16 @@ export class EdrIncidentStore {
     this.incidentWindowMs = Math.max(1_000, options.incidentWindowMs || 5 * 60_000)
     this.maxIncidents = Math.max(1, options.maxIncidents || 10_000)
     this.maxAgeMs = Math.max(1, options.maxAgeMs || 90 * 24 * 60 * 60 * 1000)
-    this.maxBytes = Math.max(1, options.maxBytes || 500 * 1024 * 1024)
+    this.maxBytes = Math.max(1, options.maxBytes || DEFAULT_MAX_INCIDENT_BYTES)
+    this.maxCheckpointBytes = Math.max(1, options.maxCheckpointBytes || DEFAULT_MAX_CHECKPOINT_BYTES)
     this.incidentPath = join(root, 'incidents.json')
     this.incidentBackupPath = join(root, 'incidents.backup.json')
     this.checkpointPath = join(root, 'checkpoint.json')
     this.checkpointBackupPath = join(root, 'checkpoint.backup.json')
     mkdirSync(root, { recursive: true })
+    this.reclaimStaleTemporaryFiles()
     this.incidents = this.readRedundant<EdrIncident[]>(this.incidentPath, this.incidentBackupPath, 'EDR_INCIDENT_STORE_CORRUPT') || []
+    if (this.applyRetention()) this.persistIncidents()
     this.incidentSequence = this.incidents.length
   }
 
@@ -117,15 +125,25 @@ export class EdrIncidentStore {
 
   loadIncidents(): EdrIncident[] {
     this.incidents = this.readRedundant<EdrIncident[]>(this.incidentPath, this.incidentBackupPath, 'EDR_INCIDENT_STORE_CORRUPT') || []
+    if (this.applyRetention()) this.persistIncidents()
     return structuredClone(this.incidents)
   }
 
   saveCheckpoint(checkpoint: EdrCheckpoint): void {
     if (!this.validCheckpoint(checkpoint)) throw new Error('EDR_CHECKPOINT_INVALID')
-    const bounded: EdrCheckpoint = {
+    let bounded: EdrCheckpoint = {
       ...structuredClone(checkpoint),
       processNodes: checkpoint.processNodes.slice(-8192),
       fileIdentities: checkpoint.fileIdentities.slice(-50_000),
+    }
+    while (Buffer.byteLength(JSON.stringify(bounded), 'utf8') > this.maxCheckpointBytes) {
+      if (bounded.fileIdentities.length > 0) {
+        bounded = { ...bounded, fileIdentities: bounded.fileIdentities.slice(Math.max(1, Math.ceil(bounded.fileIdentities.length / 4))) }
+      } else if (bounded.processNodes.length > 0) {
+        bounded = { ...bounded, processNodes: bounded.processNodes.slice(Math.max(1, Math.ceil(bounded.processNodes.length / 4))) }
+      } else {
+        throw new Error('EDR_CHECKPOINT_CAPACITY_EXCEEDED')
+      }
     }
     this.writeRedundant(this.checkpointPath, this.checkpointBackupPath, bounded)
   }
@@ -142,11 +160,42 @@ export class EdrIncidentStore {
     this.writeRedundant(this.incidentPath, this.incidentBackupPath, this.incidents)
   }
 
-  private applyRetention(): void {
+  private applyRetention(): boolean {
+    const originalLength = this.incidents.length
     const cutoff = this.now() - this.maxAgeMs
     this.incidents = this.incidents.filter((incident) => incident.lastSeenMs >= cutoff).slice(-this.maxIncidents)
-    while (this.incidents.length && Buffer.byteLength(JSON.stringify(this.incidents), 'utf8') > this.maxBytes) {
-      this.incidents.shift()
+    if (Buffer.byteLength(JSON.stringify(this.incidents), 'utf8') > this.maxBytes) {
+      let lower = 0
+      let upper = this.incidents.length
+      while (lower < upper) {
+        const middle = Math.floor((lower + upper) / 2)
+        if (Buffer.byteLength(JSON.stringify(this.incidents.slice(middle)), 'utf8') <= this.maxBytes) upper = middle
+        else lower = middle + 1
+      }
+      this.incidents = this.incidents.slice(lower)
+    }
+    return this.incidents.length !== originalLength
+  }
+
+  private reclaimStaleTemporaryFiles(): void {
+    let reclaimedFiles = 0
+    let reclaimedBytes = 0
+    for (const name of readdirSync(this.root)) {
+      const match = STORE_TEMP_PATTERN.exec(name)
+      if (!match) continue
+      const path = join(this.root, name)
+      try {
+        const belongsToCurrentProcess = Number(match[1]) === process.pid
+        const oldEnough = this.now() - statSync(path).mtimeMs >= 5 * 60_000
+        if (!belongsToCurrentProcess || oldEnough) {
+          reclaimedBytes += statSync(path).size
+          rmSync(path, { force: true })
+          reclaimedFiles++
+        }
+      } catch {}
+    }
+    if (reclaimedFiles > 0) {
+      this.details = `Reclaimed ${reclaimedFiles} stale incident snapshots (${reclaimedBytes} bytes)`
     }
   }
 
@@ -189,15 +238,19 @@ export class EdrIncidentStore {
 
   private atomicWrite(path: string, content: string): void {
     const temporary = `${path}.${process.pid}.${this.now()}.tmp`
-    const fd = openSync(temporary, 'w')
     try {
-      writeSync(fd, content, undefined, 'utf8')
-      fsyncSync(fd)
+      const fd = openSync(temporary, 'w')
+      try {
+        writeSync(fd, content, undefined, 'utf8')
+        fsyncSync(fd)
+      } finally {
+        closeSync(fd)
+      }
+      rmSync(path, { force: true })
+      renameSync(temporary, path)
     } finally {
-      closeSync(fd)
+      rmSync(temporary, { force: true })
     }
-    rmSync(path, { force: true })
-    renameSync(temporary, path)
   }
 
   private correlationKey(finding: EdrFinding): string {

@@ -23,7 +23,8 @@ function compile() {
 
 function assertDlpDisabled(policy) {
   assert.equal(policy.fileFilterEnabled, false)
-  assert.equal(policy.networkFilterEnabled, false)
+  assert.equal(policy.networkFilterEnabled, policy.webProtection.enabled,
+    'WFP must remain active only for web protection')
   assert.equal(policy.auditEnabled, false)
   assert.deepEqual(policy.unifiedRules, [])
   assert(Object.values(policy.endpointControls).every((control) => control.enabled === false))
@@ -36,6 +37,7 @@ function assertDlpDisabled(policy) {
   assert.equal(policy.fileContentInspection.ocr.enabled, false)
   assert.deepEqual(policy.fileContentInspection.keywords, [])
   assert.deepEqual(policy.fileContentInspection.regexPatterns, [])
+  assert.deepEqual(policy.webProtection.blockedDomains, [])
   for (const field of [
     'fileExtensions', 'processWhitelist', 'processBlacklist', 'blockedPorts', 'blockedDomains',
     'blockedUrls', 'blockedFtpCommands', 'blockedFtpPaths', 'blockedFtpContentPatterns',
@@ -51,8 +53,16 @@ function main() {
     compile()
     const { getDefaultPolicy } = require(compiledModule('main/modules/mock_data.ts'))
     const store = require(compiledModule('main/modules/policy_store.ts'))
+    const expired = getDefaultPolicy()
+    expired.webProtection.blockedDomains = ['expired.example']
+    expired.webProtection.blockedIpPrefixes = ['203.0.113.0/24']
+    expired.webProtection.reputationExpiresAtMs = Date.now() - 1
+    const expiredKernel = store.toKernelPolicy(expired)
+    assert.deepEqual(expiredKernel.blockedDomains, [])
+    assert.deepEqual(expiredKernel.blockedIpPrefixes, [])
     const legacyPolicy = getDefaultPolicy()
     legacyPolicy.policyGeneration = 27
+    legacyPolicy.malwareProtection.engine.providers = ['defender']
     legacyPolicy.endpointControls.clipboard.enabled = true
     legacyPolicy.endpointControls.screenshot.enabled = true
     legacyPolicy.endpointControls.screenshot.block = true
@@ -63,8 +73,12 @@ function main() {
 
     const initialized = store.initializePolicyStore()
     assert.equal(initialized.policyGeneration, 27)
+    assert.deepEqual(initialized.malwareProtection.engine.providers, ['clamav', 'yara_x'],
+      'version 1 policy did not migrate from the legacy Defender provider selection')
     assertDlpDisabled(initialized)
-    assertDlpDisabled(JSON.parse(readFileSync(join(storageRoot, 'policy.json'), 'utf8')).policy)
+    const migratedDocument = JSON.parse(readFileSync(join(storageRoot, 'policy.json'), 'utf8'))
+    assert.equal(migratedDocument.version, 2, 'migrated policy was not marked with the current storage version')
+    assertDlpDisabled(migratedDocument.policy)
 
     const update = getDefaultPolicy()
     update.policyGeneration = 28

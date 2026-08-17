@@ -1,5 +1,5 @@
 const { strict: assert } = require('assert')
-const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require('fs')
+const { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } = require('fs')
 const { tmpdir } = require('os')
 const { join, resolve } = require('path')
 const { spawnSync } = require('child_process')
@@ -68,14 +68,26 @@ function main() {
     store.saveCheckpoint(checkpoint(30_000))
     assert.equal(store.loadCheckpoint().lastEventSequence, '17')
 
+    const checkpointCapRoot = mkdtempSync(join(tmpdir(), 'personalsafer-edr-checkpoint-cap-'))
+    const checkpointBounded = new EdrIncidentStore(checkpointCapRoot, { maxCheckpointBytes: 1500 })
+    checkpointBounded.saveCheckpoint({
+      ...checkpoint(30_000),
+      fileIdentities: Array.from({ length: 100 }, (_, index) => ({ path: `C:\\Data\\${index}-${'x'.repeat(100)}` })),
+    })
+    assert(statSync(join(checkpointCapRoot, 'checkpoint.json')).size <= 2000, 'checkpoint primary exceeded byte cap')
+    assert(statSync(join(checkpointCapRoot, 'checkpoint.backup.json')).size <= 2000, 'checkpoint backup exceeded byte cap')
+    assert(checkpointBounded.loadCheckpoint().fileIdentities.length < 100, 'checkpoint was not compacted')
+    rmSync(checkpointCapRoot, { recursive: true, force: true })
+
     writeFileSync(join(storageRoot, 'incidents.json'), '{broken', 'utf8')
-    const recovered = new EdrIncidentStore(storageRoot)
+    const recovered = new EdrIncidentStore(storageRoot, { now: () => 30_000 })
     assert.equal(recovered.loadIncidents().length, 4, 'incident backup did not recover corrupt primary')
     assert.equal(recovered.health().state, 'degraded')
 
     const checkpointPrimary = join(storageRoot, 'checkpoint.json')
     writeFileSync(checkpointPrimary, readFileSync(checkpointPrimary, 'utf8').replace('"17"', '"18"'), 'utf8')
-    assert.equal(new EdrIncidentStore(storageRoot).loadCheckpoint().lastEventSequence, '17', 'checkpoint backup was not selected')
+    assert.equal(new EdrIncidentStore(storageRoot, { now: () => 30_000 }).loadCheckpoint().lastEventSequence, '17',
+      'checkpoint backup was not selected')
 
     const retentionRoot = mkdtempSync(join(tmpdir(), 'personalsafer-edr-incident-retention-'))
     const retained = new EdrIncidentStore(retentionRoot, { now: () => 200_000, maxAgeMs: 50_000, maxBytes: 1500 })
@@ -87,6 +99,21 @@ function main() {
     const boundedIncidents = retained.loadIncidents()
     assert(!boundedIncidents.some((item) => item.findingIds.includes('old')), 'expired incident was retained')
     assert(Buffer.byteLength(JSON.stringify(boundedIncidents), 'utf8') <= 1500, 'incident byte retention cap was exceeded')
+
+    writeFileSync(join(retentionRoot, 'incidents.json.99999.1.tmp'), 'stale incident snapshot', 'utf8')
+    writeFileSync(join(retentionRoot, 'checkpoint.backup.json.99999.2.tmp'), 'stale checkpoint snapshot', 'utf8')
+    new EdrIncidentStore(retentionRoot, { maxBytes: 1500 })
+    assert(!existsSync(join(retentionRoot, 'incidents.json.99999.1.tmp')), 'stale incident temp file was not reclaimed')
+    assert(!existsSync(join(retentionRoot, 'checkpoint.backup.json.99999.2.tmp')), 'stale checkpoint temp file was not reclaimed')
+
+    const startupCapRoot = mkdtempSync(join(tmpdir(), 'personalsafer-edr-incident-startup-cap-'))
+    const permissive = new EdrIncidentStore(startupCapRoot, { maxBytes: 1024 * 1024 })
+    permissive.recordFindings(Array.from({ length: 20 }, (_, index) =>
+      finding(`startup-${index}`, 300_000 + index, `${index}:1`, 'high', `C:\\${String(index)}-${'x'.repeat(900)}`)))
+    const startupBounded = new EdrIncidentStore(startupCapRoot, { maxBytes: 1500 })
+    assert(Buffer.byteLength(JSON.stringify(startupBounded.loadIncidents()), 'utf8') <= 1500,
+      'existing incident data was not compacted during startup')
+    rmSync(startupCapRoot, { recursive: true, force: true })
     rmSync(retentionRoot, { recursive: true, force: true })
 
     writeFileSync(join(storageRoot, 'incidents.backup.json'), '{broken', 'utf8')

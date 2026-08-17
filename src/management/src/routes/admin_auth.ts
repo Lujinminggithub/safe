@@ -13,10 +13,6 @@ interface PasswordBody {
   newPassword?: unknown
 }
 
-interface TotpConfirmBody {
-  token?: unknown
-}
-
 export function registerAdminAuthRoutes(app: FastifyInstance, service: AdminAuthService): void {
   app.post('/api/v1/auth/login', async (request: FastifyRequest<{ Body: LoginBody }>, reply: FastifyReply) => {
     const body = request.body ?? {}
@@ -69,17 +65,13 @@ export function registerAdminAuthRoutes(app: FastifyInstance, service: AdminAuth
       return { bootstrap }
     })
 
-  app.post('/api/v1/auth/bootstrap/totp/start', async (request) => service.startTotpEnrollment(request))
+  app.post('/api/v1/auth/bootstrap/totp/start', async () => {
+    throw new Error('AUTH_TOTP_DISABLED')
+  })
 
-  app.post('/api/v1/auth/bootstrap/totp/confirm',
-    async (request: FastifyRequest<{ Body: TotpConfirmBody }>, reply) => {
-      const body = request.body ?? {}
-      if (typeof body.token !== 'string' || !/^\d{6}$/u.test(body.token)) {
-        throw new Error('AUTH_TOTP_INPUT_INVALID')
-      }
-      await service.confirmTotpEnrollment(request, body.token)
-      return reply.code(204).send()
-    })
+  app.post('/api/v1/auth/bootstrap/totp/confirm', async () => {
+    throw new Error('AUTH_TOTP_DISABLED')
+  })
 
   app.post('/api/v1/auth/logout', async (request, reply) => {
     await service.logout(request)

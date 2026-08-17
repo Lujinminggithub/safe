@@ -4,6 +4,7 @@ export interface ProductAlertBridge {
 }
 
 export interface ProductWindow {
+  _isQuitting?: boolean
   once: (event: 'closed', listener: () => void) => unknown
   isDestroyed: () => boolean
   webContents: {
@@ -60,7 +61,10 @@ export class ProductWindowLifecycle<TWindow extends ProductWindow> {
   }
 
   quit(): void {
-    for (const entry of [...this.entries]) this.stopEntry(entry)
+    for (const entry of [...this.entries]) {
+      entry.window._isQuitting = true
+      this.stopEntry(entry)
+    }
     this.active = null
   }
 

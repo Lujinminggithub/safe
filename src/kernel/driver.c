@@ -66,6 +66,7 @@ CONST FLT_OPERATION_REGISTRATION gCallbacks[] = {
     { IRP_MJ_QUERY_INFORMATION,  0, PreQueryInformation,  NULL },
     { IRP_MJ_DIRECTORY_CONTROL,  0, PreDirectoryControl,  PostDirectoryControl },
     { IRP_MJ_SET_INFORMATION,    0, PreSetInformation,    NULL },
+    { IRP_MJ_SET_SECURITY,       0, PreSetSecurity,       NULL },
     { IRP_MJ_CLEANUP,            0, PreCleanup,           NULL },
     { IRP_MJ_OPERATION_END }
 };
@@ -73,7 +74,7 @@ CONST FLT_OPERATION_REGISTRATION gCallbacks[] = {
 CONST FLT_REGISTRATION gFilterRegistration = {
     sizeof(FLT_REGISTRATION),
     FLT_REGISTRATION_VERSION,
-    0,
+    FLTFL_REGISTRATION_DO_NOT_SUPPORT_SERVICE_STOP,
     gContextRegistration,
     gCallbacks,
     PsFilterUnload,

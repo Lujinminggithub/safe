@@ -28,7 +28,7 @@ export async function ensureBootstrapAdmin(pool: BootstrapAdminPool): Promise<vo
         insert into admin_users(
           id, username, password_hash, role, must_change_password, must_enroll_totp
         )
-        values($1, 'admin', $2, 'system_admin', true, true)
+        values($1, 'admin', $2, 'system_admin', true, false)
         on conflict (username) do nothing
       `, [randomUUID(), passwordHash])
     }

@@ -10,9 +10,13 @@ const storageRoot = mkdtempSync(resolve(tmpdir(), 'personalsafer-broker-edr-'))
 const authToken = randomBytes(32)
 const authTokenPath = resolve(storageRoot, 'internal-auth.bin')
 writeFileSync(authTokenPath, authToken)
+const maintenanceToken = randomBytes(32)
+const maintenanceTokenPath = resolve(storageRoot, 'maintenance-auth.bin')
+writeFileSync(maintenanceTokenPath, maintenanceToken)
 let brokerDiagnostics = ''
 
 function signRequest(request, options = {}) {
+  const role = options.role || 'service_internal'
   const timestampMs = options.timestampMs ?? Date.now()
   const nonce = options.nonce ?? randomBytes(16).toString('hex')
   const paramsJson = JSON.stringify(request.params ?? null)
@@ -23,13 +27,14 @@ function signRequest(request, options = {}) {
     'broker-auth-v1', String(request.version),
     `${Buffer.byteLength(id, 'utf8')}:${id}`,
     `${Buffer.byteLength(method, 'utf8')}:${method}`,
-    'service_internal', String(timestampMs), nonce, paramsDigest,
+    role, String(timestampMs), nonce, paramsDigest,
   ].join('\n')
   return {
     ...request,
     auth: {
-      role: 'service_internal', timestampMs, nonce,
-      signature: createHmac('sha256', options.token || authToken).update(payload, 'utf8').digest('hex'),
+      role, timestampMs, nonce,
+      signature: createHmac('sha256', options.token || (role === 'maintenance_host' ? maintenanceToken : authToken))
+        .update(payload, 'utf8').digest('hex'),
     },
   }
 }
@@ -85,6 +90,17 @@ async function waitForBroker(timeoutMs = 10000) {
   throw new Error('development broker did not create its control pipe')
 }
 
+async function waitForEdrStatus(timeoutMs = 20000) {
+  const deadline = Date.now() + timeoutMs
+  let latest = null
+  while (Date.now() < deadline) {
+    latest = await request(serialized(signRequest({ version: 1, id: `edr-status-${Date.now()}`, method: 'edr.status' })))
+    if (latest.success && latest.result?.capabilities?.some((item) => item.id === 'event_transport')) return latest
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 200))
+  }
+  throw new Error(`EDR runtime did not initialize event_transport: ${JSON.stringify(latest)}; output=${brokerDiagnostics.trim()}`)
+}
+
 async function ensureBroker() {
   try {
     await request(JSON.stringify({ version: 1, id: 'existing-summary', method: 'agent.summary' }), 750)
@@ -94,7 +110,8 @@ async function ensureBroker() {
   }
 
   const electronRoot = resolve(__dirname, '..', 'src', 'electron')
-  const electronExe = resolve(electronRoot, 'node_modules', 'electron', 'dist', 'electron.exe')
+  const electronExe = resolve(electronRoot, 'node_modules', '.pnpm',
+    'electron@28.3.3_supports-color@7.2.0', 'node_modules', 'electron', 'dist', 'electron.exe')
   const brokerEntry = resolve(electronRoot, 'dist-electron', 'main', 'broker_entry.js')
   if (!existsSync(electronExe)) throw new Error(`Electron runtime not found: ${electronExe}`)
   if (!existsSync(brokerEntry)) throw new Error(`Built broker entry not found: ${brokerEntry}`)
@@ -109,6 +126,7 @@ async function ensureBroker() {
       PS_EDR_STORAGE_ROOT: storageRoot,
       PS_POLICY_STORAGE_ROOT: resolve(storageRoot, 'policy'),
       PS_BROKER_AUTH_TOKEN_PATH: authTokenPath,
+      PS_BROKER_MAINTENANCE_AUTH_TOKEN_PATH: maintenanceTokenPath,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
@@ -140,6 +158,7 @@ async function main() {
     ['quarantine.set', { config: {} }], ['protection.unlock', { ttlSeconds: 120 }],
     ['protection.relock'], ['file.submitVerdict', { verdict: {} }], ['service.shutdown'],
     ['edr.response.execute', { action: 'isolate_network' }], ['edr.findings.clear'],
+    ['community.rules.activate', { kind: 'sigma', stageName: 'unauthorized-stage' }],
   ]
   for (const [method, params] of forbiddenMethods) {
     const denied = await request(JSON.stringify({ version: 1, id: `raw-${method}`, method, params }))
@@ -148,13 +167,22 @@ async function main() {
     }
   }
 
-  const edrStatusRequest = signRequest({ version: 1, id: 'edr-status', method: 'edr.status' })
-  const edrStatus = await request(serialized(edrStatusRequest))
+  const edrStatus = await waitForEdrStatus()
   if (!edrStatus.success || edrStatus.result?.schemaVersion !== 1 || !Array.isArray(edrStatus.result?.capabilities)) {
     throw new Error(`EDR status request failed: ${JSON.stringify(edrStatus)}`)
   }
   if (!edrStatus.result.capabilities.some((item) => item.id === 'event_transport')) {
     throw new Error('EDR status omitted event_transport capability')
+  }
+  const serviceMaintenance = await request(serialized(signRequest({ version: 1, id: 'service-maintenance',
+    method: 'maintenance.uninstall.redeem', params: { code: '12345678' } })))
+  if (serviceMaintenance.success || serviceMaintenance.error !== 'BROKER_FORBIDDEN') {
+    throw new Error('service_internal credential reached maintenance method')
+  }
+  const maintenanceDispatch = await request(serialized(signRequest({ version: 1, id: 'maintenance-dispatch',
+    method: 'maintenance.uninstall.redeem', params: { code: '12345678' } }, { role: 'maintenance_host' })))
+  if (maintenanceDispatch.error === 'BROKER_FORBIDDEN') {
+    throw new Error('maintenance_host credential was rejected before maintenance dispatch')
   }
   const edrPolicy = await request(serialized(signRequest({ version: 1, id: 'edr-policy', method: 'edr.policy.get' })))
   if (!edrPolicy.success || edrPolicy.result?.schemaVersion !== 1) throw new Error('EDR policy request failed')
@@ -188,9 +216,11 @@ async function main() {
   if (wrongToken.success || wrongToken.error !== 'BROKER_FORBIDDEN') throw new Error('wrong auth token was accepted')
 
   const expired = await request(serialized(signRequest(
-    { version: 1, id: 'expired', method: 'health' }, { timestampMs: Date.now() - 60_001 },
+    { version: 1, id: 'expired', method: 'health' }, { timestampMs: Date.now() - 120_001 },
   )))
-  if (expired.success || expired.error !== 'BROKER_FORBIDDEN') throw new Error('expired auth was accepted')
+  if (expired.success || expired.error !== 'BROKER_FORBIDDEN') {
+    throw new Error(`expired auth was accepted: ${JSON.stringify(expired)}`)
+  }
 
   const replayRequest = signRequest(
     { version: 1, id: 'replay', method: 'health' }, { nonce: '1234567890abcdef1234567890abcdef' },

@@ -4,8 +4,6 @@ import test from 'node:test'
 
 import Fastify from 'fastify'
 import '@fastify/cookie'
-import { newDb } from 'pg-mem'
-
 import { runMigrations } from '../src/database.ts'
 import { registerManagementErrorHandler } from '../src/error_handler.ts'
 import { registerAdminUninstallRoutes } from '../src/routes/admin_uninstall.ts'
@@ -14,13 +12,14 @@ import { hasPermission } from '../src/auth/authorization.ts'
 import { UninstallAuthorizationService } from '../src/uninstall/uninstall_authorization_service.ts'
 import { deriveUninstallCodeHmacKey } from '../src/uninstall/uninstall_code_key.ts'
 import { UninstallTicketSigner, uninstallTicketSigningPayload } from '../src/uninstall/uninstall_ticket_signer.ts'
+import { newPostgresTestDb } from './pg_mem.ts'
 
 const migrationDirectory = join(import.meta.dirname, '..', 'src', 'migrations')
 const MASTER_KEY = Buffer.alloc(32, 0x5a)
 const HMAC_KEY = deriveUninstallCodeHmacKey(MASTER_KEY, 'tenant-1')
 
 async function fixture(now = new Date('2026-08-12T00:00:00.000Z')) {
-  const memory = newDb({ autoCreateForeignKeyIndices: true })
+  const memory = newPostgresTestDb()
   const adapter = memory.adapters.createPg()
   const pool = new adapter.Pool()
   await runMigrations(pool, migrationDirectory)

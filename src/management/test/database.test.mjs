@@ -3,13 +3,19 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { newDb } from 'pg-mem'
-
 import { loadConfig } from '../src/config.ts'
+
+const releaseConfig = {
+  PS_CLIENT_RELEASE_STORAGE_PATH: process.platform === 'win32' ? 'C:\\releases' : '/var/lib/personalsafer/releases',
+  PS_TRUSTED_UPGRADE_PUBLIC_KEYS_PATH: process.platform === 'win32' ? 'C:\\keys.json' : '/run/secrets/upgrade-keys.json',
+  PS_CLIENT_RELEASE_SIGNER_SHA256: 'a'.repeat(64),
+  PS_OSSLSIGNCODE_PATH: process.platform === 'win32' ? 'C:\\osslsigncode.exe' : '/usr/bin/osslsigncode',
+}
 import { runMigrations } from '../src/database.ts'
 import { DeviceRepository } from '../src/repositories/device_repository.ts'
 import { PolicyRepository } from '../src/repositories/policy_repository.ts'
 import { TaskRepository } from '../src/repositories/task_repository.ts'
+import { newPostgresTestDb } from './pg_mem.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const migrationDirectory = join(here, '..', 'src', 'migrations')
@@ -19,6 +25,7 @@ test('configuration requires PostgreSQL and strong service secrets', () => {
   assert.throws(() => loadConfig({
     PS_DATABASE_URL: 'postgresql://localhost/personalsafer',
     PS_SESSION_SECRET: 'short',
+    ...releaseConfig,
     PS_MASTER_KEY: 'short',
   }), /CONFIG_SESSION_SECRET_INVALID/)
   const config = loadConfig({
@@ -26,13 +33,16 @@ test('configuration requires PostgreSQL and strong service secrets', () => {
     PS_REDIS_URL: 'redis://localhost:6379',
     PS_SESSION_SECRET: 's'.repeat(32),
     PS_MASTER_KEY: Buffer.alloc(32, 7).toString('base64'),
+    ...releaseConfig,
+    PS_UNINSTALL_SIGNING_KEY_PATH: '/run/secrets/uninstall-signing.key',
   })
   assert.equal(config.databaseUrl, 'postgresql://localhost/personalsafer')
   assert.equal(config.port, 8443)
+  assert.equal(config.uninstallSigningKeyPath, '/run/secrets/uninstall-signing.key')
 })
 
 async function createDatabase() {
-  const memory = newDb({ autoCreateForeignKeyIndices: true })
+  const memory = newPostgresTestDb()
   const adapter = memory.adapters.createPg()
   const pool = new adapter.Pool()
   await runMigrations(pool, migrationDirectory)

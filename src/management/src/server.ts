@@ -2,11 +2,14 @@ import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import Fastify from 'fastify'
 import { AdminAuthService } from './auth/admin_auth_service.ts'
+import { ClientReleaseStore } from './client_release/client_release_store.ts'
+import { SimplePackageService } from './client_release/simple_package_service.ts'
 import { ensureBootstrapAdmin } from './auth/bootstrap_admin.ts'
 import { AgentIdentityResolver } from './agent_identity.ts'
 import { assembleManagementApp } from './app.ts'
 import { loadConfig } from './config.ts'
 import { createDatabasePool, runMigrations } from './database.ts'
+import { deriveEnrollmentTokenHmacKey } from './enrollment/enrollment_token_key.ts'
 import { PersistentCertificateAuthority } from './pki/certificate_authority.ts'
 import { EnrollmentService } from './pki/enrollment.ts'
 import type { EdrRulePack } from './policy/policy_compiler.ts'
@@ -21,6 +24,7 @@ import { UninstallAuthorizationService } from './uninstall/uninstall_authorizati
 import { deriveUninstallCodeHmacKey } from './uninstall/uninstall_code_key.ts'
 import { UninstallTicketSigner } from './uninstall/uninstall_ticket_signer.ts'
 import { registerManagementWeb } from './web_assets.ts'
+import { DeploymentAuditOutboxConsumer } from './audit/deployment_audit_outbox.ts'
 
 async function main(): Promise<void> {
   const config = loadConfig()
@@ -64,6 +68,21 @@ async function main(): Promise<void> {
   }
 
   const auth = await AdminAuthService.create({ pool, masterKey: config.masterKey, secureCookies: true })
+  const clientReleaseStore = new ClientReleaseStore(config.clientReleaseStoragePath)
+  await clientReleaseStore.initialize()
+  await clientReleaseStore.cleanupTemporary(config.clientReleaseTempTtlMs)
+  const enrollmentTokenHmacKey = deriveEnrollmentTokenHmacKey(config.masterKey, config.tenantId)
+  const clientPackages = new SimplePackageService(pool, clientReleaseStore, {
+    tenantId: config.tenantId, managementUrl: config.managementUrl,
+    trustAnchorSha256: certificateAuthority.caFingerprintSha256,
+    maxExecutableBytes: 1024 * 1024 * 1024, maxArchiveBytes: 1100 * 1024 * 1024,
+    signingKeys: [
+      { usage: 'policy', algorithm: 'ed25519', keyId: policySigner.keyId, publicKeyPem: policySigner.publicKeyPem },
+      { usage: 'task', algorithm: 'ed25519', keyId: taskSigner.keyId, publicKeyPem: taskSigner.publicKeyPem },
+      { usage: 'uninstall', algorithm: 'ed25519', keyId: uninstallSigner.keyId,
+        publicKeyPem: uninstallSigner.publicKeyPem },
+    ],
+  })
   const devices = new DeviceRepository(pool)
   const tasks = new TaskRepository(pool)
   const identity = new AgentIdentityResolver(pool)
@@ -91,10 +110,27 @@ async function main(): Promise<void> {
       minVersion: 'TLSv1.2',
     },
   })
+  const deploymentAuditOutbox = new DeploymentAuditOutboxConsumer(pool, {
+    onDegraded: (health) => app.log.warn({ auditOutbox: health }, 'deployment audit outbox degraded'),
+  })
   await assembleManagementApp(app, {
     pool,
     auth,
-    enrollment: new EnrollmentService(pool, certificateAuthority),
+    enrollment: new EnrollmentService(pool, certificateAuthority, enrollmentTokenHmacKey,
+      { tenantId: config.tenantId }),
+    enrollmentBootstrap: {
+      managementUrl: config.managementUrl,
+      tenantId: config.tenantId,
+      trustAnchorSha256: certificateAuthority.caFingerprintSha256,
+      signingKeys: [
+        { usage: 'policy', algorithm: 'ed25519', keyId: policySigner.keyId, publicKeyPem: policySigner.publicKeyPem },
+        { usage: 'task', algorithm: 'ed25519', keyId: taskSigner.keyId, publicKeyPem: taskSigner.publicKeyPem },
+        { usage: 'uninstall', algorithm: 'ed25519', keyId: uninstallSigner.keyId,
+          publicKeyPem: uninstallSigner.publicKeyPem },
+      ],
+    },
+    clientPackages: { service: clientPackages, store: clientReleaseStore,
+      options: { maxFileBytes: 1024 * 1024 * 1024, maxTotalBytes: 1024 * 1024 * 1024 } },
     policies,
     devices,
     tasks,
@@ -111,15 +147,25 @@ async function main(): Promise<void> {
       database: async () => { await pool.query('select 1') },
       signingReady: () => Boolean(policySigner.publicKeyPem && taskSigner.publicKeyPem && uninstallSigner.publicKeyPem),
       redisState: () => redisState,
+      auditOutboxState: () => deploymentAuditOutbox.health(),
+      releaseStorage: () => clientReleaseStore.assertCapacity(1100 * 1024 * 1024 + 1024 * 1024 * 1024),
     },
     tenantId: config.tenantId,
   })
   await registerManagementWeb(app, fileURLToPath(new URL('../web', import.meta.url)))
+  deploymentAuditOutbox.start()
+  const releaseCleanupTimer = setInterval(() => {
+    void clientReleaseStore.cleanupTemporary(config.clientReleaseTempTtlMs)
+      .catch((error) => app.log.warn({ error }, 'client release temporary cleanup failed'))
+  }, 60 * 60 * 1000)
+  releaseCleanupTimer.unref()
 
   let shuttingDown = false
   const shutdown = async (): Promise<void> => {
     if (shuttingDown) return
     shuttingDown = true
+    deploymentAuditOutbox.stop()
+    clearInterval(releaseCleanupTimer)
     await app.close()
     await notificationBus.close()
     await pool.end()

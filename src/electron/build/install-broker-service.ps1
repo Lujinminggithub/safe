@@ -28,6 +28,17 @@ function Invoke-Sc([string[]]$Arguments) {
 function Capture-Sc([string[]]$Arguments) {
     $output = & "$env:SystemRoot\System32\sc.exe" @Arguments 2>&1 | Out-String
     Write-Diagnostic "sc.exe $($Arguments -join ' ') => $LASTEXITCODE; $($output.Trim())"
+    return $output
+}
+
+function Write-BoundedFailureOutput([string]$Label, [string]$Value) {
+    $maximumCharacters = 8192
+    $bounded = if ($Value.Length -gt $maximumCharacters) {
+        "...[truncated]...`r`n" + $Value.Substring($Value.Length - $maximumCharacters)
+    } else {
+        $Value
+    }
+    Write-Output "${Label}`r`n$($bounded.Trim())"
 }
 
 function Test-BrokerHealth {
@@ -46,7 +57,11 @@ function Test-BrokerHealth {
         $reader = [System.IO.StreamReader]::new($pipe, $utf8, $false, 4096, $true)
         $writer.AutoFlush = $true
         $writer.WriteLine('{"version":1,"id":"installer-health","method":"agent.summary"}')
-        $line = $reader.ReadLine()
+        $readTask = $reader.ReadLineAsync()
+        if (-not $readTask.Wait(15000)) {
+            throw 'Timed out waiting for the broker health response.'
+        }
+        $line = $readTask.GetAwaiter().GetResult()
         if (-not $line) { throw 'Broker closed the control pipe without a health response.' }
         $response = $line | ConvertFrom-Json
         if ($response.version -ne 1 -or $response.id -ne 'installer-health' -or -not $response.success) {
@@ -125,7 +140,20 @@ try {
     $failure = $_
     Write-Diagnostic "ERROR: $($failure.Exception.Message)"
     Write-Diagnostic $failure.ScriptStackTrace
-    Capture-Sc @('queryex', $serviceName)
+    $finalServiceQuery = Capture-Sc @('queryex', $serviceName)
+    Write-BoundedFailureOutput 'Final broker service query:' $finalServiceQuery
+    $programDataRoot = if ($env:ProgramData) { $env:ProgramData } else { 'C:\ProgramData' }
+    $brokerServiceLog = Join-Path $programDataRoot 'PersonalSafer\log\broker-service.log'
+    if (Test-Path -LiteralPath $brokerServiceLog -PathType Leaf) {
+        try {
+            $brokerServiceTail = Get-Content -LiteralPath $brokerServiceLog -Tail 40 -ErrorAction Stop | Out-String
+            Write-BoundedFailureOutput 'Broker service log tail:' $brokerServiceTail
+        } catch {
+            Write-BoundedFailureOutput 'Broker service log tail:' "Unable to read $brokerServiceLog`: $($_.Exception.Message)"
+        }
+    } else {
+        Write-BoundedFailureOutput 'Broker service log tail:' "Log file is missing: $brokerServiceLog"
+    }
     try {
         $events = Get-WinEvent -FilterHashtable @{
             LogName = 'System'

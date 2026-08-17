@@ -3,8 +3,6 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { newDb } from 'pg-mem'
-
 import { AuditRepository } from '../src/audit.ts'
 import { hasPermission, requirePermission } from '../src/auth/authorization.ts'
 import { hashPassword, verifyPassword } from '../src/auth/passwords.ts'
@@ -17,6 +15,7 @@ import {
   verifyTotpToken,
 } from '../src/auth/totp.ts'
 import { runMigrations } from '../src/database.ts'
+import { newPostgresTestDb } from './pg_mem.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const migrationDirectory = join(here, '..', 'src', 'migrations')
@@ -60,7 +59,7 @@ test('fixed roles deny policy publication and response actions to auditors', () 
 })
 
 test('audit records are append-only and bounded', async () => {
-  const memory = newDb({ autoCreateForeignKeyIndices: true })
+  const memory = newPostgresTestDb()
   const adapter = memory.adapters.createPg()
   const pool = new adapter.Pool()
   await runMigrations(pool, migrationDirectory)

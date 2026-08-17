@@ -18,7 +18,7 @@ export const useSessionStore = defineStore('session', {
     bootstrap: null as BootstrapState | null,
     initialized: false, busy: false, restoreError: '' }),
   getters: {
-    bootstrapPending: (state) => Boolean(state.bootstrap?.mustChangePassword || state.bootstrap?.mustEnrollTotp),
+    bootstrapPending: (state) => Boolean(state.bootstrap?.mustChangePassword),
     canManageDevices: (state) => state.user?.role === 'system_admin',
     canPublishPolicies: (state) => state.user?.role === 'system_admin' || state.user?.role === 'policy_admin',
     canAudit: (state) => state.user?.role === 'system_admin' || state.user?.role === 'auditor',
@@ -57,7 +57,7 @@ export const useSessionStore = defineStore('session', {
         if (restoreRequests.get(this) === request) restoreRequests.delete(this)
       }
     },
-    async login(credentials: { username: string; password: string; totp?: string }) {
+    async login(credentials: { username: string; password: string }) {
       this.busy = true
       this.restoreError = ''
       try { this.apply(await api<SessionResponse>('/api/v1/auth/login', { method: 'POST', body: JSON.stringify(credentials) })) }
@@ -68,18 +68,9 @@ export const useSessionStore = defineStore('session', {
         method: 'POST', body: JSON.stringify({ currentPassword, newPassword }),
       })
       const bootstrap = response.bootstrap
-      if (bootstrap.mustChangePassword || bootstrap.mustEnrollTotp) this.bootstrap = bootstrap
+      if (bootstrap.mustChangePassword) this.bootstrap = bootstrap
       else this.clearLocalSession()
       return bootstrap
-    },
-    async startBootstrapTotp() {
-      return api<{ secret: string; otpauthUri: string }>('/api/v1/auth/bootstrap/totp/start', { method: 'POST' })
-    },
-    async confirmBootstrapTotp(token: string) {
-      await api<void>('/api/v1/auth/bootstrap/totp/confirm', {
-        method: 'POST', body: JSON.stringify({ token }),
-      })
-      this.clearLocalSession()
     },
     clearLocalSession() {
       this.user = null

@@ -128,6 +128,22 @@ async function main() {
     writeFileSync(join(storageRoot, 'policy.backup.json'), '{broken', 'utf8')
     assert.throws(() => new EdrStore(storageRoot, 3).loadPolicy(), /EDR_POLICY_CORRUPT/)
 
+    const incompatiblePolicyRoot = join(storageRoot, 'incompatible-policy-runtime')
+    const incompatibleStore = new EdrStore(incompatiblePolicyRoot, 3)
+    writeFileSync(join(incompatiblePolicyRoot, 'policy.json'), '{broken', 'utf8')
+    writeFileSync(join(incompatiblePolicyRoot, 'policy.backup.json'), '{broken', 'utf8')
+    const fallbackRuntime = new EdrRuntime({
+      store: incompatibleStore,
+      storageRoot: incompatiblePolicyRoot,
+      processProvider: () => [],
+    })
+    assert.equal(fallbackRuntime.getPolicy().policyGeneration, 1,
+      'runtime did not retain built-in P0 protection after rejecting persisted policy')
+    const fallbackPolicyStore = fallbackRuntime.getStatus().capabilities.find((item) => item.id === 'policy_store')
+    assert.equal(fallbackPolicyStore?.state, 'degraded', 'invalid persisted policy was not surfaced as degraded')
+    assert.match(fallbackPolicyStore?.details || '', /EDR_POLICY_CORRUPT/,
+      'policy fallback health omitted the persisted-policy rejection reason')
+
     runtime.clearFindings()
     assert.equal(runtime.getFindings().length, 0)
     assert.equal(new EdrStore(storageRoot, 3).loadFindings().length, 0)

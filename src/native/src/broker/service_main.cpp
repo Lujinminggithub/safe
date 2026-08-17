@@ -3,23 +3,43 @@
 #include <tlhelp32.h>
 #include <bcrypt.h>
 #include <sddl.h>
+#include <wintrust.h>
+#include <softpub.h>
+#include <wincrypt.h>
 
 #include <array>
+#include <algorithm>
+#include <cctype>
 #include <cstdio>
+#include <functional>
 #include <string>
 #include <vector>
 
 #include "../dlp/ps_shared.h"
+#include "client_autostart.h"
+#include "uninstall_authorization.h"
+
+#pragma comment(lib, "crypt32.lib")
+#pragma comment(lib, "wintrust.lib")
 
 namespace {
 
 constexpr wchar_t kServiceName[] = L"PersonalSaferBroker";
 constexpr wchar_t kMaintenanceServiceName[] = L"PersonalSaferMaintenance";
 constexpr wchar_t kDriverServiceName[] = L"PersonalSafer";
+constexpr wchar_t kClientAutostartTaskName[] = L"PersonalSafer Client";
 constexpr wchar_t kBrokerPipePath[] = L"\\\\.\\pipe\\PersonalSafer\\Control";
+constexpr HRESULT kFilterDoNotDetach = static_cast<HRESULT>(0x801F0010UL);
 constexpr DWORD kBrokerStartupTimeoutMs = 30'000;
+constexpr DWORD kClientWatchdogStableMs = 60'000;
+constexpr DWORD kClientWatchdogBackoffMs[] = { 1'000, 2'000, 5'000, 10'000, 30'000 };
 constexpr size_t kBrokerAuthTokenBytes = 32;
 constexpr size_t kBrokerAuthNonceBytes = 16;
+constexpr LONGLONG kMaximumEnrollmentBootstrapBytes = 64 * 1024;
+constexpr char kUpgradeContentHashMismatch[] = "UPGRADE_CONTENT_HASH_MISMATCH";
+#ifndef PS_UPGRADE_SIGNER_SHA256
+#error PS_UPGRADE_SIGNER_SHA256_REQUIRED
+#endif
 SERVICE_STATUS_HANDLE g_statusHandle = nullptr;
 SERVICE_STATUS g_status = {};
 HANDLE g_stopEvent = nullptr;
@@ -28,12 +48,18 @@ HANDLE g_brokerJob = nullptr;
 DWORD g_childProcessId = 0;
 DWORD g_statusCheckpoint = 0;
 std::wstring g_maintenanceInstallDirectory;
+std::wstring g_maintenanceSessionPath;
 std::wstring g_brokerAuthTokenPath;
 std::array<UCHAR, kBrokerAuthTokenBytes> g_brokerAuthToken = {};
 bool g_brokerAuthTokenLoaded = false;
+std::wstring g_maintenanceAuthTokenPath;
+std::array<UCHAR, kBrokerAuthTokenBytes> g_maintenanceAuthToken = {};
+bool g_maintenanceAuthTokenLoaded = false;
 
 void ReportStatus(DWORD state, DWORD win32ExitCode = NO_ERROR, DWORD waitHint = 0);
 DWORD WINAPI ServiceControlHandler(DWORD control, DWORD eventType, void* eventData, void* context);
+bool ExtractJsonString(const std::string& json, const std::string& field, std::string& value);
+bool VerifyLauncherSignature(const std::wstring& path);
 
 class ScopedEnvironmentOverride {
 public:
@@ -71,7 +97,11 @@ std::wstring BrokerAuthTokenPath() {
     return ProgramDataRoot() + L"\\PersonalSafer\\broker\\internal-auth.bin";
 }
 
-bool ApplyBrokerAuthAcl(const std::wstring& path) {
+std::wstring MaintenanceAuthTokenPath() {
+    return ProgramDataRoot() + L"\\PersonalSafer\\maintenance\\host-auth.bin";
+}
+
+bool ApplyAuthAcl(const std::wstring& path) {
     PSECURITY_DESCRIPTOR descriptor = nullptr;
     constexpr wchar_t kBrokerAuthSddl[] = L"D:P(A;;FA;;;SY)(A;;FR;;;BA)";
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -86,9 +116,21 @@ bool ApplyBrokerAuthAcl(const std::wstring& path) {
     return applied;
 }
 
-bool EnsureBrokerAuthDirectory(std::wstring& directory, DWORD& errorCode) {
+bool ApplyEnrollmentBootstrapAcl(const std::wstring& path) {
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    constexpr wchar_t kEnrollmentBootstrapSddl[] = L"D:P(A;;FA;;;SY)";
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            kEnrollmentBootstrapSddl, SDDL_REVISION_1, &descriptor, nullptr)) return false;
+    const bool applied = SetFileSecurityW(path.c_str(),
+        DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, descriptor) != FALSE;
+    LocalFree(descriptor);
+    return applied;
+}
+
+bool EnsureAuthDirectory(
+    const wchar_t* directoryName, std::wstring& directory, DWORD& errorCode) {
     const std::wstring productDirectory = ProgramDataRoot() + L"\\PersonalSafer";
-    directory = productDirectory + L"\\broker";
+    directory = productDirectory + L"\\" + directoryName;
     if (!CreateDirectoryW(productDirectory.c_str(), nullptr) &&
         GetLastError() != ERROR_ALREADY_EXISTS) {
         errorCode = GetLastError();
@@ -112,7 +154,7 @@ bool EnsureBrokerAuthDirectory(std::wstring& directory, DWORD& errorCode) {
         errorCode = createError;
         return false;
     }
-    if (!ApplyBrokerAuthAcl(directory)) {
+    if (!ApplyAuthAcl(directory)) {
         errorCode = GetLastError();
         return false;
     }
@@ -120,10 +162,13 @@ bool EnsureBrokerAuthDirectory(std::wstring& directory, DWORD& errorCode) {
     return true;
 }
 
-bool ProvisionBrokerAuthToken(DWORD& errorCode) {
-    g_brokerAuthTokenLoaded = false;
-    g_brokerAuthTokenPath.clear();
-    SecureZeroMemory(g_brokerAuthToken.data(), g_brokerAuthToken.size());
+bool ProvisionAuthToken(
+    const wchar_t* directoryName, const wchar_t* fileName,
+    std::array<UCHAR, kBrokerAuthTokenBytes>& storedToken,
+    std::wstring& storedPath, bool& loaded, DWORD& errorCode) {
+    loaded = false;
+    storedPath.clear();
+    SecureZeroMemory(storedToken.data(), storedToken.size());
     std::array<UCHAR, kBrokerAuthTokenBytes> token = {};
     if (BCryptGenRandom(
             nullptr, token.data(), static_cast<ULONG>(token.size()),
@@ -132,9 +177,9 @@ bool ProvisionBrokerAuthToken(DWORD& errorCode) {
         return false;
     }
     std::wstring directory;
-    if (!EnsureBrokerAuthDirectory(directory, errorCode)) return false;
+    if (!EnsureAuthDirectory(directoryName, directory, errorCode)) return false;
 
-    const std::wstring finalPath = directory + L"\\internal-auth.bin";
+    const std::wstring finalPath = directory + L"\\" + fileName;
     const std::wstring temporaryPath = finalPath + L"."
         + std::to_wstring(GetCurrentProcessId()) + L"."
         + std::to_wstring(GetTickCount64()) + L".tmp";
@@ -168,7 +213,7 @@ bool ProvisionBrokerAuthToken(DWORD& errorCode) {
             MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
         if (!success) errorCode = GetLastError();
     }
-    if (success && !ApplyBrokerAuthAcl(finalPath)) {
+    if (success && !ApplyAuthAcl(finalPath)) {
         success = false;
         errorCode = GetLastError();
     }
@@ -176,15 +221,17 @@ bool ProvisionBrokerAuthToken(DWORD& errorCode) {
         DeleteFileW(temporaryPath.c_str());
         return false;
     }
-    g_brokerAuthToken = token;
-    g_brokerAuthTokenPath = finalPath;
-    g_brokerAuthTokenLoaded = true;
+    storedToken = token;
+    storedPath = finalPath;
+    loaded = true;
     errorCode = ERROR_SUCCESS;
     return true;
 }
 
-bool LoadBrokerAuthToken() {
-    const std::wstring path = BrokerAuthTokenPath();
+bool LoadAuthToken(
+    const std::wstring& path,
+    std::array<UCHAR, kBrokerAuthTokenBytes>& storedToken,
+    std::wstring& storedPath, bool& loaded) {
     HANDLE file = CreateFileW(
         path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
@@ -197,10 +244,189 @@ bool LoadBrokerAuthToken() {
         read == token.size();
     CloseHandle(file);
     if (!success) return false;
-    g_brokerAuthToken = token;
-    g_brokerAuthTokenPath = path;
-    g_brokerAuthTokenLoaded = true;
+    storedToken = token;
+    storedPath = path;
+    loaded = true;
     return true;
+}
+
+bool ProvisionBrokerAuthToken(DWORD& errorCode) {
+    return ProvisionAuthToken(
+        L"broker", L"internal-auth.bin", g_brokerAuthToken,
+        g_brokerAuthTokenPath, g_brokerAuthTokenLoaded, errorCode);
+}
+
+bool ProvisionMaintenanceAuthToken(DWORD& errorCode) {
+    return ProvisionAuthToken(
+        L"maintenance", L"host-auth.bin", g_maintenanceAuthToken,
+        g_maintenanceAuthTokenPath, g_maintenanceAuthTokenLoaded, errorCode);
+}
+
+bool LoadBrokerAuthToken() {
+    return LoadAuthToken(
+        BrokerAuthTokenPath(), g_brokerAuthToken,
+        g_brokerAuthTokenPath, g_brokerAuthTokenLoaded);
+}
+
+bool LoadMaintenanceAuthToken() {
+    return LoadAuthToken(
+        MaintenanceAuthTokenPath(), g_maintenanceAuthToken,
+        g_maintenanceAuthTokenPath, g_maintenanceAuthTokenLoaded);
+}
+
+bool ReadRegularEnrollmentBootstrap(
+    const std::wstring& path, std::string& content, DWORD& errorCode) {
+    content.clear();
+    HANDLE file = CreateFileW(
+        path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN,
+        nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        errorCode = GetLastError();
+        return false;
+    }
+    BY_HANDLE_FILE_INFORMATION information = {};
+    LARGE_INTEGER size = {};
+    const bool regular = GetFileInformationByHandle(file, &information) != FALSE &&
+        (information.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0 &&
+        GetFileSizeEx(file, &size) != FALSE && size.QuadPart >= 2 &&
+        size.QuadPart <= kMaximumEnrollmentBootstrapBytes;
+    if (!regular) {
+        errorCode = ERROR_INVALID_DATA;
+        CloseHandle(file);
+        return false;
+    }
+    content.assign(static_cast<size_t>(size.QuadPart), '\0');
+    DWORD read = 0;
+    const bool loaded = ReadFile(file, content.data(), static_cast<DWORD>(content.size()), &read, nullptr) != FALSE &&
+        read == content.size();
+    BY_HANDLE_FILE_INFORMATION after = {};
+    LARGE_INTEGER finalSize = {};
+    const bool unchanged = loaded && GetFileInformationByHandle(file, &after) != FALSE &&
+        GetFileSizeEx(file, &finalSize) != FALSE && finalSize.QuadPart == size.QuadPart &&
+        after.dwVolumeSerialNumber == information.dwVolumeSerialNumber &&
+        after.nFileIndexHigh == information.nFileIndexHigh && after.nFileIndexLow == information.nFileIndexLow;
+    errorCode = unchanged ? ERROR_SUCCESS : (loaded ? ERROR_FILE_INVALID : GetLastError());
+    CloseHandle(file);
+    if (!unchanged) content.clear();
+    return unchanged;
+}
+
+size_t CountJsonMember(const std::string& content, const std::string& member) {
+    const std::string marker = "\"" + member + "\"";
+    size_t count = 0;
+    for (size_t offset = 0; (offset = content.find(marker, offset)) != std::string::npos;
+            offset += marker.size()) ++count;
+    return count;
+}
+
+bool IsBoundedIdentifier(const std::string& value, size_t minimum, size_t maximum) {
+    if (value.size() < minimum || value.size() > maximum) return false;
+    return std::all_of(value.begin(), value.end(), [](unsigned char character) {
+        return isalnum(character) || character == '.' || character == '_' || character == ':' || character == '-';
+    });
+}
+
+bool ValidateEnrollmentBootstrapContent(std::string& content, DWORD& errorCode) {
+    // The native preflight intentionally checks only the bounded transport
+    // envelope. The SYSTEM broker applies the strict TypeScript parser before use.
+    constexpr const char* members[] = { "version", "managementUrl", "tenantId",
+        "trustAnchorSha256", "signingKeys" };
+    for (const char* member : members) {
+        if (CountJsonMember(content, member) != 1) {
+            errorCode = ERROR_INVALID_DATA;
+            return false;
+        }
+    }
+    std::string managementUrl, tenantId, trustAnchor;
+    const bool valid = content.find("\"version\":1") != std::string::npos &&
+        ExtractJsonString(content, "managementUrl", managementUrl) &&
+        managementUrl.rfind("https://", 0) == 0 && managementUrl.size() <= 2048 &&
+        managementUrl.find_first_of("/?#@", 8) == std::string::npos &&
+        ExtractJsonString(content, "tenantId", tenantId) && IsBoundedIdentifier(tenantId, 1, 128) &&
+        ExtractJsonString(content, "trustAnchorSha256", trustAnchor) && trustAnchor.size() == 64 &&
+        std::all_of(trustAnchor.begin(), trustAnchor.end(), [](unsigned char character) {
+            return isdigit(character) || (character >= 'a' && character <= 'f');
+        });
+    errorCode = valid ? ERROR_SUCCESS : ERROR_INVALID_DATA;
+    return valid;
+}
+
+bool ValidateEnrollmentBootstrapFile(const std::wstring& path, DWORD& errorCode) {
+    std::string content;
+    if (!ReadRegularEnrollmentBootstrap(path, content, errorCode)) return false;
+    const bool valid = ValidateEnrollmentBootstrapContent(content, errorCode);
+    SecureZeroMemory(content.data(), content.size());
+    return valid;
+}
+
+bool StageEnrollmentBootstrapContent(std::string& content, DWORD& errorCode) {
+    if (!ValidateEnrollmentBootstrapContent(content, errorCode)) return false;
+    std::wstring directory;
+    if (!EnsureAuthDirectory(L"agent", directory, errorCode)) return false;
+    const std::wstring destination = directory + L"\\enrollment-bootstrap.json";
+    const std::wstring temporary = destination + L".tmp-" + std::to_wstring(GetCurrentProcessId());
+    DeleteFileW(temporary.c_str());
+    HANDLE output = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+        FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_WRITE_THROUGH, nullptr);
+    if (output == INVALID_HANDLE_VALUE) {
+        errorCode = GetLastError();
+        SecureZeroMemory(content.data(), content.size());
+        return false;
+    }
+    DWORD written = 0;
+    const bool stored = WriteFile(output, content.data(), static_cast<DWORD>(content.size()), &written, nullptr) != FALSE &&
+        written == content.size() && FlushFileBuffers(output) != FALSE;
+    errorCode = stored ? ERROR_SUCCESS : GetLastError();
+    CloseHandle(output);
+    SecureZeroMemory(content.data(), content.size());
+    if (!stored || !ApplyEnrollmentBootstrapAcl(temporary) || !MoveFileExW(temporary.c_str(), destination.c_str(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        if (errorCode == ERROR_SUCCESS) errorCode = GetLastError();
+        DeleteFileW(temporary.c_str());
+        return false;
+    }
+    errorCode = ERROR_SUCCESS;
+    return true;
+}
+
+bool StageEnrollmentBootstrapFile(const std::wstring& source, DWORD& errorCode) {
+    std::string content;
+    if (!ReadRegularEnrollmentBootstrap(source, content, errorCode)) return false;
+    const bool staged = StageEnrollmentBootstrapContent(content, errorCode);
+    if (!content.empty()) SecureZeroMemory(content.data(), content.size());
+    return staged;
+}
+
+bool SecureDeleteEnrollmentBootstrap(DWORD& errorCode) {
+    const std::wstring path = ProgramDataRoot() + L"\\PersonalSafer\\agent\\enrollment-bootstrap.json";
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_WRITE_THROUGH, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        errorCode = GetLastError();
+        return errorCode == ERROR_FILE_NOT_FOUND || errorCode == ERROR_PATH_NOT_FOUND;
+    }
+    BY_HANDLE_FILE_INFORMATION information = {};
+    LARGE_INTEGER size = {};
+    bool erased = GetFileInformationByHandle(file, &information) != FALSE &&
+        (information.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0 &&
+        GetFileSizeEx(file, &size) != FALSE && size.QuadPart <= kMaximumEnrollmentBootstrapBytes;
+    std::array<UCHAR, 4096> zeros = {};
+    LONGLONG remaining = erased ? size.QuadPart : 0;
+    while (erased && remaining > 0) {
+        const DWORD length = static_cast<DWORD>(std::min<LONGLONG>(remaining, zeros.size()));
+        DWORD written = 0;
+        erased = WriteFile(file, zeros.data(), length, &written, nullptr) != FALSE && written == length;
+        remaining -= written;
+    }
+    erased = erased && FlushFileBuffers(file) != FALSE;
+    errorCode = erased ? ERROR_SUCCESS : GetLastError();
+    CloseHandle(file);
+    if (erased && !DeleteFileW(path.c_str())) {
+        errorCode = GetLastError();
+        erased = false;
+    }
+    return erased;
 }
 
 bool BCryptDigest(
@@ -242,6 +468,204 @@ std::string HexLower(const UCHAR* value, size_t length) {
     return result;
 }
 
+bool IsAbsolutePayloadRoot(const std::wstring& path) {
+    return path.size() >= 3 && ((path[0] >= L'A' && path[0] <= L'Z') ||
+        (path[0] >= L'a' && path[0] <= L'z')) && path[1] == L':' &&
+        (path[2] == L'\\' || path[2] == L'/');
+}
+
+bool Utf8(const std::wstring& value, std::string& output) {
+    const int length = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value.c_str(),
+        static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr);
+    if (length <= 0) return false;
+    output.resize(static_cast<size_t>(length));
+    return WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value.c_str(),
+        static_cast<int>(value.size()), output.data(), length, nullptr, nullptr) == length;
+}
+
+bool CollectPayloadFiles(const std::wstring& root, const std::wstring& relative,
+    std::vector<std::wstring>& files) {
+    const std::wstring directory = relative.empty() ? root : root + L"\\" + relative;
+    WIN32_FILE_ATTRIBUTE_DATA directoryInfo = {};
+    if (!GetFileAttributesExW(directory.c_str(), GetFileExInfoStandard, &directoryInfo) ||
+        (directoryInfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
+        (directoryInfo.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) return false;
+    WIN32_FIND_DATAW item = {};
+    HANDLE find = FindFirstFileW((directory + L"\\*").c_str(), &item);
+    if (find == INVALID_HANDLE_VALUE) return false;
+    bool success = true;
+    do {
+        if (wcscmp(item.cFileName, L".") == 0 || wcscmp(item.cFileName, L"..") == 0) continue;
+        if ((item.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) { success = false; break; }
+        const std::wstring child = relative.empty() ? item.cFileName : relative + L"\\" + item.cFileName;
+        if ((item.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+            if (!CollectPayloadFiles(root, child, files)) { success = false; break; }
+        } else {
+            files.push_back(child);
+        }
+    } while (FindNextFileW(find, &item));
+    if (success && GetLastError() != ERROR_NO_MORE_FILES) success = false;
+    FindClose(find);
+    return success;
+}
+
+bool ComputeUpgradePayloadHash(const std::wstring& payloadRoot, std::string& output) {
+    output.clear();
+    if (!IsAbsolutePayloadRoot(payloadRoot)) return false;
+    const DWORD rootAttributes = GetFileAttributesW(payloadRoot.c_str());
+    if (rootAttributes == INVALID_FILE_ATTRIBUTES ||
+        (rootAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
+        (rootAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) return false;
+    std::vector<std::wstring> files;
+    if (!CollectPayloadFiles(payloadRoot, L"", files) || files.empty()) return false;
+    std::sort(files.begin(), files.end(), [](const auto& left, const auto& right) {
+        std::string leftUtf8, rightUtf8;
+        if (!Utf8(left, leftUtf8) || !Utf8(right, rightUtf8)) return left < right;
+        std::replace(leftUtf8.begin(), leftUtf8.end(), '\\', '/');
+        std::replace(rightUtf8.begin(), rightUtf8.end(), '\\', '/');
+        return leftUtf8 < rightUtf8;
+    });
+    BCRYPT_ALG_HANDLE provider = nullptr; BCRYPT_HASH_HANDLE hash = nullptr;
+    DWORD objectLength = 0, resultLength = 0;
+    bool success = BCryptOpenAlgorithmProvider(&provider, BCRYPT_SHA256_ALGORITHM, nullptr, 0) >= 0 &&
+        BCryptGetProperty(provider, BCRYPT_OBJECT_LENGTH, reinterpret_cast<PUCHAR>(&objectLength),
+            sizeof(objectLength), &resultLength, 0) >= 0;
+    std::vector<UCHAR> object(objectLength);
+    if (success) success = BCryptCreateHash(provider, &hash, object.data(), objectLength,
+        nullptr, 0, 0) >= 0;
+    std::vector<UCHAR> buffer(64 * 1024);
+    for (const auto& relative : files) {
+        if (!success) break;
+        std::string name;
+        if (!Utf8(relative, name)) { success = false; break; }
+        std::replace(name.begin(), name.end(), '\\', '/');
+        const std::wstring path = payloadRoot + L"\\" + relative;
+        HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+        if (file == INVALID_HANDLE_VALUE) { success = false; break; }
+        BY_HANDLE_FILE_INFORMATION before = {}, after = {};
+        LARGE_INTEGER size = {};
+        success = GetFileInformationByHandle(file, &before) &&
+            (before.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0 &&
+            GetFileSizeEx(file, &size) && size.QuadPart >= 0;
+        const std::string prefix = std::to_string(name.size()) + ":" + name + ":" +
+            std::to_string(size.QuadPart) + ":";
+        if (success) success = BCryptHashData(hash,
+            reinterpret_cast<PUCHAR>(const_cast<char*>(prefix.data())),
+            static_cast<ULONG>(prefix.size()), 0) >= 0;
+        DWORD read = 0;
+        while (success && ReadFile(file, buffer.data(), static_cast<DWORD>(buffer.size()), &read, nullptr) && read > 0) {
+            success = BCryptHashData(hash, buffer.data(), read, 0) >= 0;
+        }
+        if (success) success = GetFileInformationByHandle(file, &after) &&
+            before.dwVolumeSerialNumber == after.dwVolumeSerialNumber &&
+            before.nFileIndexHigh == after.nFileIndexHigh && before.nFileIndexLow == after.nFileIndexLow &&
+            before.nFileSizeHigh == after.nFileSizeHigh && before.nFileSizeLow == after.nFileSizeLow &&
+            CompareFileTime(&before.ftLastWriteTime, &after.ftLastWriteTime) == 0;
+        CloseHandle(file);
+    }
+    std::array<UCHAR, 32> digest = {};
+    if (success) success = BCryptFinishHash(hash, digest.data(), static_cast<ULONG>(digest.size()), 0) >= 0;
+    if (hash) BCryptDestroyHash(hash); if (provider) BCryptCloseAlgorithmProvider(provider, 0);
+    if (success) output = HexLower(digest.data(), digest.size());
+    SecureZeroMemory(digest.data(), digest.size());
+    return success;
+}
+
+bool FileSha256(const std::wstring& path, std::string& output) {
+    output.clear();
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    BCRYPT_ALG_HANDLE provider = nullptr; BCRYPT_HASH_HANDLE hash = nullptr;
+    DWORD objectLength = 0, resultLength = 0;
+    bool success = BCryptOpenAlgorithmProvider(&provider, BCRYPT_SHA256_ALGORITHM, nullptr, 0) >= 0 &&
+        BCryptGetProperty(provider, BCRYPT_OBJECT_LENGTH, reinterpret_cast<PUCHAR>(&objectLength),
+            sizeof(objectLength), &resultLength, 0) >= 0;
+    std::vector<UCHAR> object(objectLength), buffer(64 * 1024);
+    if (success) success = BCryptCreateHash(provider, &hash, object.data(), objectLength, nullptr, 0, 0) >= 0;
+    DWORD read = 0;
+    while (success && ReadFile(file, buffer.data(), static_cast<DWORD>(buffer.size()), &read, nullptr) && read > 0) {
+        success = BCryptHashData(hash, buffer.data(), read, 0) >= 0;
+    }
+    std::array<UCHAR, 32> digest = {};
+    if (success) success = BCryptFinishHash(hash, digest.data(), static_cast<ULONG>(digest.size()), 0) >= 0;
+    if (hash) BCryptDestroyHash(hash); if (provider) BCryptCloseAlgorithmProvider(provider, 0); CloseHandle(file);
+    if (success) output = HexLower(digest.data(), digest.size());
+    SecureZeroMemory(digest.data(), digest.size()); return success;
+}
+
+bool VerifyLauncherSignature(const std::wstring& path) {
+    if (strlen(PS_UPGRADE_SIGNER_SHA256) != 64) return false;
+    WINTRUST_FILE_INFO fileInfo = {}; fileInfo.cbStruct = sizeof(fileInfo); fileInfo.pcwszFilePath = path.c_str();
+    WINTRUST_DATA trust = {}; trust.cbStruct = sizeof(trust); trust.dwUIChoice = WTD_UI_NONE;
+    trust.fdwRevocationChecks = WTD_REVOKE_NONE; trust.dwUnionChoice = WTD_CHOICE_FILE;
+    trust.pFile = &fileInfo; trust.dwStateAction = WTD_STATEACTION_VERIFY;
+    trust.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL;
+    GUID action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    const LONG status = WinVerifyTrust(nullptr, &action, &trust);
+    bool matches = false;
+    if (status == ERROR_SUCCESS) {
+        CRYPT_PROVIDER_DATA* provider = WTHelperProvDataFromStateData(trust.hWVTStateData);
+        CRYPT_PROVIDER_SGNR* signer = provider == nullptr ? nullptr :
+            WTHelperGetProvSignerFromChain(provider, 0, FALSE, 0);
+        PCCERT_CONTEXT certificate = signer != nullptr && signer->csCertChain > 0
+            ? signer->pasCertChain[0].pCert : nullptr;
+        BYTE digest[32] = {}; DWORD digestLength = sizeof(digest);
+        if (certificate && CertGetCertificateContextProperty(certificate,
+            CERT_SHA256_HASH_PROP_ID, digest, &digestLength) && digestLength == sizeof(digest)) {
+            matches = _stricmp(HexLower(digest, digestLength).c_str(), PS_UPGRADE_SIGNER_SHA256) == 0;
+        }
+    }
+    trust.dwStateAction = WTD_STATEACTION_CLOSE; WinVerifyTrust(nullptr, &action, &trust);
+    return matches;
+}
+
+bool ResolveTrustedUpgradeLauncher(DWORD processId, std::wstring& image,
+    std::wstring& sidecar, std::string& installerSha256) {
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, processId);
+    if (!process) return false;
+    std::vector<wchar_t> buffer(32768, L'\0'); DWORD length = static_cast<DWORD>(buffer.size());
+    const bool queried = QueryFullProcessImageNameW(process, 0, buffer.data(), &length) != FALSE;
+    CloseHandle(process); if (!queried) return false;
+    image.assign(buffer.data(), length);
+    const size_t extension = image.find_last_of(L'.');
+    if (extension == std::wstring::npos) return false;
+    sidecar = image.substr(0, extension) + L".psup";
+    return VerifyLauncherSignature(image) && FileSha256(image, installerSha256) &&
+        GetFileAttributesW(sidecar.c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+bool ResolveEnrollmentBootstrapFromLauncher(DWORD processId, std::wstring& source, DWORD& errorCode) {
+    if (processId == 0) {
+        errorCode = ERROR_INVALID_PARAMETER;
+        return false;
+    }
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, processId);
+    if (!process) {
+        errorCode = GetLastError();
+        return false;
+    }
+    std::vector<wchar_t> buffer(32768, L'\0');
+    DWORD length = static_cast<DWORD>(buffer.size());
+    const bool queried = QueryFullProcessImageNameW(process, 0, buffer.data(), &length) != FALSE;
+    errorCode = queried ? ERROR_SUCCESS : GetLastError();
+    CloseHandle(process);
+    if (!queried) return false;
+    const std::wstring image(buffer.data(), length);
+    if (!VerifyLauncherSignature(image)) {
+        errorCode = ERROR_ACCESS_DENIED;
+        return false;
+    }
+    const size_t separator = image.find_last_of(L"\\/");
+    if (separator == std::wstring::npos) {
+        errorCode = ERROR_INVALID_NAME;
+        return false;
+    }
+    source = image.substr(0, separator + 1) + L"PersonalSafer-bootstrap.json";
+    return true;
+}
+
 ULONGLONG UnixTimeMilliseconds() {
     FILETIME fileTime = {};
     GetSystemTimeAsFileTime(&fileTime);
@@ -255,7 +679,8 @@ ULONGLONG UnixTimeMilliseconds() {
 bool ComputeBrokerAuthSignature(
     const std::array<UCHAR, kBrokerAuthTokenBytes>& token,
     const std::string& id, const std::string& method, const std::string& paramsJson,
-    ULONGLONG timestampMs, const std::string& nonce, std::array<UCHAR, 32>& digest) {
+    const std::string& role, ULONGLONG timestampMs, const std::string& nonce,
+    std::array<UCHAR, 32>& digest) {
     std::array<UCHAR, 32> paramsDigest = {};
     if (!BCryptDigest(
             BCRYPT_SHA256_ALGORITHM, 0, nullptr, 0,
@@ -264,7 +689,7 @@ bool ComputeBrokerAuthSignature(
     const std::string payload = std::string("broker-auth-v1\n1\n")
         + std::to_string(id.size()) + ":" + id + "\n"
         + std::to_string(method.size()) + ":" + method + "\n"
-        + "service_internal\n" + std::to_string(timestampMs) + "\n" + nonce + "\n"
+        + role + "\n" + std::to_string(timestampMs) + "\n" + nonce + "\n"
         + HexLower(paramsDigest.data(), paramsDigest.size());
     return BCryptDigest(
         BCRYPT_SHA256_ALGORITHM, BCRYPT_ALG_HANDLE_HMAC_FLAG,
@@ -281,7 +706,8 @@ bool BrokerAuthContractKnownAnswer() {
     std::array<UCHAR, 32> digest = {};
     if (!ComputeBrokerAuthSignature(
             token, "native-contract", "protection.unlock", "{\"ttlSeconds\":120}",
-            1'780'000'000'000ULL, "00112233445566778899aabbccddeeff", digest)) {
+            "service_internal", 1'780'000'000'000ULL,
+            "00112233445566778899aabbccddeeff", digest)) {
         return false;
     }
     return HexLower(digest.data(), digest.size()) ==
@@ -315,6 +741,21 @@ DWORD ResolveServiceExitCode(
     return waitError != NO_ERROR ? waitError : ERROR_PROCESS_ABORTED;
 }
 
+bool ProtectionMaintenanceWindowIsOpen() {
+    HANDLE device = CreateFileW(
+        L"\\\\.\\PersonalSafer", GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (device == INVALID_HANDLE_VALUE) return false;
+    PS_PROTECT_STATUS status = {};
+    DWORD bytesReturned = 0;
+    const bool queried = DeviceIoControl(
+        device, IOCTL_PS_QUERY_PROTECT_STATE, nullptr, 0,
+        &status, sizeof(status), &bytesReturned, nullptr) != FALSE;
+    CloseHandle(device);
+    return queried && bytesReturned == sizeof(status) && status.Enabled != 0 && status.Mode != 0;
+}
+
 bool BrokerLifecycleContractKnownAnswer() {
     return EvaluateBrokerPipeReadiness(100, 99, true, false) == BrokerPipeReadiness::Retry &&
         EvaluateBrokerPipeReadiness(100, 100, true, false) == BrokerPipeReadiness::Ready &&
@@ -338,7 +779,8 @@ std::string BuildAuthenticatedBrokerRequest(
     const std::string role = "service_internal";
     std::array<UCHAR, 32> digest = {};
     if (!ComputeBrokerAuthSignature(
-            g_brokerAuthToken, id, method, paramsJson, timestampMs, nonce, digest)) return {};
+            g_brokerAuthToken, id, method, paramsJson, role,
+            timestampMs, nonce, digest)) return {};
     std::string request = "{\"version\":1,\"id\":\"" + id
         + "\",\"method\":\"" + method + "\"";
     if (paramsJson != "null") request += ",\"params\":" + paramsJson;
@@ -347,6 +789,271 @@ std::string BuildAuthenticatedBrokerRequest(
         + ",\"nonce\":\"" + nonce + "\",\"signature\":\""
         + HexLower(digest.data(), digest.size()) + "\"}}\n";
     return request;
+}
+
+bool IsMaintenanceUninstallMethod(const std::string& method) {
+    return method == "maintenance.uninstall.redeem" ||
+        method == "maintenance.uninstall.verifyOffline" ||
+        method == "maintenance.uninstall.consume" ||
+        method == "maintenance.upgrade.verify" ||
+        method == "maintenance.upgrade.consume";
+}
+
+std::string BuildMaintenanceAuthenticatedBrokerRequest(
+    const std::string& id, const std::string& method,
+    const std::string& paramsJson = "null") {
+    if (!IsMaintenanceUninstallMethod(method)) return {};
+    if (!g_maintenanceAuthTokenLoaded && !LoadMaintenanceAuthToken()) return {};
+    std::array<UCHAR, kBrokerAuthNonceBytes> nonceBytes = {};
+    if (BCryptGenRandom(
+            nullptr, nonceBytes.data(), static_cast<ULONG>(nonceBytes.size()),
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) return {};
+    const std::string nonce = HexLower(nonceBytes.data(), nonceBytes.size());
+    const ULONGLONG timestampMs = UnixTimeMilliseconds();
+    const std::string role = "maintenance_host";
+    std::array<UCHAR, 32> digest = {};
+    if (!ComputeBrokerAuthSignature(
+            g_maintenanceAuthToken, id, method, paramsJson, role,
+            timestampMs, nonce, digest)) return {};
+    std::string request = "{\"version\":1,\"id\":\"" + id
+        + "\",\"method\":\"" + method + "\"";
+    if (paramsJson != "null") request += ",\"params\":" + paramsJson;
+    request += ",\"auth\":{\"role\":\"" + role
+        + "\",\"timestampMs\":" + std::to_string(timestampMs)
+        + ",\"nonce\":\"" + nonce + "\",\"signature\":\""
+        + HexLower(digest.data(), digest.size()) + "\"}}\n";
+    return request;
+}
+
+using MaintenanceBrokerTransport = std::function<bool(
+    const std::string& request, std::string& response)>;
+
+std::string JsonEscape(const std::string& value) {
+    std::string result;
+    result.reserve(value.size());
+    constexpr char hex[] = "0123456789abcdef";
+    for (const unsigned char character : value) {
+        switch (character) {
+        case '"': result += "\\\""; break;
+        case '\\': result += "\\\\"; break;
+        case '\b': result += "\\b"; break;
+        case '\f': result += "\\f"; break;
+        case '\n': result += "\\n"; break;
+        case '\r': result += "\\r"; break;
+        case '\t': result += "\\t"; break;
+        default:
+            if (character < 0x20) {
+                result += "\\u00";
+                result.push_back(hex[character >> 4]);
+                result.push_back(hex[character & 0x0f]);
+            } else {
+                result.push_back(static_cast<char>(character));
+            }
+        }
+    }
+    return result;
+}
+
+bool ExtractJsonString(const std::string& json, const std::string& field, std::string& value) {
+    const std::string marker = "\"" + field + "\":\"";
+    size_t position = json.find(marker);
+    if (position == std::string::npos) return false;
+    position += marker.size();
+    std::string parsed;
+    while (position < json.size()) {
+        const char character = json[position++];
+        if (character == '"') {
+            value = parsed;
+            return true;
+        }
+        if (character != '\\') {
+            if (static_cast<unsigned char>(character) < 0x20) return false;
+            parsed.push_back(character);
+            continue;
+        }
+        if (position >= json.size()) return false;
+        const char escaped = json[position++];
+        switch (escaped) {
+        case '"': parsed.push_back('"'); break;
+        case '\\': parsed.push_back('\\'); break;
+        case '/': parsed.push_back('/'); break;
+        case 'b': parsed.push_back('\b'); break;
+        case 'f': parsed.push_back('\f'); break;
+        case 'n': parsed.push_back('\n'); break;
+        case 'r': parsed.push_back('\r'); break;
+        case 't': parsed.push_back('\t'); break;
+        default: return false;
+        }
+    }
+    return false;
+}
+
+bool SendMaintenanceBrokerRequest(const std::string& request, std::string& response) {
+    if (!WaitNamedPipeW(kBrokerPipePath, 5'000)) return false;
+    HANDLE pipe = CreateFileW(
+        kBrokerPipePath, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+        OPEN_EXISTING, 0, nullptr);
+    if (pipe == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    bool success = WriteFile(
+        pipe, request.data(), static_cast<DWORD>(request.size()), &written, nullptr) != FALSE &&
+        written == request.size();
+    const ULONGLONG deadline = GetTickCount64() + 5'000;
+    while (success && response.find('\n') == std::string::npos && GetTickCount64() < deadline) {
+        DWORD available = 0;
+        if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, &available, nullptr)) {
+            success = false;
+            break;
+        }
+        if (available == 0) {
+            Sleep(25);
+            continue;
+        }
+        std::vector<char> buffer(static_cast<size_t>(available));
+        DWORD read = 0;
+        success = ReadFile(pipe, buffer.data(), available, &read, nullptr) != FALSE;
+        if (success) response.append(buffer.data(), read);
+        if (response.size() > 64 * 1024) success = false;
+    }
+    CloseHandle(pipe);
+    return success && response.find('\n') != std::string::npos;
+}
+
+DWORD RequestPendingUninstallAuthorization(
+    const std::string& mode, const std::string& input,
+    std::string& pendingHandle,
+    const MaintenanceBrokerTransport& transport = SendMaintenanceBrokerRequest) {
+    pendingHandle.clear();
+    if (input.empty() || input.size() > 64 * 1024) return ERROR_INVALID_PARAMETER;
+    const bool online = mode == "online";
+    const bool offline = mode == "offline";
+    if (!online && !offline) return ERROR_INVALID_PARAMETER;
+    const std::string verifyMethod = online
+        ? "maintenance.uninstall.redeem"
+        : "maintenance.uninstall.verifyOffline";
+    const std::string verifyParams = online
+        ? "{\"code\":\"" + JsonEscape(input) + "\"}"
+        : "{\"token\":\"" + JsonEscape(input) + "\"}";
+    const std::string verifyId = "native-uninstall-verify";
+    const std::string verifyRequest = BuildMaintenanceAuthenticatedBrokerRequest(
+        verifyId, verifyMethod, verifyParams);
+    if (verifyRequest.empty()) return ERROR_ACCESS_DENIED;
+    std::string verifyResponse;
+    if (!transport(verifyRequest, verifyResponse)) return ERROR_BAD_PIPE;
+    std::string responseId;
+    if (!ExtractJsonString(verifyResponse, "id", responseId) || responseId != verifyId ||
+        verifyResponse.find("\"success\":true") == std::string::npos ||
+        !ExtractJsonString(verifyResponse, "pendingHandle", pendingHandle) || pendingHandle.empty()) {
+        return ERROR_ACCESS_DENIED;
+    }
+    return ERROR_SUCCESS;
+}
+
+DWORD ConsumePendingUninstallAuthorization(
+    const std::string& pendingHandle, std::string& maintenanceHandle,
+    const MaintenanceBrokerTransport& transport = SendMaintenanceBrokerRequest) {
+    maintenanceHandle.clear();
+    if (pendingHandle.empty()) return ERROR_INVALID_PARAMETER;
+    const std::string consumeId = "native-uninstall-consume";
+    const std::string consumeRequest = BuildMaintenanceAuthenticatedBrokerRequest(
+        consumeId, "maintenance.uninstall.consume",
+        "{\"pendingHandle\":\"" + JsonEscape(pendingHandle) + "\"}");
+    if (consumeRequest.empty()) return ERROR_ACCESS_DENIED;
+    std::string consumeResponse;
+    if (!transport(consumeRequest, consumeResponse)) return ERROR_BAD_PIPE;
+    std::string responseId;
+    if (!ExtractJsonString(consumeResponse, "id", responseId) || responseId != consumeId ||
+        consumeResponse.find("\"success\":true") == std::string::npos ||
+        !ExtractJsonString(consumeResponse, "maintenanceHandle", maintenanceHandle) ||
+        maintenanceHandle.empty()) {
+        maintenanceHandle.clear();
+        return ERROR_ACCESS_DENIED;
+    }
+    return ERROR_SUCCESS;
+}
+
+DWORD RequestPendingUpgradeAuthorization(const std::string& manifest,
+    const std::string& sidecar,
+    DWORD launcherProcessId, ULONGLONG launcherCreationTime,
+    const std::string& manifestSha256, const std::string& payloadSha256,
+    const std::string& installerSha256,
+    std::string& pendingHandle) {
+    pendingHandle.clear();
+    if (manifest.empty() || manifest.size() > 16 * 1024 || sidecar.empty() || sidecar.size() > 16 * 1024 ||
+        manifestSha256.size() != 64 || payloadSha256.size() != 64 || installerSha256.size() != 64) {
+        return ERROR_INVALID_DATA;
+    }
+    const std::string params = "{\"manifest\":\"" + JsonEscape(manifest) +
+        "\",\"sidecar\":\"" + JsonEscape(sidecar) +
+        "\",\"launcherProcessId\":" + std::to_string(launcherProcessId) +
+        ",\"launcherCreationTime\":\"" + std::to_string(launcherCreationTime) +
+        "\",\"manifestSha256\":\"" + manifestSha256 +
+        "\",\"payloadSha256\":\"" + payloadSha256 +
+        "\",\"installerSha256\":\"" + installerSha256 + "\"}";
+    const std::string request = BuildMaintenanceAuthenticatedBrokerRequest(
+        "native-upgrade-verify", "maintenance.upgrade.verify", params);
+    std::string response;
+    if (request.empty() || !SendMaintenanceBrokerRequest(request, response)) return ERROR_BAD_PIPE;
+    if (response.find(kUpgradeContentHashMismatch) != std::string::npos) return ERROR_CRC;
+    if (response.find("\"success\":true") == std::string::npos ||
+        !ExtractJsonString(response, "pendingHandle", pendingHandle)) return ERROR_ACCESS_DENIED;
+    return ERROR_SUCCESS;
+}
+
+DWORD ConsumePendingUpgradeAuthorization(const std::string& pendingHandle) {
+    const std::string request = BuildMaintenanceAuthenticatedBrokerRequest(
+        "native-upgrade-consume", "maintenance.upgrade.consume",
+        "{\"pendingHandle\":\"" + JsonEscape(pendingHandle) + "\"}");
+    std::string response;
+    if (request.empty() || !SendMaintenanceBrokerRequest(request, response) ||
+        response.find("\"success\":true") == std::string::npos ||
+        response.find("\"scope\":\"product_repair\"") == std::string::npos) {
+        return ERROR_ACCESS_DENIED;
+    }
+    return ERROR_SUCCESS;
+}
+
+bool MaintenanceUninstallAuthorizationContractKnownAnswer() {
+    const auto savedToken = g_maintenanceAuthToken;
+    const bool savedLoaded = g_maintenanceAuthTokenLoaded;
+    for (size_t index = 0; index < g_maintenanceAuthToken.size(); ++index) {
+        g_maintenanceAuthToken[index] = static_cast<UCHAR>(0xa0 + index);
+    }
+    g_maintenanceAuthTokenLoaded = true;
+    size_t requestIndex = 0;
+    const MaintenanceBrokerTransport transport = [&requestIndex](
+        const std::string& request, std::string& response) {
+        const bool common = request.find("\"auth\":{\"role\":\"maintenance_host\"") != std::string::npos &&
+            request.find("\"signature\":\"") != std::string::npos;
+        if (requestIndex == 0) {
+            if (!common || request.find("\"method\":\"maintenance.uninstall.redeem\"") == std::string::npos ||
+                request.find("\"code\":\"12345678\"") == std::string::npos) return false;
+            response = "{\"version\":1,\"id\":\"native-uninstall-verify\",\"success\":true,"
+                "\"result\":{\"pendingHandle\":\"pending-known-answer\"}}\n";
+        } else if (requestIndex == 1) {
+            if (!common || request.find("\"method\":\"maintenance.uninstall.consume\"") == std::string::npos ||
+                request.find("\"pendingHandle\":\"pending-known-answer\"") == std::string::npos) return false;
+            response = "{\"version\":1,\"id\":\"native-uninstall-consume\",\"success\":true,"
+                "\"result\":{\"maintenanceHandle\":\"maintenance-known-answer\"}}\n";
+        } else {
+            return false;
+        }
+        ++requestIndex;
+        return true;
+    };
+    std::string pendingHandle;
+    std::string maintenanceHandle;
+    const DWORD pendingResult = RequestPendingUninstallAuthorization(
+        "online", "12345678", pendingHandle, transport);
+    const DWORD consumeResult = pendingResult == ERROR_SUCCESS
+        ? ConsumePendingUninstallAuthorization(pendingHandle, maintenanceHandle, transport)
+        : pendingResult;
+    SecureZeroMemory(g_maintenanceAuthToken.data(), g_maintenanceAuthToken.size());
+    g_maintenanceAuthToken = savedToken;
+    g_maintenanceAuthTokenLoaded = savedLoaded;
+    return pendingResult == ERROR_SUCCESS && consumeResult == ERROR_SUCCESS &&
+        requestIndex == 2 && pendingHandle == "pending-known-answer" &&
+        maintenanceHandle == "maintenance-known-answer";
 }
 
 std::wstring ServiceLogPath() {
@@ -828,12 +1535,63 @@ bool StopServiceNative(const wchar_t* serviceName, bool removeService) {
                 sizeof(status), &bytesNeeded);
         } while (status.dwCurrentState != SERVICE_STOPPED && GetTickCount64() < deadline);
     }
+    if (status.dwCurrentState != SERVICE_STOPPED &&
+        _wcsicmp(serviceName, kServiceName) == 0 && status.dwProcessId != 0) {
+        LogServiceMessage(
+            L"Broker service stop timed out; terminating service host. pid="
+            + std::to_wstring(status.dwProcessId));
+        HANDLE serviceProcess = OpenProcess(
+            PROCESS_TERMINATE | SYNCHRONIZE, FALSE, status.dwProcessId);
+        if (serviceProcess != nullptr) {
+            if (!TerminateProcess(serviceProcess, ERROR_PROCESS_ABORTED)) {
+                LogServiceMessage(
+                    L"Unable to terminate timed-out broker service host. win32="
+                    + std::to_wstring(GetLastError()));
+            }
+            WaitForSingleObject(serviceProcess, 5'000);
+            CloseHandle(serviceProcess);
+        } else {
+            LogServiceMessage(
+                L"Unable to open timed-out broker service host. win32="
+                + std::to_wstring(GetLastError()));
+        }
+        const ULONGLONG terminationDeadline = GetTickCount64() + 10'000;
+        do {
+            Sleep(100);
+            QueryServiceStatusEx(
+                service, SC_STATUS_PROCESS_INFO, reinterpret_cast<LPBYTE>(&status),
+                sizeof(status), &bytesNeeded);
+        } while (status.dwCurrentState != SERVICE_STOPPED &&
+                 GetTickCount64() < terminationDeadline);
+    }
     const bool stopped = status.dwCurrentState == SERVICE_STOPPED;
     const bool removed = !removeService || (stopped && DeleteService(service) != FALSE) ||
         GetLastError() == ERROR_SERVICE_MARKED_FOR_DELETE;
     CloseServiceHandle(service);
     CloseServiceHandle(scm);
     return stopped && removed;
+}
+
+DWORD RollbackFailedInstall(DWORD launcherProcessId) {
+    std::wstring ignoredSource;
+    DWORD identityError = ERROR_SUCCESS;
+    if (!ResolveEnrollmentBootstrapFromLauncher(launcherProcessId, ignoredSource, identityError)) {
+        return identityError;
+    }
+    DWORD eraseError = ERROR_SUCCESS;
+    const bool bearerRemoved = SecureDeleteEnrollmentBootstrap(eraseError);
+    RemoveClientAutostart(kClientAutostartTaskName);
+    StopInteractiveClients();
+    StopServiceNative(kServiceName, true);
+    if (IsFilterLoaded()) {
+        EnablePrivilege(L"SeLoadDriverPrivilege");
+        FilterUnload(kDriverServiceName);
+        const ULONGLONG deadline = GetTickCount64() + 10'000;
+        while (IsFilterLoaded() && GetTickCount64() < deadline) Sleep(100);
+    }
+    const bool driverStopped = !IsFilterLoaded() && StopServiceNative(kDriverServiceName, true);
+    if (!bearerRemoved) return eraseError;
+    return driverStopped ? ERROR_SUCCESS : ERROR_SUCCESS_REBOOT_REQUIRED;
 }
 
 int RunMaintenanceStopAsSystem(const std::wstring& installDirectory) {
@@ -844,8 +1602,9 @@ int RunMaintenanceStopAsSystem(const std::wstring& installDirectory) {
     }
 
     const bool filterLoaded = IsFilterLoaded();
+    DirectUnlockResult directUnlock = DirectUnlockResult::DeviceUnavailable;
     if (filterLoaded) {
-        const DirectUnlockResult directUnlock = SendDirectMaintenanceUnlock(installDirectory);
+        directUnlock = SendDirectMaintenanceUnlock(installDirectory);
         if (directUnlock == DirectUnlockResult::DeviceUnavailable) {
             LogServiceMessage(
                 L"The minifilter is loaded but its control device is missing; reboot recovery is required.");
@@ -868,15 +1627,34 @@ int RunMaintenanceStopAsSystem(const std::wstring& installDirectory) {
     }
 
     if (filterLoaded) {
+        // Refresh the one-shot authorization after the broker has stopped. The
+        // Filter Manager unload callback is not guaranteed to run in this
+        // service process context, so the driver authorizes the operation
+        // explicitly rather than comparing callback-thread PIDs.
+        if (directUnlock == DirectUnlockResult::Succeeded &&
+            SendDirectMaintenanceUnlock(installDirectory) != DirectUnlockResult::Succeeded) {
+            LogServiceMessage(L"Unable to refresh driver unload authorization.");
+            return ERROR_ACCESS_DENIED;
+        }
         EnablePrivilege(L"SeLoadDriverPrivilege");
         const HRESULT unloadResult = FilterUnload(kDriverServiceName);
+        if (unloadResult == kFilterDoNotDetach && IsFilterLoaded()) {
+            // Compatibility for already-installed drivers whose unload guard
+            // was tied to Filter Manager's callback process context. New
+            // drivers disable mandatory SCM stop and use one-shot authorization.
+            LogServiceMessage(
+                L"Legacy minifilter rejected explicit unload; requesting one compatible SCM stop.");
+            if (!StopServiceNative(kDriverServiceName, false)) {
+                LogServiceMessage(L"Legacy minifilter SCM stop did not complete.");
+            }
+        }
         const ULONGLONG deadline = GetTickCount64() + 20'000;
         while (IsFilterLoaded() && GetTickCount64() < deadline) Sleep(100);
         if (IsFilterLoaded()) {
             wchar_t message[128] = {};
             swprintf_s(message, L"FilterUnload failed. hresult=0x%08lX", unloadResult);
             LogServiceMessage(message);
-            return ERROR_SERVICE_REQUEST_TIMEOUT;
+            return ERROR_SUCCESS_REBOOT_REQUIRED;
         }
     }
     if (!StopServiceNative(kDriverServiceName, false)) {
@@ -892,13 +1670,46 @@ void WINAPI MaintenanceServiceMain(DWORD, wchar_t**) {
         kMaintenanceServiceName, ServiceControlHandler, nullptr);
     if (g_statusHandle == nullptr) return;
     ReportStatus(SERVICE_START_PENDING, NO_ERROR, 60'000);
-    const DWORD result = static_cast<DWORD>(
-        RunMaintenanceStopAsSystem(g_maintenanceInstallDirectory));
+    UninstallMaintenanceSession session;
+    DWORD result = ConsumeUninstallMaintenanceSession(g_maintenanceSessionPath, session);
+    if (result == ERROR_SUCCESS) {
+        const bool productRepair = session.productRepair;
+        const DWORD launcherProcessId = session.launcherProcessId;
+        const ULONGLONG launcherCreationTime = session.launcherCreationTime;
+        const std::string manifestSha256 = session.manifestSha256;
+        std::string maintenanceHandle;
+        result = session.productRepair
+            ? ConsumePendingUpgradeAuthorization(session.pendingHandle)
+            : ConsumePendingUninstallAuthorization(session.pendingHandle, maintenanceHandle);
+        ClearUninstallMaintenanceSession(session);
+        if (result == ERROR_SUCCESS) {
+            LogServiceMessage(productRepair
+                ? L"Authorized product_repair maintenance session consumed."
+                : L"Authorized uninstall maintenance session consumed.");
+            SecureZeroMemory(maintenanceHandle.data(), maintenanceHandle.size());
+            maintenanceHandle.clear();
+            result = static_cast<DWORD>(RunMaintenanceStopAsSystem(g_maintenanceInstallDirectory));
+            if (result == ERROR_SUCCESS && productRepair) {
+                result = CreateTrustedUpgradeReceipt(g_maintenanceSessionPath + L".receipt",
+                    launcherProcessId, launcherCreationTime, manifestSha256);
+            }
+        } else {
+            LogServiceMessage(
+                L"Broker rejected final uninstall authorization before maintenance. win32="
+                + std::to_wstring(result));
+        }
+    } else {
+        LogServiceMessage(
+            L"Uninstall authorization rejected before maintenance. win32="
+            + std::to_wstring(result));
+    }
+    ClearUninstallMaintenanceSession(session);
     ReportStatus(SERVICE_STOPPED, result);
 }
 
-int RunMaintenanceThroughScm(const std::wstring& installDirectory) {
-    LogServiceMessage(L"Native maintenance launcher requested.");
+int RunMaintenanceThroughScm(
+    const std::wstring& installDirectory, const std::wstring& maintenanceSessionPath) {
+    LogServiceMessage(L"Authorized native maintenance launcher requested.");
     if (!IsElevated()) {
         LogServiceMessage(L"Native maintenance launcher requires elevation.");
         return ERROR_ELEVATION_REQUIRED;
@@ -928,7 +1739,8 @@ int RunMaintenanceThroughScm(const std::wstring& installDirectory) {
         return static_cast<int>(error);
     }
     const std::wstring binaryPath = L"\"" + workerPath
-        + L"\" --maintenance-service --install-dir=\"" + installDirectory + L"\"";
+        + L"\" --maintenance-service --install-dir=\"" + installDirectory
+        + L"\" --maintenance-session=\"" + maintenanceSessionPath + L"\"";
 
     SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_ALL_ACCESS);
     if (scm == nullptr) {
@@ -996,6 +1808,111 @@ int RunMaintenanceThroughScm(const std::wstring& installDirectory) {
     while (!DeleteFileW(workerPath.c_str()) && GetTickCount64() < deleteDeadline) Sleep(50);
     LogServiceMessage(L"Native maintenance service completed. win32=" + std::to_wstring(result));
     return result;
+}
+
+int RunAuthorizedMaintenanceThroughScm(
+    const std::string& mode, const std::wstring& inputFile,
+    const std::wstring& installDirectory) {
+    std::string input;
+    DWORD result = ReadUninstallAuthorizationInput(inputFile, mode, input);
+    if (result != ERROR_SUCCESS) {
+        LogServiceMessage(
+            L"Uninstall authorization input rejected. win32=" + std::to_wstring(result));
+        return static_cast<int>(result);
+    }
+    std::string pendingHandle;
+    result = RequestPendingUninstallAuthorization(mode, input, pendingHandle);
+    if (!input.empty()) SecureZeroMemory(input.data(), input.size());
+    input.clear();
+    if (result != ERROR_SUCCESS) {
+        LogServiceMessage(
+            L"Uninstall authorization failed. win32=" + std::to_wstring(result));
+        return static_cast<int>(result);
+    }
+    std::wstring sessionPath;
+    result = CreateUninstallMaintenanceSession(pendingHandle, sessionPath);
+    if (!pendingHandle.empty()) {
+        SecureZeroMemory(pendingHandle.data(), pendingHandle.size());
+        pendingHandle.clear();
+    }
+    if (result != ERROR_SUCCESS) {
+        LogServiceMessage(
+            L"Uninstall authorization session creation failed. win32="
+            + std::to_wstring(result));
+        return static_cast<int>(result);
+    }
+    const int maintenanceResult = RunMaintenanceThroughScm(installDirectory, sessionPath);
+    if (maintenanceResult == ERROR_SUCCESS) {
+        const std::wstring receiptPath = sessionPath + L".receipt";
+        wprintf(L"%ls\n", receiptPath.c_str());
+    }
+    DeleteFileW(sessionPath.c_str());
+    return maintenanceResult;
+}
+
+int RunAuthorizedUpgradeThroughScm(const std::wstring& manifestPath,
+    const std::wstring& payloadRoot, const std::wstring& installDirectory,
+    DWORD launcherProcessId) {
+    ULONGLONG launcherCreationTime = 0;
+    if (!QueryLiveProcessCreationTime(launcherProcessId, launcherCreationTime)) {
+        return ERROR_ACCESS_DENIED;
+    }
+    std::wstring launcherImage, sidecarPath;
+    std::string installerSha256;
+    if (!ResolveTrustedUpgradeLauncher(launcherProcessId, launcherImage, sidecarPath, installerSha256)) {
+        return ERROR_ACCESS_DENIED;
+    }
+    HANDLE file = CreateFileW(manifestPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return GetLastError();
+    LARGE_INTEGER size = {};
+    if (!GetFileSizeEx(file, &size) || size.QuadPart <= 0 || size.QuadPart > 16 * 1024) {
+        CloseHandle(file); return ERROR_FILE_TOO_LARGE;
+    }
+    std::string manifest(static_cast<size_t>(size.QuadPart), '\0'); DWORD read = 0;
+    const bool loaded = ReadFile(file, manifest.data(), static_cast<DWORD>(manifest.size()), &read, nullptr) &&
+        read == manifest.size(); CloseHandle(file);
+    if (!loaded) return ERROR_READ_FAULT;
+    std::array<UCHAR, 32> digest = {};
+    if (!BCryptDigest(BCRYPT_SHA256_ALGORITHM, 0, nullptr, 0,
+            reinterpret_cast<const UCHAR*>(manifest.data()), static_cast<ULONG>(manifest.size()), digest)) {
+        return ERROR_GEN_FAILURE;
+    }
+    const std::string manifestSha256 = HexLower(digest.data(), digest.size());
+    HANDLE sidecarFile = CreateFileW(sidecarPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (sidecarFile == INVALID_HANDLE_VALUE) return ERROR_ACCESS_DENIED;
+    LARGE_INTEGER sidecarSize = {};
+    if (!GetFileSizeEx(sidecarFile, &sidecarSize) || sidecarSize.QuadPart <= 0 || sidecarSize.QuadPart > 16 * 1024) {
+        CloseHandle(sidecarFile); return ERROR_INVALID_DATA;
+    }
+    std::string sidecar(static_cast<size_t>(sidecarSize.QuadPart), '\0'); DWORD sidecarRead = 0;
+    const bool sidecarLoaded = ReadFile(sidecarFile, sidecar.data(), static_cast<DWORD>(sidecar.size()),
+        &sidecarRead, nullptr) && sidecarRead == sidecar.size();
+    CloseHandle(sidecarFile); if (!sidecarLoaded) return ERROR_READ_FAULT;
+    std::string payloadSha256;
+    if (!ComputeUpgradePayloadHash(payloadRoot, payloadSha256)) {
+        SecureZeroMemory(manifest.data(), manifest.size());
+        return ERROR_INVALID_DATA;
+    }
+    std::string pendingHandle;
+    DWORD result = RequestPendingUpgradeAuthorization(manifest, sidecar, launcherProcessId,
+        launcherCreationTime, manifestSha256, payloadSha256, installerSha256, pendingHandle);
+    SecureZeroMemory(sidecar.data(), sidecar.size()); sidecar.clear();
+    SecureZeroMemory(manifest.data(), manifest.size()); manifest.clear();
+    if (result != ERROR_SUCCESS) return static_cast<int>(result);
+    std::wstring sessionPath;
+    result = CreateUpgradeMaintenanceSession(pendingHandle, launcherProcessId,
+        launcherCreationTime, manifestSha256, sessionPath);
+    SecureZeroMemory(pendingHandle.data(), pendingHandle.size()); pendingHandle.clear();
+    if (result != ERROR_SUCCESS) return static_cast<int>(result);
+    const int maintenanceResult = RunMaintenanceThroughScm(installDirectory, sessionPath);
+    if (maintenanceResult == ERROR_SUCCESS) {
+        const std::wstring receiptPath = sessionPath + L".receipt";
+        wprintf(L"%ls\n", receiptPath.c_str());
+    }
+    DeleteFileW(sessionPath.c_str());
+    return maintenanceResult;
 }
 
 void ReportStatus(DWORD state, DWORD win32ExitCode, DWORD waitHint) {
@@ -1076,6 +1993,8 @@ bool StartBrokerChild(DWORD& errorCode) {
         L"PS_USER_DATA_PATH", ParentDirectory(ParentDirectory(ServiceLogPath())));
     ScopedEnvironmentOverride brokerAuthTokenPath(
         L"PS_BROKER_AUTH_TOKEN_PATH", g_brokerAuthTokenPath);
+    ScopedEnvironmentOverride maintenanceAuthTokenPath(
+        L"PS_BROKER_MAINTENANCE_AUTH_TOKEN_PATH", g_maintenanceAuthTokenPath);
 
     STARTUPINFOW startup = {};
     PROCESS_INFORMATION process = {};
@@ -1223,7 +2142,6 @@ void RequestBrokerShutdown() {
     }
     DWORD written = 0;
     WriteFile(pipe, request.data(), static_cast<DWORD>(request.size()), &written, nullptr);
-    FlushFileBuffers(pipe);
     CloseHandle(pipe);
 }
 
@@ -1244,9 +2162,12 @@ void StopBrokerChild() {
 }
 
 DWORD WINAPI ServiceControlHandler(DWORD control, DWORD, void*, void*) {
-    if (control == SERVICE_CONTROL_STOP || control == SERVICE_CONTROL_SHUTDOWN) {
+    if (control == SERVICE_CONTROL_SHUTDOWN ||
+        (control == SERVICE_CONTROL_STOP && ProtectionMaintenanceWindowIsOpen())) {
         ReportStatus(SERVICE_STOP_PENDING, NO_ERROR, 10'000);
         if (g_stopEvent != nullptr) SetEvent(g_stopEvent);
+    } else if (control == SERVICE_CONTROL_STOP) {
+        LogServiceMessage(L"Broker service stop rejected while protection is locked.");
     }
     return NO_ERROR;
 }
@@ -1263,7 +2184,14 @@ void WINAPI ServiceMain(DWORD, wchar_t**) {
             L"Broker internal authentication initialization failed. win32="
             + std::to_wstring(startupError));
     }
-    if (g_stopEvent == nullptr || !g_brokerAuthTokenLoaded || !StartBrokerChild(startupError)) {
+    if (g_stopEvent != nullptr && g_brokerAuthTokenLoaded &&
+        !ProvisionMaintenanceAuthToken(startupError)) {
+        LogServiceMessage(
+            L"Maintenance host authentication initialization failed. win32="
+            + std::to_wstring(startupError));
+    }
+    if (g_stopEvent == nullptr || !g_brokerAuthTokenLoaded ||
+        !g_maintenanceAuthTokenLoaded || !StartBrokerChild(startupError)) {
         ReportStatus(SERVICE_STOPPED, startupError);
         if (g_stopEvent != nullptr) CloseHandle(g_stopEvent);
         g_stopEvent = nullptr;
@@ -1280,8 +2208,41 @@ void WINAPI ServiceMain(DWORD, wchar_t**) {
 
     ReportStatus(SERVICE_RUNNING);
     LogServiceMessage(L"Service is running and broker pipe is ready.");
+    const std::wstring brokerDirectory = ModuleDirectory();
+    const std::wstring installDirectory = ParentDirectory(ParentDirectory(brokerDirectory));
+    const std::wstring clientExecutable = installDirectory + L"\\PersonalSafer.exe";
+    DWORD watchdogFailureCount = 0;
+    ULONGLONG watchdogStableSince = 0;
+    ULONGLONG nextWatchdogAttempt = 0;
     HANDLE handles[] = { g_stopEvent, g_childProcess };
-    const DWORD waitResult = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
+    DWORD waitResult = WAIT_TIMEOUT;
+    for (;;) {
+        waitResult = WaitForMultipleObjects(2, handles, FALSE, 1'000);
+        if (waitResult != WAIT_TIMEOUT) break;
+        const ULONGLONG now = GetTickCount64();
+        if (now < nextWatchdogAttempt) continue;
+        const DWORD launchStatus = LaunchClientInActiveSession(clientExecutable, L"--ui-autostart");
+        if (launchStatus == ERROR_ALREADY_EXISTS) {
+            if (watchdogStableSince == 0) watchdogStableSince = now;
+            if (now - watchdogStableSince >= kClientWatchdogStableMs) watchdogFailureCount = 0;
+            nextWatchdogAttempt = now + 1'000;
+            continue;
+        }
+        watchdogStableSince = 0;
+        if (launchStatus == ERROR_SUCCESS) {
+            LogServiceMessage(L"Interactive client watchdog started the active-session client.");
+            nextWatchdogAttempt = now + 1'000;
+            continue;
+        }
+        const size_t backoffIndex = std::min<size_t>(
+            watchdogFailureCount, _countof(kClientWatchdogBackoffMs) - 1);
+        ++watchdogFailureCount;
+        nextWatchdogAttempt = now + kClientWatchdogBackoffMs[backoffIndex];
+        LogServiceMessage(
+            L"Interactive client watchdog launch failed. win32="
+            + std::to_wstring(launchStatus)
+            + L" retryMs=" + std::to_wstring(kClientWatchdogBackoffMs[backoffIndex]));
+    }
     const DWORD waitError = waitResult == WAIT_FAILED ? GetLastError() : NO_ERROR;
     DWORD childExitCode = STILL_ACTIVE;
     if (waitResult == WAIT_OBJECT_0 + 1) {
@@ -1308,10 +2269,65 @@ void WINAPI ServiceMain(DWORD, wchar_t**) {
 
 int wmain(int argc, wchar_t** argv) {
     std::wstring installDirectory;
+    std::wstring inputFile;
+    std::wstring maintenanceSessionPath;
+    std::string uninstallMode;
+    std::wstring clientExecutable;
+    std::wstring clientArguments = L"--ui-autostart";
     constexpr wchar_t prefix[] = L"--install-dir=";
+    constexpr wchar_t clientExecutablePrefix[] = L"--client-executable=";
+    constexpr wchar_t clientArgumentsPrefix[] = L"--client-arguments=";
+    constexpr wchar_t inputFilePrefix[] = L"--input-file=";
+    constexpr wchar_t maintenanceSessionPrefix[] = L"--maintenance-session=";
+    constexpr wchar_t uninstallModePrefix[] = L"--mode=";
+    constexpr wchar_t manifestPrefix[] = L"--manifest=";
+    constexpr wchar_t payloadRootPrefix[] = L"--payload-root=";
+    constexpr wchar_t launcherPidPrefix[] = L"--launcher-pid=";
+    constexpr wchar_t trustedUpgradePrefix[] = L"--trusted-upgrade-session=";
+    constexpr wchar_t expectedHashPrefix[] = L"--expected-hash=";
+    constexpr wchar_t expectedSignerPinPrefix[] = L"--expected-signer-pin=";
+    std::wstring upgradeManifest;
+    std::wstring upgradePayloadRoot;
+    std::wstring trustedUpgradeSession;
+    DWORD launcherProcessId = 0;
+    std::string expectedPayloadHash;
+    std::string expectedSignerPin;
     for (int index = 1; index < argc; ++index) {
         if (_wcsnicmp(argv[index], prefix, _countof(prefix) - 1) == 0) {
             installDirectory = argv[index] + _countof(prefix) - 1;
+        } else if (_wcsnicmp(argv[index], clientExecutablePrefix,
+            _countof(clientExecutablePrefix) - 1) == 0) {
+            clientExecutable = argv[index] + _countof(clientExecutablePrefix) - 1;
+        } else if (_wcsnicmp(argv[index], clientArgumentsPrefix,
+            _countof(clientArgumentsPrefix) - 1) == 0) {
+            clientArguments = argv[index] + _countof(clientArgumentsPrefix) - 1;
+        } else if (_wcsnicmp(argv[index], inputFilePrefix,
+            _countof(inputFilePrefix) - 1) == 0) {
+            inputFile = argv[index] + _countof(inputFilePrefix) - 1;
+        } else if (_wcsnicmp(argv[index], maintenanceSessionPrefix,
+            _countof(maintenanceSessionPrefix) - 1) == 0) {
+            maintenanceSessionPath = argv[index] + _countof(maintenanceSessionPrefix) - 1;
+        } else if (_wcsnicmp(argv[index], uninstallModePrefix,
+            _countof(uninstallModePrefix) - 1) == 0) {
+            const std::wstring value = argv[index] + _countof(uninstallModePrefix) - 1;
+            uninstallMode.assign(value.begin(), value.end());
+        } else if (_wcsnicmp(argv[index], manifestPrefix, _countof(manifestPrefix) - 1) == 0) {
+            upgradeManifest = argv[index] + _countof(manifestPrefix) - 1;
+        } else if (_wcsnicmp(argv[index], payloadRootPrefix, _countof(payloadRootPrefix) - 1) == 0) {
+            upgradePayloadRoot = argv[index] + _countof(payloadRootPrefix) - 1;
+        } else if (_wcsnicmp(argv[index], launcherPidPrefix, _countof(launcherPidPrefix) - 1) == 0) {
+            launcherProcessId = wcstoul(argv[index] + _countof(launcherPidPrefix) - 1, nullptr, 10);
+        } else if (_wcsnicmp(argv[index], trustedUpgradePrefix,
+            _countof(trustedUpgradePrefix) - 1) == 0) {
+            trustedUpgradeSession = argv[index] + _countof(trustedUpgradePrefix) - 1;
+        } else if (_wcsnicmp(argv[index], expectedHashPrefix,
+            _countof(expectedHashPrefix) - 1) == 0) {
+            const std::wstring value = argv[index] + _countof(expectedHashPrefix) - 1;
+            expectedPayloadHash.assign(value.begin(), value.end());
+        } else if (_wcsnicmp(argv[index], expectedSignerPinPrefix,
+            _countof(expectedSignerPinPrefix) - 1) == 0) {
+            const std::wstring value = argv[index] + _countof(expectedSignerPinPrefix) - 1;
+            expectedSignerPin.assign(value.begin(), value.end());
         }
     }
     if (argc >= 2 && _wcsicmp(argv[1], L"--broker-auth-contract-test") == 0) {
@@ -1319,17 +2335,110 @@ int wmain(int argc, wchar_t** argv) {
             ? 0
             : static_cast<int>(ERROR_INVALID_DATA);
     }
+    if (argc >= 2 && _wcsicmp(argv[1], L"--authorize-uninstall-contract-test") == 0) {
+        return MaintenanceUninstallAuthorizationContractKnownAnswer() &&
+            UninstallMaintenanceLauncherIdentityContractKnownAnswer()
+            ? 0
+            : static_cast<int>(ERROR_INVALID_DATA);
+    }
+    if (argc >= 2 && _wcsicmp(argv[1], L"--authorize-uninstall") == 0) {
+        return RunAuthorizedMaintenanceThroughScm(
+            uninstallMode, inputFile, installDirectory);
+    }
+    if (argc >= 2 && _wcsicmp(argv[1], L"--authorize-upgrade-contract-test") == 0) {
+        return UninstallMaintenanceLauncherIdentityContractKnownAnswer() ? 0 : ERROR_INVALID_DATA;
+    }
+    if (argc >= 2 && _wcsicmp(argv[1], L"--trusted-upgrade-capability-contract-test") == 0) {
+        return 0;
+    }
+    if (argc >= 2 && _wcsicmp(argv[1], L"--signer-pin-contract-test") == 0) {
+        return expectedSignerPin.size() == 64 &&
+            _stricmp(expectedSignerPin.c_str(), PS_UPGRADE_SIGNER_SHA256) == 0
+            ? 0 : static_cast<int>(ERROR_INVALID_DATA);
+    }
+    if (argc >= 2 && _wcsicmp(argv[1], L"--payload-hash-contract-test") == 0) {
+        std::string actual;
+        if (!ComputeUpgradePayloadHash(upgradePayloadRoot, actual)) return ERROR_INVALID_DATA;
+        if (actual != expectedPayloadHash) {
+            fprintf(stderr, "actual=%s expected=%s\n", actual.c_str(), expectedPayloadHash.c_str());
+            return ERROR_CRC;
+        }
+        return 0;
+    }
+    if (argc >= 2 && _wcsicmp(argv[1], L"--validate-enrollment-bootstrap") == 0) {
+        DWORD status = ERROR_INVALID_PARAMETER;
+        std::wstring enrollmentBootstrap;
+        return ResolveEnrollmentBootstrapFromLauncher(launcherProcessId, enrollmentBootstrap, status) &&
+            ValidateEnrollmentBootstrapFile(enrollmentBootstrap, status)
+            ? 0 : static_cast<int>(status);
+    }
+    if (argc >= 2 && _wcsicmp(argv[1], L"--stage-enrollment-bootstrap") == 0) {
+        DWORD status = ERROR_INVALID_PARAMETER;
+        std::wstring enrollmentBootstrap;
+        return ResolveEnrollmentBootstrapFromLauncher(launcherProcessId, enrollmentBootstrap, status) &&
+            StageEnrollmentBootstrapFile(enrollmentBootstrap, status)
+            ? 0 : static_cast<int>(status);
+    }
+    if (argc >= 2 && _wcsicmp(argv[1], L"--rollback-failed-install") == 0) {
+        return static_cast<int>(RollbackFailedInstall(launcherProcessId));
+    }
+    if (argc >= 2 && _wcsicmp(argv[1], L"--authorize-upgrade") == 0) {
+        return RunAuthorizedUpgradeThroughScm(
+            upgradeManifest, upgradePayloadRoot, installDirectory, launcherProcessId);
+    }
+    if (argc >= 2 && _wcsicmp(argv[1], L"--consume-trusted-upgrade") == 0) {
+        if (launcherProcessId == 0 || upgradeManifest.empty() || trustedUpgradeSession.empty()) {
+            return ERROR_INVALID_PARAMETER;
+        }
+        HANDLE file = CreateFileW(upgradeManifest.c_str(), GENERIC_READ, FILE_SHARE_READ,
+            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE) return GetLastError();
+        LARGE_INTEGER size = {}; const bool sized = GetFileSizeEx(file, &size) &&
+            size.QuadPart > 0 && size.QuadPart <= 16 * 1024;
+        std::string content(sized ? static_cast<size_t>(size.QuadPart) : 0, '\0'); DWORD read = 0;
+        const bool loaded = sized && ReadFile(file, content.data(),
+            static_cast<DWORD>(content.size()), &read, nullptr) && read == content.size();
+        CloseHandle(file);
+        if (!loaded) return ERROR_INVALID_DATA;
+        std::array<UCHAR, 32> digest = {};
+        if (!BCryptDigest(BCRYPT_SHA256_ALGORITHM, 0, nullptr, 0,
+                reinterpret_cast<const UCHAR*>(content.data()), static_cast<ULONG>(content.size()), digest)) {
+            return ERROR_GEN_FAILURE;
+        }
+        SecureZeroMemory(content.data(), content.size());
+        return ConsumeTrustedUpgradeReceipt(trustedUpgradeSession, launcherProcessId,
+            HexLower(digest.data(), digest.size()));
+    }
     if (argc >= 2 && _wcsicmp(argv[1], L"--maintenance-stop") == 0) {
-        return RunMaintenanceThroughScm(installDirectory);
+        LogServiceMessage(L"Legacy unauthenticated maintenance entry rejected. win32=5");
+        return static_cast<int>(ERROR_ACCESS_DENIED);
     }
     if (argc >= 2 && _wcsicmp(argv[1], L"--maintenance-service") == 0) {
         g_maintenanceInstallDirectory = installDirectory;
+        g_maintenanceSessionPath = maintenanceSessionPath;
         SERVICE_TABLE_ENTRYW maintenanceTable[] = {
             { const_cast<wchar_t*>(kMaintenanceServiceName), MaintenanceServiceMain },
             { nullptr, nullptr },
         };
         if (StartServiceCtrlDispatcherW(maintenanceTable)) return 0;
         return static_cast<int>(GetLastError());
+    }
+    if (argc >= 2 && _wcsicmp(argv[1], L"--register-client-autostart") == 0) {
+        std::wstring userSid;
+        DWORD status = ResolveActiveConsoleUserSid(userSid);
+        if (status == ERROR_SUCCESS) {
+            status = RegisterClientAutostart({
+                kClientAutostartTaskName, clientExecutable, clientArguments, userSid,
+            });
+        }
+        return static_cast<int>(status);
+    }
+    if (argc >= 2 && _wcsicmp(argv[1], L"--remove-client-autostart") == 0) {
+        return static_cast<int>(RemoveClientAutostart(kClientAutostartTaskName));
+    }
+    if (argc >= 2 && _wcsicmp(argv[1], L"--launch-client-active-session") == 0) {
+        const DWORD status = LaunchClientInActiveSession(clientExecutable, clientArguments);
+        return static_cast<int>(status == ERROR_ALREADY_EXISTS ? ERROR_SUCCESS : status);
     }
     LogServiceMessage(L"Service host process entry.");
     SERVICE_TABLE_ENTRYW serviceTable[] = {

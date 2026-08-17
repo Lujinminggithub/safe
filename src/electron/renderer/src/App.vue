@@ -1,23 +1,30 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
-import SecurityOverview from '@/components/agent/SecurityOverview.vue'
+import SecurityHome from '@/components/home/SecurityHome.vue'
+import ComputerInfo from '@/components/device/ComputerInfo.vue'
+import SecurityTools from '@/components/tools/SecurityTools.vue'
 import RiskEvents from '@/components/agent/RiskEvents.vue'
-import DeviceStatus from '@/components/agent/DeviceStatus.vue'
 import AppErrorDialog from '@/components/common/AppErrorDialog.vue'
 import { useAgentStore } from '@/stores/agent'
 import { buildUserAlert } from '@/utils/user_alert'
 
-const activeTab = ref<'overview' | 'events' | 'device'>('overview')
+type ClientView = 'home' | 'scanner' | 'computer' | 'tools' | 'events'
+const activeView = ref<ClientView>('home')
+const navigation: ReadonlyArray<{ id: Exclude<ClientView, 'events'>; label: string; symbol: string }> = [
+  { id: 'home', label: '安全首页', symbol: '⌂' },
+  { id: 'scanner', label: '病毒扫描', symbol: '◎' },
+  { id: 'computer', label: '计算机信息', symbol: '▣' },
+  { id: 'tools', label: '安全工具', symbol: '+' },
+]
 const agentStore = useAgentStore()
 const alertOpen = ref(false)
 const alertTitle = ref('')
 const alertMessage = ref('')
 let refreshTimer: ReturnType<typeof setInterval> | null = null
 let removeAlertListener: (() => void) | null = null
+let removeNavigationListener: (() => void) | null = null
 
-function closeWindow(): void {
-  window.saferAPI.app.closeWindow()
-}
+function closeWindow(): void { window.saferAPI.app.closeWindow() }
 
 onMounted(() => {
   removeAlertListener = window.saferAPI.security.onAlert((alert) => {
@@ -26,35 +33,39 @@ onMounted(() => {
     alertMessage.value = userAlert.message
     alertOpen.value = true
   })
+  removeNavigationListener = window.saferAPI.app.onNavigate(() => { activeView.value = 'computer' })
   void agentStore.refresh()
   refreshTimer = setInterval(() => void agentStore.refresh(), 15000)
 })
 
 onUnmounted(() => {
   removeAlertListener?.()
+  removeNavigationListener?.()
   if (refreshTimer) clearInterval(refreshTimer)
 })
 </script>
 
 <template>
-  <div class="app-container">
-    <header class="app-header">
-      <div class="brand">
-        <span class="product-mark" aria-hidden="true">PS</span>
-        <h1>PersonalSafer</h1>
-      </div>
-      <nav class="header-tabs" aria-label="主要页面">
-        <button :class="{ active: activeTab === 'overview' }" type="button" @click="activeTab = 'overview'">安全概览</button>
-        <button :class="{ active: activeTab === 'events' }" type="button" @click="activeTab = 'events'">风险事件</button>
-        <button :class="{ active: activeTab === 'device' }" type="button" @click="activeTab = 'device'">设备状态</button>
-      </nav>
+  <div class="app-shell">
+    <header class="titlebar">
+      <div class="brand"><span class="brand-mark">PS</span><strong>PersonalSafer</strong></div>
+      <div class="protection-state"><i></i>{{ agentStore.summary?.state === 'protected' ? '保护正常' : '安全中心' }}</div>
       <button class="window-close" type="button" title="关闭" aria-label="关闭" @click="closeWindow">×</button>
     </header>
 
+    <nav class="primary-nav" aria-label="主要功能">
+      <button v-for="item in navigation" :key="item.id" :class="{ active: activeView === item.id }" type="button" @click="activeView = item.id">
+        <i>{{ item.symbol }}</i><span>{{ item.label }}</span>
+      </button>
+      <button :class="{ active: activeView === 'events' }" type="button" @click="activeView = 'events'"><i>!</i><span>风险记录</span></button>
+    </nav>
+
     <main class="app-main">
-      <SecurityOverview v-if="activeTab === 'overview'" />
-      <RiskEvents v-else-if="activeTab === 'events'" />
-      <DeviceStatus v-else-if="activeTab === 'device'" />
+      <SecurityHome v-if="activeView === 'home'" />
+      <SecurityHome v-else-if="activeView === 'scanner'" detailed />
+      <ComputerInfo v-else-if="activeView === 'computer'" />
+      <SecurityTools v-else-if="activeView === 'tools'" />
+      <RiskEvents v-else />
     </main>
 
     <AppErrorDialog :open="alertOpen" :title="alertTitle" :message="alertMessage" @close="alertOpen = false" />
@@ -62,78 +73,5 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.app-container {
-  width: 100%;
-  height: 100vh;
-  display: flex;
-  flex-direction: column;
-  background: #0b121d;
-  color: #dce5ee;
-  font-size: 13px;
-}
-.app-header {
-  min-height: 52px;
-  display: grid;
-  grid-template-columns: minmax(190px, 1fr) auto minmax(48px, 1fr);
-  align-items: stretch;
-  padding-left: 16px;
-  border-bottom: 1px solid #2b394b;
-  background: #111a28;
-  -webkit-app-region: drag;
-}
-.brand { min-width: 0; display: flex; align-items: center; gap: 9px; }
-.brand h1 { margin: 0; color: #eef5fa; font-size: 16px; font-weight: 650; letter-spacing: 0; }
-.product-mark {
-  width: 28px;
-  height: 28px;
-  display: grid;
-  place-items: center;
-  flex: 0 0 28px;
-  border: 1px solid #3e8ba3;
-  color: #67c4dc;
-  font-size: 10px;
-  font-weight: 750;
-}
-.header-tabs { display: flex; align-items: stretch; -webkit-app-region: no-drag; }
-.header-tabs button {
-  width: 112px;
-  padding: 0 12px;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  background: transparent;
-  color: #8b9cad;
-  cursor: pointer;
-  font: inherit;
-}
-.header-tabs button:hover { background: #172333; color: #e0e8ef; }
-.header-tabs button.active { border-bottom-color: #4bb7d1; background: #142332; color: #eef8fb; }
-.window-close {
-  width: 48px;
-  height: 52px;
-  justify-self: end;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: #a1afbd;
-  cursor: pointer;
-  font-size: 22px;
-  line-height: 1;
-  -webkit-app-region: no-drag;
-}
-.window-close:hover { background: #c42b3a; color: #fff; }
-.window-close:focus-visible,
-.header-tabs button:focus-visible { outline: 2px solid #59c2df; outline-offset: -3px; }
-.app-main { flex: 1; min-height: 0; overflow: auto; padding: 16px; }
-@media (max-width: 720px) {
-  .app-header { min-height: 94px; grid-template-columns: 1fr 48px; }
-  .header-tabs {
-    height: 42px;
-    grid-row: 2;
-    grid-column: 1 / -1;
-    justify-content: center;
-    border-top: 1px solid #202d3d;
-  }
-  .header-tabs button { width: min(112px, 33.333%); }
-  .window-close { grid-column: 2; grid-row: 1; }
-}
+.app-shell{width:100%;height:100vh;display:flex;flex-direction:column;background:#0a121d;color:#dce7ed;font-family:"Segoe UI","Microsoft YaHei UI",sans-serif;font-size:13px}.titlebar{height:48px;display:grid;grid-template-columns:1fr auto 48px;align-items:center;padding-left:15px;border-bottom:1px solid #283747;background:#101a28;-webkit-app-region:drag}.brand{display:flex;align-items:center;gap:9px}.brand-mark{width:27px;height:27px;display:grid;place-items:center;border:1px solid #41839a;border-radius:6px;color:#69c9d7;font-size:10px}.brand strong{color:#f0f6f8;font-size:15px}.protection-state{display:flex;align-items:center;gap:8px;color:#90a5b5;font-size:12px}.protection-state i{width:8px;height:8px;border-radius:50%;background:#22ca98;box-shadow:0 0 0 4px rgba(34,202,152,.11)}.window-close{width:48px;height:48px;padding:0;border:0;background:transparent;color:#a7b6c1;cursor:pointer;font-size:22px;-webkit-app-region:no-drag}.window-close:hover{background:#c42b3a;color:#fff}.primary-nav{height:88px;display:flex;align-items:stretch;justify-content:center;border-bottom:1px solid #283747;background:#111c2a}.primary-nav button{width:132px;display:grid;place-content:center;justify-items:center;gap:7px;border:0;border-bottom:2px solid transparent;background:transparent;color:#91a4b4;cursor:pointer;transition:background .2s ease,color .2s ease,border-color .2s ease}.primary-nav button:hover{background:#152536;color:#dfeaf0}.primary-nav button.active{border-bottom-color:#42c4ce;background:#142332;color:#f0f8fa}.primary-nav i{width:30px;height:30px;display:grid;place-items:center;border:1px solid #36576c;border-radius:50%;color:#5dd0d6;font-size:17px;font-style:normal}.primary-nav span{font-size:12px}.app-main{flex:1;min-height:0;overflow:auto;padding:16px}.window-close:focus-visible,.primary-nav button:focus-visible{outline:2px solid #5bd4dc;outline-offset:-3px}@media(max-width:720px){.primary-nav{height:76px;overflow-x:auto;justify-content:flex-start}.primary-nav button{min-width:104px}.primary-nav i{width:26px;height:26px}.app-main{padding:10px}.protection-state{display:none}}
 </style>

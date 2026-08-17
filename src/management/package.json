@@ -22,6 +22,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p offline-tool-tsconfig.json --noEmit && tsc -p test/tsconfig.json --noEmit && vue-tsc -p web/tsconfig.json --noEmit"
   },
   "devDependencies": {
+    "@types/archiver": "6.0.3",
     "@types/node": "^24.0.0",
     "@types/pg": "^8.21.0",
     "@types/ws": "^8.18.1",
@@ -32,15 +33,18 @@
     "typescript": "^5.9.0",
     "vite": "^8.2.1",
     "vitest": "^4.1.10",
-    "vue-tsc": "^3.3.9"
+    "vue-tsc": "^3.3.9",
+    "ws": "^8.21.3"
   },
   "dependencies": {
     "@fastify/cookie": "^11.1.2",
+    "@fastify/multipart": "9.3.0",
     "@fastify/static": "^10.1.3",
     "@fastify/websocket": "^11.3.0",
     "@lucide/vue": "^1.30.0",
     "@node-rs/argon2": "^2.0.2",
     "@peculiar/x509": "^2.0.0",
+    "archiver": "7.0.1",
     "fastify": "^5.11.3",
     "otplib": "^13.4.1",
     "pg": "^8.22.0",

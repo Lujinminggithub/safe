@@ -6,7 +6,6 @@ import { registerProductHandlers } from './ipc/product_handler_registry'
 import { flushEventPersistence, initializeEventPersistence } from './modules/dlp_events'
 import { parseDeliverySelfCheckArgs, runInstalledDeliverySelfCheck } from './modules/delivery_self_check'
 import { initLogger } from './modules/logger'
-import { initializePolicyStore } from './modules/policy_store'
 import { flushQuarantineCatalog, initializeQuarantineCatalog } from './modules/quarantine_catalog'
 import { getAddon, isAddonLoaded } from './modules/native_loader'
 import { parseSelfCheckArgs, runInstalledProxySelfCheck } from './modules/proxy_self_check'
@@ -14,6 +13,7 @@ import { parseProtectionMaintenanceArgs, runProtectionMaintenance } from './modu
 import { isSystemBrokerMode, startSystemBroker, stopSystemBroker } from './modules/system_broker'
 import { requestBroker } from './modules/broker_client'
 import { SecurityAlertBridge } from './modules/security_alert_bridge'
+import { showDlpTip } from './modules/dlp_tip'
 import { ProductWindowLifecycle } from './modules/product_window_lifecycle'
 import { createTray } from './tray'
 import { createMainWindow } from './window'
@@ -22,6 +22,7 @@ const selfCheckArgs = parseSelfCheckArgs()
 const deliverySelfCheckArgs = parseDeliverySelfCheckArgs()
 const protectionMaintenanceArgs = parseProtectionMaintenanceArgs()
 const systemBrokerMode = isSystemBrokerMode()
+const uiAutostartMode = process.argv.includes('--ui-autostart')
 let productWindowLifecycle: ProductWindowLifecycle<BrowserWindow> | null = null
 
 function installDriverCert(): void {
@@ -45,7 +46,10 @@ function installDriverCert(): void {
   }
 }
 
-async function autoLoadDriver(): Promise<void> {
+const DRIVER_AUTOLOAD_RETRY_DELAY_MS = 5_000
+const DRIVER_AUTOLOAD_MAX_ATTEMPTS = 12
+
+async function autoLoadDriver(attempt = 1): Promise<void> {
   if (!app.isPackaged) {
     return
   }
@@ -66,6 +70,10 @@ async function autoLoadDriver(): Promise<void> {
       console.log(`[AutoLoad] driver loaded${result.alreadyRunning ? ' (already running)' : ''}`)
     } else console.warn('[AutoLoad] driver load failed:', result?.error)
   } catch (error: any) {
+    if (error?.message === 'BROKER_RUNTIME_INITIALIZING' && attempt < DRIVER_AUTOLOAD_MAX_ATTEMPTS) {
+      setTimeout(() => void autoLoadDriver(attempt + 1), DRIVER_AUTOLOAD_RETRY_DELAY_MS)
+      return
+    }
     console.warn('[AutoLoad] driver autoload failed:', error?.message || error)
   }
 }
@@ -131,9 +139,10 @@ if (gotTheLock) {
 
   app.whenReady().then(() => {
     initLogger()
-    initializePolicyStore()
-    initializeQuarantineCatalog()
-    initializeEventPersistence()
+    if (!uiAutostartMode) {
+      initializeQuarantineCatalog()
+      initializeEventPersistence()
+    }
 
     if (systemBrokerMode) {
       void startSystemBroker().catch((error) => {
@@ -174,6 +183,8 @@ if (gotTheLock) {
       createWindow: createMainWindow,
       createAlertBridge: (window) => new SecurityAlertBridge({
         requestEvents: () => requestBroker('agent.events', { limit: 200 }),
+        requestScans: () => requestBroker('malware.scan.tasks'),
+        showNotice: (notice) => showDlpTip(notice),
         getTarget: () => {
           if (window.isDestroyed() || window.webContents.isDestroyed()) return null
           return { send: (channel, alert) => window.webContents.send(channel, alert) }
@@ -193,6 +204,22 @@ if (gotTheLock) {
       },
     })
     productWindowLifecycle.create()
+
+    setTimeout(() => {
+      if (uiAutostartMode) {
+        initializeQuarantineCatalog()
+        initializeEventPersistence()
+      }
+      if (app.isPackaged) {
+        const registration = getAddon()?.client_autostart?.register?.({
+          executablePath: process.execPath,
+          arguments: '--ui-autostart',
+        })
+        if (registration && !registration.success) {
+          console.warn(`[AutoStart] client task registration failed. win32=${registration.win32Error}`)
+        }
+      }
+    }, 0)
 
     app.on('activate', () => {
       productWindowLifecycle?.activate(BrowserWindow.getAllWindows().length > 0)

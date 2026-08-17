@@ -171,3 +171,6 @@ PolicyEngineQueryNetAction(
     _In_ PCWSTR Url,
     _In_ DLP_EVENT_TYPE EventType
 );
+
+BOOLEAN PolicyEngineShouldBlockRemoteAddressV4(_In_ ULONG ProcessId, _In_ UINT32 RemoteAddress);
+BOOLEAN PolicyEngineShouldBlockRemoteAddressV6(_In_ ULONG ProcessId, _In_reads_(16) const UCHAR* RemoteAddress);

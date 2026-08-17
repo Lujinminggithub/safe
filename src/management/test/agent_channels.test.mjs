@@ -5,12 +5,12 @@ import { fileURLToPath } from 'node:url'
 
 import Fastify from 'fastify'
 import websocketPlugin from '@fastify/websocket'
-import { newDb } from 'pg-mem'
 import WebSocket from 'ws'
 
 import { runMigrations } from '../src/database.ts'
 import { DeviceRepository } from '../src/repositories/device_repository.ts'
 import { TaskRepository } from '../src/repositories/task_repository.ts'
+import { newPostgresTestDb } from './pg_mem.ts'
 import { registerAgentEventRoutes } from '../src/routes/agent_events.ts'
 import { registerAgentHealthRoutes } from '../src/routes/agent_health.ts'
 import { registerAgentTaskRoutes } from '../src/routes/agent_tasks.ts'
@@ -23,7 +23,7 @@ const migrationDirectory = join(here, '..', 'src', 'migrations')
 const now = new Date('2026-08-10T01:00:00.000Z')
 
 async function fixture() {
-  const memory = newDb({ autoCreateForeignKeyIndices: true })
+  const memory = newPostgresTestDb()
   const adapter = memory.adapters.createPg()
   const pool = new adapter.Pool()
   await runMigrations(pool, migrationDirectory)

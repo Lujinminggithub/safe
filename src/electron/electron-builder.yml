@@ -1,68 +1,31 @@
 {
   "appId": "com.personalsafer.app",
   "productName": "PersonalSafer",
-  "buildVersion": "1.0.0.1",
-  "artifactName": "PersonalSafer Setup 1.0.0.1.${ext}",
+  "buildVersion": "1.0.0.4",
+  "artifactName": "PersonalSafer Setup 1.0.0.4.${ext}",
   "directories": {
     "output": "../../dist"
   },
   "electronDist": "node_modules/electron/dist",
   "electronVersion": "28.3.3",
+  "npmRebuild": false,
   "files": [
-    "dist-electron/**/*",
-    "dist/**/*"
+    {
+      "from": "upgrade-payload/app",
+      "to": "."
+    }
   ],
   "extraResources": [
     {
-      "from": "build/icon.png",
-      "to": "assets/icon.png"
-    },
-    {
-      "from": "build/icon.ico",
-      "to": "assets/icon.ico"
-    },
-    {
-      "from": "native",
-      "to": "native",
-      "filter": ["**/*.node"]
-    },
-    {
-      "from": "driver",
-      "to": "driver",
-      "filter": ["PersonalSafer.sys", "PersonalSafer.inf", "PersonalSafer-Test.cer"]
-    },
-    {
-      "from": "broker",
-      "to": "broker",
-      "filter": ["PersonalSaferBroker.exe"]
-    },
-    {
-      "from": "dist-electron/main",
-      "to": "broker-runtime",
-      "filter": ["*.js"]
-    },
-    {
-      "from": "build/install-broker-service.ps1",
-      "to": "installer/install-broker-service.ps1"
-    },
-    {
-      "from": "scan-runtime",
-      "to": "scan-runtime"
-    },
-    {
-      "from": "ocr",
-      "to": "ocr",
-      "filter": ["*.traineddata.gz"]
-    },
-    {
-      "from": "pdf-runtime",
-      "to": "pdf-runtime"
+      "from": "upgrade-payload/resources",
+      "to": "."
     }
   ],
   "win": {
     "icon": "build/icon.ico",
     "target": "nsis",
     "requestedExecutionLevel": "requireAdministrator",
+    "signingHashAlgorithms": ["sha256"],
     "signAndEditExecutable": true
   },
   "nsis": {

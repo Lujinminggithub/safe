@@ -863,6 +863,51 @@ Napi::Object JsSection(Napi::Env env, const Section<T>& section, Mapper mapper) 
     return result;
 }
 
+bool IncludeRecoveryBlobs(const Napi::CallbackInfo& info) {
+    bool includeRecoveryBlobs = true;
+    if (info.Length() > 0 && info[0].IsObject()) {
+        Napi::Object options = info[0].As<Napi::Object>();
+        if (options.Has("includeRecoveryBlobs")) {
+            includeRecoveryBlobs = options.Get("includeRecoveryBlobs").ToBoolean();
+        }
+    }
+    return includeRecoveryBlobs;
+}
+
+Napi::Object JsSnapshot(Napi::Env env, const Snapshot& snapshot) {
+    Napi::Object result = Napi::Object::New(env);
+    result.Set("tasks", JsSection(env, snapshot.tasks, [env](const TaskItem& item) {
+        Napi::Object value = Napi::Object::New(env);
+        value.Set("id", JsString(env, item.id)); value.Set("action", JsString(env, item.action));
+        value.Set("author", JsString(env, item.author)); value.Set("principal", JsString(env, item.principal));
+        value.Set("trigger", JsString(env, item.trigger)); value.Set("hidden", item.hidden);
+        value.Set("xmlHash", JsString(env, item.xmlHash)); return value;
+    }));
+    result.Set("wmi", JsSection(env, snapshot.wmi, [env](const WmiItem& item) {
+        Napi::Object value = Napi::Object::New(env);
+        value.Set("id", JsString(env, item.id)); value.Set("filterId", JsString(env, item.filterId));
+        value.Set("consumerId", JsString(env, item.consumerId)); value.Set("bindingId", JsString(env, item.bindingId));
+        value.Set("query", JsString(env, item.query)); return value;
+    }));
+    result.Set("accounts", JsSection(env, snapshot.accounts, [env](const AccountItem& item) {
+        Napi::Object value = Napi::Object::New(env);
+        value.Set("id", JsString(env, item.id)); value.Set("name", JsString(env, item.name));
+        value.Set("enabled", item.enabled); value.Set("administrator", item.administrator);
+        value.Set("remoteDesktopUser", item.remoteDesktopUser);
+        value.Set("authenticationPackagesHash", JsString(env, item.authenticationPackagesHash)); return value;
+    }));
+    result.Set("persistence", JsSection(env, snapshot.persistence, [env](const PersistenceItem& item) {
+        Napi::Object value = Napi::Object::New(env);
+        value.Set("id", JsString(env, item.id)); value.Set("family", JsString(env, item.family));
+        value.Set("digest", JsString(env, item.digest));
+        if (!item.recoveryBlob.empty()) value.Set("recoveryBlob", Base64(item.recoveryBlob));
+        if (!item.aclDigest.empty()) value.Set("aclDigest", JsString(env, item.aclDigest));
+        value.Set("originalType", JsString(env, item.originalType));
+        return value;
+    }));
+    return result;
+}
+
 class SnapshotWorker final : public Napi::AsyncWorker {
 public:
     SnapshotWorker(Napi::Env env, bool includeRecoveryBlobs)
@@ -870,38 +915,7 @@ public:
     Napi::Promise Promise() const { return deferred_.Promise(); }
     void Execute() override { Capture(snapshot_, includeRecoveryBlobs_); }
     void OnOK() override {
-        Napi::Env env = Env();
-        Napi::Object result = Napi::Object::New(env);
-        result.Set("tasks", JsSection(env, snapshot_.tasks, [env](const TaskItem& item) {
-            Napi::Object value = Napi::Object::New(env);
-            value.Set("id", JsString(env, item.id)); value.Set("action", JsString(env, item.action));
-            value.Set("author", JsString(env, item.author)); value.Set("principal", JsString(env, item.principal));
-            value.Set("trigger", JsString(env, item.trigger)); value.Set("hidden", item.hidden);
-            value.Set("xmlHash", JsString(env, item.xmlHash)); return value;
-        }));
-        result.Set("wmi", JsSection(env, snapshot_.wmi, [env](const WmiItem& item) {
-            Napi::Object value = Napi::Object::New(env);
-            value.Set("id", JsString(env, item.id)); value.Set("filterId", JsString(env, item.filterId));
-            value.Set("consumerId", JsString(env, item.consumerId)); value.Set("bindingId", JsString(env, item.bindingId));
-            value.Set("query", JsString(env, item.query)); return value;
-        }));
-        result.Set("accounts", JsSection(env, snapshot_.accounts, [env](const AccountItem& item) {
-            Napi::Object value = Napi::Object::New(env);
-            value.Set("id", JsString(env, item.id)); value.Set("name", JsString(env, item.name));
-            value.Set("enabled", item.enabled); value.Set("administrator", item.administrator);
-            value.Set("remoteDesktopUser", item.remoteDesktopUser);
-            value.Set("authenticationPackagesHash", JsString(env, item.authenticationPackagesHash)); return value;
-        }));
-        result.Set("persistence", JsSection(env, snapshot_.persistence, [env](const PersistenceItem& item) {
-            Napi::Object value = Napi::Object::New(env);
-            value.Set("id", JsString(env, item.id)); value.Set("family", JsString(env, item.family));
-            value.Set("digest", JsString(env, item.digest));
-            if (!item.recoveryBlob.empty()) value.Set("recoveryBlob", Base64(item.recoveryBlob));
-            if (!item.aclDigest.empty()) value.Set("aclDigest", JsString(env, item.aclDigest));
-            value.Set("originalType", JsString(env, item.originalType));
-            return value;
-        }));
-        deferred_.Resolve(result);
+        deferred_.Resolve(JsSnapshot(Env(), snapshot_));
     }
     void OnError(const Napi::Error& error) override { deferred_.Reject(error.Value()); }
 private:
@@ -911,15 +925,16 @@ private:
 };
 
 Napi::Value CaptureSnapshot(const Napi::CallbackInfo& info) {
-    bool includeRecoveryBlobs = true;
-    if (info.Length() > 0 && info[0].IsObject()) {
-        Napi::Object options = info[0].As<Napi::Object>();
-        if (options.Has("includeRecoveryBlobs")) includeRecoveryBlobs = options.Get("includeRecoveryBlobs").ToBoolean();
-    }
-    auto* worker = new SnapshotWorker(info.Env(), includeRecoveryBlobs);
+    auto* worker = new SnapshotWorker(info.Env(), IncludeRecoveryBlobs(info));
     Napi::Promise promise = worker->Promise();
     worker->Queue();
     return promise;
+}
+
+Napi::Value CaptureSnapshotSync(const Napi::CallbackInfo& info) {
+    Snapshot snapshot;
+    Capture(snapshot, IncludeRecoveryBlobs(info));
+    return JsSnapshot(info.Env(), snapshot);
 }
 
 Napi::Value SealBaselineKey(const Napi::CallbackInfo& info) {
@@ -963,6 +978,7 @@ Napi::Value UnsealBaselineKey(const Napi::CallbackInfo& info) {
 
 Napi::Object InitEdrLocalSensorAddon(Napi::Env env, Napi::Object exports) {
     exports.Set("captureSnapshot", Napi::Function::New(env, CaptureSnapshot));
+    exports.Set("captureSnapshotSync", Napi::Function::New(env, CaptureSnapshotSync));
     exports.Set("sealBaselineKey", Napi::Function::New(env, SealBaselineKey));
     exports.Set("unsealBaselineKey", Napi::Function::New(env, UnsealBaselineKey));
     return exports;

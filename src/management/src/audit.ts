@@ -1,5 +1,9 @@
 import type { Pool } from 'pg'
 
+interface AuditQueryable {
+  query<T = Record<string, unknown>>(sql: string, values?: unknown[]): Promise<{ rows: T[] }>
+}
+
 export interface AuditInput {
   actorId: string | null
   action: string
@@ -20,9 +24,9 @@ function boundedText(value: string | null, maximum: number, code: string, requir
 }
 
 export class AuditRepository {
-  private readonly pool: Pool
+  private readonly pool: AuditQueryable
 
-  constructor(pool: Pool) {
+  constructor(pool: Pool | AuditQueryable) {
     this.pool = pool
   }
 

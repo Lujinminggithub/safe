@@ -118,10 +118,10 @@ typedef struct _PS_EVENT_WAIT_REQUEST {
     ULONG ReadyMask;
 } PS_EVENT_WAIT_REQUEST, *PPS_EVENT_WAIT_REQUEST;
 
-#define PS_POLICY_DATA_CAPACITY 24576
+#define PS_POLICY_DATA_CAPACITY 32768
 #define PS_POLICY_PROTOCOL_MAGIC 0x4C505350UL
 #define PS_POLICY_PROTOCOL_MAJOR 1
-#define PS_POLICY_PROTOCOL_MINOR 2
+#define PS_POLICY_PROTOCOL_MINOR 3
 
 typedef struct _POLICY_COMMAND {
     ULONG Magic;
@@ -252,7 +252,7 @@ typedef struct _PS_PROTECT_STATUS {
 #define PS_MAX_BLOCK_PROC   16
 #define PS_MAX_ALLOW_PROC   16
 #define PS_MAX_BLOCK_PORT   32
-#define PS_MAX_BLOCK_DOMAIN 8
+#define PS_MAX_BLOCK_DOMAIN 64
 #define PS_MAX_BLOCK_URL    4
 #define PS_MAX_BLOCK_FTP_CMD 8
 #define PS_MAX_BLOCK_FTP_PATH 8
@@ -282,6 +282,14 @@ typedef struct _PS_PROTECT_STATUS {
 #define PS_MAX_CLOUD_PROCESS 8
 #define PS_MAX_SYNC_DIRECTORY 4
 #define PS_SYNC_DIRECTORY_LEN 128
+#define PS_MAX_BLOCK_IP_PREFIX 128
+
+typedef struct _PS_IP_PREFIX {
+    UCHAR AddressFamily;
+    UCHAR PrefixLength;
+    USHORT Reserved;
+    UCHAR Address[16];
+} PS_IP_PREFIX, *PPS_IP_PREFIX;
 
 typedef struct _PS_POLICY_DATA {
     ULONG  FileFilterEnabled;
@@ -359,6 +367,9 @@ typedef struct _PS_POLICY_DATA {
     ULONG  EdrTamperAction;
     ULONG  EdrDriverLoadAction;
     ULONG  EdrRecoveryInhibitionAction;
+    ULONG  BlockedIpPrefixCount;
+    PS_IP_PREFIX BlockedIpPrefixes[PS_MAX_BLOCK_IP_PREFIX];
+    ULONG  QuicFallbackBlock;
 } PS_POLICY_DATA, *PPS_POLICY_DATA;
 
 C_ASSERT(sizeof(PS_POLICY_DATA) <= PS_POLICY_DATA_CAPACITY);

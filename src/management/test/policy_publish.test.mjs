@@ -5,8 +5,6 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import Fastify from 'fastify'
-import { newDb } from 'pg-mem'
-
 import { runMigrations } from '../src/database.ts'
 import { canonicalJson } from '../src/policy/canonical_json.ts'
 import { compilePolicyEnvelope } from '../src/policy/policy_compiler.ts'
@@ -15,6 +13,7 @@ import { PolicyService } from '../src/policy/policy_service.ts'
 import { PolicySigner } from '../src/policy/policy_signer.ts'
 import { PolicyRepository } from '../src/repositories/policy_repository.ts'
 import { registerAgentPolicyRoutes } from '../src/routes/agent_policy.ts'
+import { newPostgresTestDb } from './pg_mem.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const migrationDirectory = join(here, '..', 'src', 'migrations')
@@ -53,7 +52,7 @@ const form = {
 }
 
 async function fixture() {
-  const memory = newDb({ autoCreateForeignKeyIndices: true })
+  const memory = newPostgresTestDb()
   const adapter = memory.adapters.createPg()
   const pool = new adapter.Pool()
   await runMigrations(pool, migrationDirectory)

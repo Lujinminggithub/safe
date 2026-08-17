@@ -1,3 +1,5 @@
+import { isAbsolute } from 'node:path'
+
 export interface ManagementConfig {
   host: string
   port: number
@@ -17,6 +19,8 @@ export interface ManagementConfig {
   uninstallSigningKeyPath: string
   edrRulePackPath: string
   migrationDirectoryPath: string
+  clientReleaseStoragePath: string
+  clientReleaseTempTtlMs: number
 }
 
 type Environment = Record<string, string | undefined>
@@ -50,6 +54,21 @@ function pathValue(value: string | undefined, fallback: string, code: string): s
   const result = value?.trim() || fallback
   if (result.length < 1 || result.length > 4096 || /[\u0000-\u001f\u007f]/u.test(result)) throw new Error(code)
   return result
+}
+
+function requiredAbsolutePath(value: string | undefined, requiredCode: string, invalidCode: string): string {
+  if (value === undefined || value.trim() === '') throw new Error(requiredCode)
+  const result = pathValue(value, '', invalidCode)
+  if (!isAbsolute(result) || (process.platform === 'win32' && !/^(?:[A-Za-z]:[\\/]|\\\\)/u.test(result))) {
+    throw new Error(invalidCode)
+  }
+  return result
+}
+
+function positiveInteger(value: string | undefined, fallback: number, code: string): number {
+  const parsed = value === undefined ? fallback : Number(value)
+  if (!Number.isSafeInteger(parsed) || parsed < 1) throw new Error(code)
+  return parsed
 }
 
 export function loadConfig(environment: Environment = process.env): ManagementConfig {
@@ -93,5 +112,9 @@ export function loadConfig(environment: Environment = process.env): ManagementCo
       'CONFIG_EDR_RULE_PACK_PATH_INVALID'),
     migrationDirectoryPath: pathValue(environment.PS_MIGRATION_DIR, '/opt/personalsafer/migrations',
       'CONFIG_MIGRATION_PATH_INVALID'),
+    clientReleaseStoragePath: requiredAbsolutePath(environment.PS_CLIENT_RELEASE_STORAGE_PATH,
+      'CONFIG_CLIENT_RELEASE_STORAGE_PATH_REQUIRED', 'CONFIG_CLIENT_RELEASE_STORAGE_PATH_INVALID'),
+    clientReleaseTempTtlMs: positiveInteger(environment.PS_CLIENT_RELEASE_TEMP_TTL_MS, 24 * 60 * 60 * 1000,
+      'CONFIG_CLIENT_RELEASE_TEMP_TTL_INVALID'),
   }
 }

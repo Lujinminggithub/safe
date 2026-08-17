@@ -128,6 +128,14 @@ async function main() {
     assert(runtimeText.includes('ingestLocalObservation'), 'runtime does not accept local sensor observations')
     assert(brokerText.includes('edrLocalSensors.start'), 'broker does not start local sensors')
     assert(brokerText.includes('edrLocalSensors?.stop'), 'broker does not stop local sensors')
+    assert(brokerText.includes("from './edr_local_sensor_process'"),
+      'packaged broker does not import the isolated local sensor process')
+    assert(brokerText.includes('new EdrLocalSensorProcess'),
+      'packaged broker still captures local sensor snapshots in the service process')
+    assert(/packaged[\s\S]*localSensorProcess[\s\S]*capture/.test(brokerText),
+      'packaged broker does not route snapshots through the isolated worker')
+    assert(brokerText.includes("join(runtimeResourcesPath(), 'broker-runtime', 'broker_entry.js')"),
+      'local sensor worker entry is not bound to the trusted packaged resource path')
     assert(brokerText.includes('Signed baseline initialization failed without stopping the broker'),
       'corrupt DPAPI baseline material can still prevent broker startup')
     assert(sensorText.includes('MAX_PERSISTENCE_ITEMS = 65_536'),

@@ -13,6 +13,7 @@ import {
   MANAGEMENT_BYPASS_FIELDS,
   MANAGEMENT_CONNECTION_FIELDS,
   MANAGEMENT_ENDPOINT_FIELDS,
+  MANAGEMENT_MIGRATION_FIELDS,
   MANAGEMENT_TLS_FIELDS,
   RESPONSE_DEFAULT_FIELDS,
   RESPONSE_RULE_FIELDS,
@@ -42,6 +43,7 @@ const PROTECTION_FIELDS = [
   'blockedDomains', 'blockedUrls', 'blockedFtpCommands', 'blockedFtpPaths', 'blockedFtpContentPatterns',
   'blockedHttpHeaders', 'blockedHttpTrailers', 'blockedHttpBodyPatterns', 'blockedJsonKeys',
   'blockedJsonPaths', 'blockedJsonValues',
+  'malwareProtection', 'webProtection',
 ] as const
 const ENDPOINT_CONTROL_FIELDS = ['usb', 'print', 'clipboard', 'screenshot', 'registry'] as const
 const USB_FIELDS = ['enabled', 'blockUnlisted', 'allowedInstanceIds', 'allowedVidPids', 'allowedSerialNumbers'] as const
@@ -55,6 +57,18 @@ const APPLICATION_CONTROL_FIELDS = [
   'syncDirectories', 'autoDiscoverSyncDirectories', 'imNetworkFallbackBlock', 'cloudNetworkFallbackBlock',
 ] as const
 const HTTPS_INSPECTION_FIELDS = ['compatibilityMode', 'bypassDomains', 'bypassProcessNames'] as const
+const MALWARE_PROTECTION_FIELDS = ['enabled', 'realTime', 'quickScan', 'fullScan', 'incrementalScan', 'engine', 'schedules', 'resourceBudget'] as const
+const MALWARE_REALTIME_FIELDS = ['enabled', 'failureMode', 'timeoutMs', 'maxFileBytes'] as const
+const MALWARE_QUICK_SCAN_FIELDS = ['enabled', 'paths'] as const
+const MALWARE_TOGGLE_FIELDS = ['enabled'] as const
+const MALWARE_ENGINE_FIELDS = ['providers', 'oemProviderId', 'oemRequired', 'yaraX', 'clamAv'] as const
+const MALWARE_YARA_X_FIELDS = ['executablePath', 'executableSha256', 'maxFileBytes'] as const
+const MALWARE_CLAMAV_FIELDS = [
+  'scannerPath', 'scannerSha256', 'updaterPath', 'updaterSha256', 'signaturesVersion', 'maxFileBytes',
+] as const
+const MALWARE_SCHEDULE_FIELDS = ['id', 'enabled', 'type', 'intervalMinutes', 'startMinuteOfDay'] as const
+const MALWARE_RESOURCE_FIELDS = ['maxCpuPercent', 'maxIoMiBPerSecond', 'maxConcurrency', 'pauseOnBattery'] as const
+const WEB_PROTECTION_FIELDS = ['enabled', 'blockedDomains', 'blockedIpPrefixes', 'reputationVersion', 'reputationExpiresAtMs', 'quicMode'] as const
 const FILE_ACTION_FIELDS = ['create', 'write', 'read', 'delete', 'rename', 'vmwareInbound'] as const
 const NETWORK_ACTION_FIELDS = ['http', 'https', 'ftp'] as const
 const FILE_CONTENT_INSPECTION_FIELDS = [
@@ -141,6 +155,20 @@ function assertProtectionSchema(policy: Record<string, unknown>): void {
 
   assertKnownFields(policy.applicationControl, APPLICATION_CONTROL_FIELDS, 'applicationControl', code)
   assertKnownFields(policy.httpsInspection, HTTPS_INSPECTION_FIELDS, 'httpsInspection', code)
+  const malware = record(policy.malwareProtection)
+  assertKnownFields(malware, MALWARE_PROTECTION_FIELDS, 'malwareProtection', code)
+  assertKnownFields(malware?.realTime, MALWARE_REALTIME_FIELDS, 'malwareProtection.realTime', code)
+  assertKnownFields(malware?.quickScan, MALWARE_QUICK_SCAN_FIELDS, 'malwareProtection.quickScan', code)
+  assertKnownFields(malware?.fullScan, MALWARE_TOGGLE_FIELDS, 'malwareProtection.fullScan', code)
+  assertKnownFields(malware?.incrementalScan, MALWARE_TOGGLE_FIELDS, 'malwareProtection.incrementalScan', code)
+  assertKnownFields(malware?.engine, MALWARE_ENGINE_FIELDS, 'malwareProtection.engine', code)
+  assertKnownFields(record(malware?.engine)?.yaraX, MALWARE_YARA_X_FIELDS, 'malwareProtection.engine.yaraX', code)
+  assertKnownFields(record(malware?.engine)?.clamAv, MALWARE_CLAMAV_FIELDS, 'malwareProtection.engine.clamAv', code)
+  assertKnownFields(malware?.resourceBudget, MALWARE_RESOURCE_FIELDS, 'malwareProtection.resourceBudget', code)
+  arrayItems(malware?.schedules, (item, index) => {
+    assertKnownFields(item, MALWARE_SCHEDULE_FIELDS, `malwareProtection.schedules[${index}]`, code)
+  })
+  assertKnownFields(policy.webProtection, WEB_PROTECTION_FIELDS, 'webProtection', code)
   assertKnownFields(policy.fileActions, FILE_ACTION_FIELDS, 'fileActions', code)
   assertKnownFields(policy.networkActions, NETWORK_ACTION_FIELDS, 'networkActions', code)
 
@@ -239,6 +267,7 @@ function projectManagementPolicy(source: ManagedManagementPolicy): ManagedManage
   const tls = ownDataValue<ManagedManagementPolicy['tls']>(source, 'tls')
   const connection = ownDataValue<ManagedManagementPolicy['connection']>(source, 'connection')
   const bypass = ownDataValue<ManagedManagementPolicy['bypass']>(source, 'bypass')
+  const migration = ownDataValue<ManagedManagementPolicy['migration']>(source, 'migration')
   if (endpoints !== undefined) {
     projection.endpoints = endpoints.map((endpoint) =>
       projectOwnDataFields(endpoint, MANAGEMENT_ENDPOINT_FIELDS))
@@ -248,6 +277,7 @@ function projectManagementPolicy(source: ManagedManagementPolicy): ManagedManage
     projection.connection = projectOwnDataFields(connection, MANAGEMENT_CONNECTION_FIELDS)
   }
   if (bypass !== undefined) projection.bypass = projectOwnDataFields(bypass, MANAGEMENT_BYPASS_FIELDS)
+  if (migration !== undefined) projection.migration = projectOwnDataFields(migration, MANAGEMENT_MIGRATION_FIELDS)
   return projection as ManagedManagementPolicy
 }
 

@@ -1,31 +1,36 @@
 const { strict: assert } = require('node:assert')
-const { mkdtempSync, rmSync } = require('node:fs')
+const { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs')
 const { tmpdir } = require('node:os')
 const { join, resolve } = require('node:path')
-const { spawnSync } = require('node:child_process')
 const { createCompiledModuleResolver } = require('./lib/compiled-module-path')
 
 const root = resolve(__dirname, '..')
 const electronRoot = join(root, 'src', 'electron')
 const outputRoot = mkdtempSync(join(tmpdir(), 'personalsafer-window-lifecycle-'))
-const compiler = join(electronRoot, 'node_modules', 'typescript', 'bin', 'tsc')
+const typescript = require(require.resolve('typescript', {
+  paths: [electronRoot, join(root, 'src', 'management')],
+}))
 const compiledModule = createCompiledModuleResolver(outputRoot, electronRoot)
 
 function compileModules() {
-  const result = spawnSync(process.execPath, [
-    compiler,
-    join(electronRoot, 'main', 'modules', 'product_window_lifecycle.ts'),
-    join(electronRoot, 'main', 'modules', 'security_alert_bridge.ts'),
-    '--outDir', outputRoot,
-    '--module', 'commonjs',
-    '--target', 'ES2022',
-    '--moduleResolution', 'node',
-    '--rootDir', electronRoot,
-    '--esModuleInterop',
-    '--skipLibCheck',
-    '--strict',
-  ], { cwd: electronRoot, encoding: 'utf8' })
-  if (result.status !== 0) throw new Error(result.stdout || result.stderr || 'window lifecycle compilation failed')
+  for (const relativePath of [
+    join('main', 'modules', 'product_window_lifecycle.ts'),
+    join('main', 'modules', 'security_alert_bridge.ts'),
+    join('shared', 'user_visible_text.ts'),
+    join('shared', 'edr_capabilities.ts'),
+  ]) {
+    const sourcePath = join(electronRoot, relativePath)
+    const outputPath = join(outputRoot, relativePath.replace(/\.ts$/u, '.js'))
+    mkdirSync(join(outputPath, '..'), { recursive: true })
+    const result = typescript.transpileModule(readFileSync(sourcePath, 'utf8'), {
+      compilerOptions: { module: typescript.ModuleKind.CommonJS, target: typescript.ScriptTarget.ES2022 },
+      fileName: sourcePath,
+      reportDiagnostics: true,
+    })
+    const errors = (result.diagnostics || []).filter((diagnostic) => diagnostic.category === typescript.DiagnosticCategory.Error)
+    if (errors.length) throw new Error(typescript.formatDiagnostics(errors, { getCanonicalFileName: String, getCurrentDirectory: () => electronRoot, getNewLine: () => '\n' }))
+    writeFileSync(outputPath, result.outputText)
+  }
 }
 
 function event(id) {
@@ -135,6 +140,7 @@ async function main() {
 
   assert.equal(lifecycle.activate(true), null, 'activate created a duplicate while a window exists')
   lifecycle.quit()
+  assert.equal(second._isQuitting, true, 'trusted lifecycle quit did not mark the window as quitting')
   assert.equal(bridges[1].stopCount, 1, 'quit did not stop the current bridge')
   await bridges[1].pollNow()
   assert.equal(second.sent.length, 1, 'bridge sent an event after quit')

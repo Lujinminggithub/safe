@@ -4,8 +4,6 @@ import { dirname, join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { newDb } from 'pg-mem'
-
 import {
   ensureBootstrapAdmin,
   type BootstrapAdminClient,
@@ -13,12 +11,13 @@ import {
 } from '../src/auth/bootstrap_admin.ts'
 import { hashBootstrapPassword, hashPassword, verifyPassword } from '../src/auth/passwords.ts'
 import { runMigrations } from '../src/database.ts'
+import { newPostgresTestDb } from './pg_mem.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const migrationDirectory = join(here, '..', 'src', 'migrations')
 
 async function createDatabase(t: TestContext) {
-  const memory = newDb({ autoCreateForeignKeyIndices: true })
+  const memory = newPostgresTestDb()
   const adapter = memory.adapters.createPg()
   const pool = new adapter.Pool()
   t.after(() => pool.end())
@@ -63,7 +62,7 @@ test('bootstrap creates one admin with mandatory setup and never overwrites it',
   assert.equal(user.role, 'system_admin')
   assert.equal(await verifyPassword(user.password_hash, 'admin123'), true)
   assert.equal(user.must_change_password, true)
-  assert.equal(user.must_enroll_totp, true)
+  assert.equal(user.must_enroll_totp, false)
 
   const changedHash = await hashPassword('Changed administrator password 2026!')
   await pool.query(`
@@ -290,7 +289,7 @@ test('bootstrap rolls back an insert failure, preserves it, and releases the cli
     'begin',
     'lock table admin_users in share row exclusive mode',
     'select exists(select 1 from admin_users) as present',
-    'insert into admin_users( id, username, password_hash, role, must_change_password, must_enroll_totp ) values($1, \'admin\', $2, \'system_admin\', true, true) on conflict (username) do nothing',
+    'insert into admin_users( id, username, password_hash, role, must_change_password, must_enroll_totp ) values($1, \'admin\', $2, \'system_admin\', true, false) on conflict (username) do nothing',
     'rollback',
   ])
   assert.deepEqual(releaseReasons, [undefined])

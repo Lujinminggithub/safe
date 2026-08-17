@@ -1,7 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, normalize } from 'node:path'
+import { isIP } from 'node:net'
 import { getDefaultPolicy } from './mock_data'
-import { runtimePath } from './runtime'
+import { isPackagedRuntime, runtimePath } from './runtime'
 import { normalizeUnifiedPolicyRules, validateUnifiedPolicyRules } from './policy_matrix'
 
 type RuleLimit = { maxItems: number; maxChars: number; label: string }
@@ -24,9 +25,14 @@ const STRING_RULE_LIMITS: Record<string, RuleLimit> = {
 }
 
 let activePolicy: any = null
+const POLICY_DOCUMENT_VERSION = 2
 
 function getPolicyDirectory(): string {
-  return process.env.PS_POLICY_STORAGE_ROOT || join(runtimePath('userData'), 'config')
+  if (process.env.PS_POLICY_STORAGE_ROOT) return process.env.PS_POLICY_STORAGE_ROOT
+  if (isPackagedRuntime() && process.env.PS_SYSTEM_BROKER !== '1') {
+    throw new Error('POLICY_STORE_REQUIRES_SYSTEM_BROKER')
+  }
+  return join(runtimePath('userData'), 'config')
 }
 
 function getPolicyPath(): string {
@@ -145,6 +151,73 @@ export function normalizePolicy(policy: any): any {
       bypassDomains: stringArray(source.httpsInspection?.bypassDomains).slice(0, 256),
       bypassProcessNames: stringArray(source.httpsInspection?.bypassProcessNames).slice(0, 256),
     },
+    malwareProtection: {
+      enabled: source.malwareProtection?.enabled !== false,
+      realTime: {
+        enabled: source.malwareProtection?.realTime?.enabled !== false,
+        failureMode: source.malwareProtection?.realTime?.failureMode === 'open' ? 'open' : 'closed',
+        timeoutMs: Math.min(Math.max(Number(source.malwareProtection?.realTime?.timeoutMs) || 5000, 100), 60_000),
+        maxFileBytes: Math.min(Math.max(Number(source.malwareProtection?.realTime?.maxFileBytes) || 128 * 1024 * 1024, 4096), 1024 * 1024 * 1024),
+      },
+      quickScan: {
+        enabled: source.malwareProtection?.quickScan?.enabled !== false,
+        paths: stringArray(source.malwareProtection?.quickScan?.paths).filter(isAbsolute).slice(0, 64),
+      },
+      fullScan: { enabled: source.malwareProtection?.fullScan?.enabled !== false },
+      incrementalScan: { enabled: source.malwareProtection?.incrementalScan?.enabled !== false },
+      engine: {
+        providers: stringArray(source.malwareProtection?.engine?.providers ?? ['clamav', 'yara_x'])
+          .filter((value) => ['amsi', 'defender', 'yara_x', 'clamav', 'oem'].includes(value)).slice(0, 5),
+        oemProviderId: String(source.malwareProtection?.engine?.oemProviderId || '').trim().slice(0, 128),
+        oemRequired: source.malwareProtection?.engine?.oemRequired === true,
+        yaraX: {
+          executablePath: isAbsolute(String(source.malwareProtection?.engine?.yaraX?.executablePath || ''))
+            ? normalize(String(source.malwareProtection.engine.yaraX.executablePath)).slice(0, 1024)
+            : '',
+          executableSha256: /^[a-f0-9]{64}$/i.test(String(source.malwareProtection?.engine?.yaraX?.executableSha256 || ''))
+            ? String(source.malwareProtection.engine.yaraX.executableSha256).toLowerCase()
+            : '',
+          maxFileBytes: Math.min(Math.max(Number(source.malwareProtection?.engine?.yaraX?.maxFileBytes) ||
+            Number(source.malwareProtection?.realTime?.maxFileBytes) || 128 * 1024 * 1024, 4096), 1024 * 1024 * 1024),
+        },
+        clamAv: {
+          scannerPath: isAbsolute(String(source.malwareProtection?.engine?.clamAv?.scannerPath || ''))
+            ? normalize(String(source.malwareProtection.engine.clamAv.scannerPath)).slice(0, 1024) : '',
+          scannerSha256: /^[a-f0-9]{64}$/i.test(String(source.malwareProtection?.engine?.clamAv?.scannerSha256 || ''))
+            ? String(source.malwareProtection.engine.clamAv.scannerSha256).toLowerCase() : '',
+          updaterPath: isAbsolute(String(source.malwareProtection?.engine?.clamAv?.updaterPath || ''))
+            ? normalize(String(source.malwareProtection.engine.clamAv.updaterPath)).slice(0, 1024) : '',
+          updaterSha256: /^[a-f0-9]{64}$/i.test(String(source.malwareProtection?.engine?.clamAv?.updaterSha256 || ''))
+            ? String(source.malwareProtection.engine.clamAv.updaterSha256).toLowerCase() : '',
+          signaturesVersion: String(source.malwareProtection?.engine?.clamAv?.signaturesVersion || '').trim().slice(0, 128),
+          maxFileBytes: Math.min(Math.max(Number(source.malwareProtection?.engine?.clamAv?.maxFileBytes) ||
+            Number(source.malwareProtection?.realTime?.maxFileBytes) || 128 * 1024 * 1024, 4096), 1024 * 1024 * 1024),
+        },
+      },
+      schedules: Array.isArray(source.malwareProtection?.schedules)
+        ? source.malwareProtection.schedules.slice(0, 32).map((item: any, index: number) => ({
+          id: String(item?.id || `schedule-${index + 1}`).slice(0, 128),
+          enabled: item?.enabled !== false,
+          type: ['quick', 'custom', 'full', 'incremental'].includes(item?.type) ? item.type : 'quick',
+          intervalMinutes: Math.min(Math.max(Number(item?.intervalMinutes) || 1440, 15), 525600),
+          startMinuteOfDay: Math.min(Math.max(Number(item?.startMinuteOfDay) || 0, 0), 1439),
+        })) : [],
+      resourceBudget: {
+        maxCpuPercent: Math.min(Math.max(Number(source.malwareProtection?.resourceBudget?.maxCpuPercent) || 30, 5), 90),
+        maxIoMiBPerSecond: Math.min(Math.max(Number(source.malwareProtection?.resourceBudget?.maxIoMiBPerSecond) || 40, 1), 1024),
+        maxConcurrency: Math.min(Math.max(Number(source.malwareProtection?.resourceBudget?.maxConcurrency) || 2, 1), 8),
+        pauseOnBattery: source.malwareProtection?.resourceBudget?.pauseOnBattery !== false,
+      },
+    },
+    webProtection: {
+      enabled: source.webProtection?.enabled !== false,
+      blockedDomains: stringArray(source.webProtection?.blockedDomains)
+        .map((value) => value.toLowerCase().replace(/^\.+|\.+$/g, '')).filter(Boolean).slice(0, 64),
+      blockedIpPrefixes: stringArray(source.webProtection?.blockedIpPrefixes).slice(0, 128),
+      reputationVersion: String(source.webProtection?.reputationVersion || '').trim().slice(0, 128),
+      reputationExpiresAtMs: Math.max(0, Number(source.webProtection?.reputationExpiresAtMs) || 0),
+      quicMode: source.webProtection?.quicMode === 'allow' ? 'allow' : 'block_when_inspection_required',
+    },
     fileActions: { ...defaults.fileActions, ...(source.fileActions || {}) },
     networkActions: { ...defaults.networkActions, ...(source.networkActions || {}) },
     blockedPorts: Array.isArray(source.blockedPorts)
@@ -237,7 +310,7 @@ export function toEdrRuntimePolicy(policy: any): any {
   const projected = {
     ...normalized,
     fileFilterEnabled: false,
-    networkFilterEnabled: false,
+    networkFilterEnabled: normalized.webProtection.enabled,
     auditEnabled: false,
     unifiedRules: [],
     endpointControls: disabledEndpointControls,
@@ -268,6 +341,7 @@ export function toEdrRuntimePolicy(policy: any): any {
     },
   }
   for (const field of emptyRuleFields) projected[field] = []
+  projected.blockedDomains = normalized.webProtection.enabled ? normalized.webProtection.blockedDomains : []
   return projected
 }
 
@@ -302,6 +376,15 @@ export function validatePolicy(policy: any): string[] {
   }
   for (const label of normalized.fileContentInspection.labels) {
     if (label.patterns.length === 0) errors.push(`Classification label has no patterns: ${label.id}`)
+  }
+  for (const prefix of normalized.webProtection.blockedIpPrefixes) {
+    const match = /^(.+?)(?:\/(\d{1,3}))?$/.exec(prefix)
+    const family = match ? isIP(match[1]) : 0
+    const bits = family === 4 ? 32 : family === 6 ? 128 : -1
+    const length = match?.[2] === undefined ? bits : Number(match[2])
+    if (bits < 0 || !Number.isInteger(length) || length < 0 || length > bits) {
+      errors.push(`Invalid web protection IP prefix: ${prefix}`)
+    }
   }
 
   for (const name of fileActionNames) {
@@ -345,22 +428,41 @@ function writePolicy(policy: any): void {
   mkdirSync(getPolicyDirectory(), { recursive: true })
   const path = getPolicyPath()
   const temporaryPath = `${path}.tmp`
-  writeFileSync(temporaryPath, JSON.stringify({ version: 1, policy, updatedAt: new Date().toISOString() }, null, 2), 'utf8')
+  writeFileSync(temporaryPath, JSON.stringify({ version: POLICY_DOCUMENT_VERSION, policy, updatedAt: new Date().toISOString() }, null, 2), 'utf8')
   renameSync(temporaryPath, path)
 }
 
 export function initializePolicyStore(): any {
   if (activePolicy) return activePolicy
   let loaded: any = null
+  let loadedVersion = 0
   if (existsSync(getPolicyPath())) {
     try {
       const document = JSON.parse(readFileSync(getPolicyPath(), 'utf8'))
-      if (document?.version === 1 && document.policy) loaded = document.policy
+      if ([1, POLICY_DOCUMENT_VERSION].includes(document?.version) && document.policy) {
+        loaded = document.policy
+        loadedVersion = document.version
+      }
     } catch {
       try {
         renameSync(getPolicyPath(), `${getPolicyPath()}.corrupt-${Date.now()}`)
       } catch {}
       loaded = null
+    }
+  }
+  if (loaded && loadedVersion === 1) {
+    const legacyProviders = stringArray(loaded.malwareProtection?.engine?.providers)
+    if (legacyProviders.length === 0 || legacyProviders.every((provider) => ['amsi', 'defender'].includes(provider))) {
+      loaded = {
+        ...loaded,
+        malwareProtection: {
+          ...(loaded.malwareProtection || {}),
+          engine: {
+            ...(loaded.malwareProtection?.engine || {}),
+            providers: ['clamav', 'yara_x'],
+          },
+        },
+      }
     }
   }
   activePolicy = toEdrRuntimePolicy(loaded || getDefaultPolicy())
@@ -410,6 +512,8 @@ export function preparePolicyUpdate(policy: any): any {
 
 export function toKernelPolicy(policy: any, edrPolicy?: { rules?: Array<{ id: string; enabled: boolean; mode: string; exceptions?: unknown[] }> }): any {
   const normalized = toEdrRuntimePolicy(policy)
+  const reputationActive = normalized.webProtection.reputationExpiresAtMs === 0 ||
+    normalized.webProtection.reputationExpiresAtMs > Date.now()
   const edrAction = (ruleId: string): 'none' | 'audit' | 'block' => {
     const rule = edrPolicy?.rules?.find((item) => item.id === ruleId)
     if (!rule?.enabled || rule.mode === 'disabled') return 'none'
@@ -433,7 +537,9 @@ export function toKernelPolicy(policy: any, edrPolicy?: { rules?: Array<{ id: st
     blockedProcesses: normalized.processBlacklist,
     processBlacklist: normalized.processBlacklist,
     blockedPorts: normalized.blockedPorts,
-    blockedDomains: normalized.blockedDomains,
+    blockedDomains: reputationActive ? normalized.blockedDomains : [],
+    blockedIpPrefixes: reputationActive ? normalized.webProtection.blockedIpPrefixes : [],
+    quicMode: normalized.webProtection.quicMode,
     blockedUrls: normalized.blockedUrls,
     blockedFtpCommands: normalized.blockedFtpCommands,
     blockedFtpPaths: normalized.blockedFtpPaths,
@@ -480,16 +586,22 @@ function normalizeKernelEdrActions(actions: any): Record<string, string> {
 
 export function getPolicyReadbackDifferences(requested: any, applied: any): string[] {
   const requestedPolicy = toEdrRuntimePolicy(requested)
+  const requestedKernelPolicy = toKernelPolicy(requestedPolicy)
   const appliedPolicy = normalizePolicy(applied)
   const differences: string[] = []
   for (const field of Object.keys(STRING_RULE_LIMITS)) {
-    const left = (requestedPolicy[field] || []).map((value: unknown) => String(value).toLowerCase())
+    const left = ((field === 'blockedDomains' ? requestedKernelPolicy[field] : requestedPolicy[field]) || [])
+      .map((value: unknown) => String(value).toLowerCase())
     const right = (appliedPolicy[field] || []).map((value: unknown) => String(value).toLowerCase())
     if (JSON.stringify(left) !== JSON.stringify(right)) differences.push(field)
   }
   if (JSON.stringify(requestedPolicy.blockedPorts) !== JSON.stringify(appliedPolicy.blockedPorts)) {
     differences.push('blockedPorts')
   }
+  if (JSON.stringify(requestedKernelPolicy.blockedIpPrefixes) !== JSON.stringify(appliedPolicy.webProtection.blockedIpPrefixes)) {
+    differences.push('blockedIpPrefixes')
+  }
+  if (requestedPolicy.webProtection.quicMode !== appliedPolicy.webProtection.quicMode) differences.push('quicMode')
   for (const field of ['fileFilterEnabled', 'networkFilterEnabled', 'auditEnabled']) {
     if (requestedPolicy[field] !== appliedPolicy[field]) differences.push(field)
   }

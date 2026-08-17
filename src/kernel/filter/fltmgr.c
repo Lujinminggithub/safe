@@ -90,6 +90,33 @@ ShouldBypassFileOperation(_Inout_ PFLT_CALLBACK_DATA Data)
     return ProtectShouldBypassDlp(processId);
 }
 
+static
+FLT_PREOP_CALLBACK_STATUS
+BlockProtectedProductMutation(_Inout_ PFLT_CALLBACK_DATA Data)
+{
+    PFLT_FILE_NAME_INFORMATION nameInfo = NULL;
+    PEPROCESS process = FltGetRequestorProcess(Data);
+    ULONG processId = process == NULL
+        ? HandleToULong(PsGetCurrentProcessId())
+        : HandleToULong(PsGetProcessId(process));
+    NTSTATUS status;
+
+    if (ProtectIsMaintenanceProcess(processId)) return FLT_PREOP_SUCCESS_NO_CALLBACK;
+    status = FltGetFileNameInformation(
+        Data, FLT_FILE_NAME_NORMALIZED | FLT_FILE_NAME_QUERY_DEFAULT, &nameInfo);
+    if (!NT_SUCCESS(status) || nameInfo == NULL) return FLT_PREOP_SUCCESS_NO_CALLBACK;
+    if (!ProtectIsUnicodePathProtected(&nameInfo->Name, processId)) {
+        FltReleaseFileNameInformation(nameInfo);
+        return FLT_PREOP_SUCCESS_NO_CALLBACK;
+    }
+    DLP_LOG(DLP_DEBUG_WARN, "product mutation blocked: pid=%lu path=%wZ",
+        processId, &nameInfo->Name);
+    FltReleaseFileNameInformation(nameInfo);
+    Data->IoStatus.Status = STATUS_ACCESS_DENIED;
+    Data->IoStatus.Information = 0;
+    return FLT_PREOP_COMPLETE;
+}
+
 VOID
 QuarantineWriteContextCleanup(
     _In_ PFLT_CONTEXT Context,
@@ -453,6 +480,14 @@ PreAcquireForSectionSynchronization(
     UNREFERENCED_PARAMETER(CompletionContext);
     PAGED_CODE();
 
+    if (Data->Iopb->Parameters.AcquireForSectionSynchronization.SyncType == SyncTypeCreateSection) {
+        protection = Data->Iopb->Parameters.AcquireForSectionSynchronization.PageProtection & 0xff;
+        if (protection == PAGE_READWRITE || protection == PAGE_WRITECOPY ||
+            protection == PAGE_EXECUTE_READWRITE || protection == PAGE_EXECUTE_WRITECOPY) {
+            FLT_PREOP_CALLBACK_STATUS productStatus = BlockProtectedProductMutation(Data);
+            if (productStatus == FLT_PREOP_COMPLETE) return productStatus;
+        }
+    }
     if (Data->Iopb->Parameters.AcquireForSectionSynchronization.SyncType != SyncTypeCreateSection ||
         PolicyEngineQueryEdrRuleAction(PS_EDR_KERNEL_RULE_DRIVER_LOAD) != FileActionBlock) {
         return FLT_PREOP_SUCCESS_NO_CALLBACK;
@@ -2542,6 +2577,11 @@ PreCreate(
 {
     PAGED_CODE();
 
+    if (IsCreateMutationIntent(Data)) {
+        FLT_PREOP_CALLBACK_STATUS productStatus = BlockProtectedProductMutation(Data);
+        if (productStatus == FLT_PREOP_COMPLETE) return productStatus;
+    }
+
     if (Data->RequestorMode != UserMode ||
         FlagOn(Data->Iopb->IrpFlags, IRP_PAGING_IO)) {
         return FLT_PREOP_SUCCESS_NO_CALLBACK;
@@ -2667,6 +2707,11 @@ PreWrite(
        Never query names, issue nested file I/O, or wait for policy on this path. */
     if (FlagOn(Data->Iopb->IrpFlags, IRP_PAGING_IO)) {
         return FLT_PREOP_SUCCESS_NO_CALLBACK;
+    }
+
+    {
+        FLT_PREOP_CALLBACK_STATUS productStatus = BlockProtectedProductMutation(Data);
+        if (productStatus == FLT_PREOP_COMPLETE) return productStatus;
     }
 
     if (Data->RequestorMode != UserMode) {
@@ -2840,12 +2885,24 @@ PreSetInformation(
     UNREFERENCED_PARAMETER(CompletionContext);
     PAGED_CODE();
 
+    infoClass = Data->Iopb->Parameters.SetFileInformation.FileInformationClass;
+    if (infoClass == FileDispositionInformation ||
+        infoClass == FileDispositionInformationEx ||
+        infoClass == FileRenameInformation ||
+        infoClass == FileRenameInformationEx ||
+        infoClass == FileLinkInformation ||
+        infoClass == FileLinkInformationEx ||
+        infoClass == FileEndOfFileInformation ||
+        infoClass == FileAllocationInformation) {
+        FLT_PREOP_CALLBACK_STATUS productStatus = BlockProtectedProductMutation(Data);
+        if (productStatus == FLT_PREOP_COMPLETE) return productStatus;
+    }
+
     if (Data->RequestorMode != UserMode) {
         return FLT_PREOP_SUCCESS_NO_CALLBACK;
     }
     if (ShouldBypassFileOperation(Data)) return FLT_PREOP_SUCCESS_NO_CALLBACK;
 
-    infoClass = Data->Iopb->Parameters.SetFileInformation.FileInformationClass;
     if (infoClass == FileDispositionInformation ||
         infoClass == FileDispositionInformationEx) {
         eventType = EventFileDelete;
@@ -2857,4 +2914,17 @@ PreSetInformation(
     }
 
     return HandleClassifiedFileOperation(Data, FltObjects, eventType, FALSE, NULL);
+}
+
+FLT_PREOP_CALLBACK_STATUS
+PreSetSecurity(
+    _Inout_ PFLT_CALLBACK_DATA Data,
+    _In_ PCFLT_RELATED_OBJECTS FltObjects,
+    _Flt_CompletionContext_Outptr_ PVOID* CompletionContext
+    )
+{
+    UNREFERENCED_PARAMETER(FltObjects);
+    UNREFERENCED_PARAMETER(CompletionContext);
+    PAGED_CODE();
+    return BlockProtectedProductMutation(Data);
 }

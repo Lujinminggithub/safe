@@ -2,12 +2,59 @@
  * policy_manager.cpp - policy IOCTL bridge
  */
 
+#include <winsock2.h>
+#include <windows.h>
+#include <ws2tcpip.h>
 #include "policy_manager.h"
 #include "ps_shared.h"
-#include <windows.h>
 #include <cwchar>
 #include <string>
 #include <algorithm>
+
+static ULONG
+FillIpPrefixArray(const Napi::Array& values, PS_IP_PREFIX* output)
+{
+    ULONG count = 0;
+    for (uint32_t i = 0; i < values.Length() && count < PS_MAX_BLOCK_IP_PREFIX; ++i) {
+        if (!values.Get(i).IsString()) continue;
+        std::u16string raw16 = values.Get(i).As<Napi::String>().Utf16Value();
+        std::wstring raw(raw16.begin(), raw16.end());
+        const size_t slash = raw.find(L'/');
+        std::wstring address = slash == std::wstring::npos ? raw : raw.substr(0, slash);
+        PS_IP_PREFIX prefix{};
+        if (InetPtonW(AF_INET, address.c_str(), prefix.Address) == 1) {
+            prefix.AddressFamily = 4;
+            prefix.PrefixLength = static_cast<UCHAR>(slash == std::wstring::npos ? 32 : _wtoi(raw.c_str() + slash + 1));
+            if (prefix.PrefixLength > 32) continue;
+        } else if (InetPtonW(AF_INET6, address.c_str(), prefix.Address) == 1) {
+            prefix.AddressFamily = 6;
+            prefix.PrefixLength = static_cast<UCHAR>(slash == std::wstring::npos ? 128 : _wtoi(raw.c_str() + slash + 1));
+            if (prefix.PrefixLength > 128) continue;
+        } else {
+            continue;
+        }
+        output[count++] = prefix;
+    }
+    return count;
+}
+
+static Napi::Array
+IpPrefixArrayToJs(Napi::Env env, const PS_POLICY_DATA* policy)
+{
+    Napi::Array output = Napi::Array::New(env);
+    const ULONG count = std::min(policy->BlockedIpPrefixCount, (ULONG)PS_MAX_BLOCK_IP_PREFIX);
+    uint32_t next = 0;
+    for (ULONG i = 0; i < count; ++i) {
+        const PS_IP_PREFIX& prefix = policy->BlockedIpPrefixes[i];
+        wchar_t address[INET6_ADDRSTRLEN]{};
+        const INT family = prefix.AddressFamily == 4 ? AF_INET : prefix.AddressFamily == 6 ? AF_INET6 : 0;
+        if (family == 0 || InetNtopW(family, prefix.Address, address, ARRAYSIZE(address)) == nullptr) continue;
+        std::wstring value(address);
+        value += L"/" + std::to_wstring(prefix.PrefixLength);
+        output.Set(next++, Napi::String::New(env, reinterpret_cast<const char16_t*>(value.data()), value.size()));
+    }
+    return output;
+}
 
 static ULONG
 PolicyActionValue(
@@ -179,6 +226,7 @@ GetPolicy(const Napi::CallbackInfo& info)
     Napi::Array imProcesses;
     Napi::Array cloudProcesses;
     Napi::Array syncDirectories;
+    Napi::Array blockedIpPrefixes;
 
     ZeroMemory(&cmd, sizeof(cmd));
     cmd.Magic = PS_POLICY_PROTOCOL_MAGIC;
@@ -231,6 +279,7 @@ GetPolicy(const Napi::CallbackInfo& info)
     imProcesses = Napi::Array::New(env);
     cloudProcesses = Napi::Array::New(env);
     syncDirectories = Napi::Array::New(env);
+    blockedIpPrefixes = IpPrefixArrayToJs(env, pol);
 
     policy.Set("fileFilterEnabled", Napi::Boolean::New(env, pol->FileFilterEnabled != 0));
     policy.Set("networkFilterEnabled", Napi::Boolean::New(env, pol->NetworkFilterEnabled != 0));
@@ -290,6 +339,11 @@ GetPolicy(const Napi::CallbackInfo& info)
     applicationControl.Set("cloudProcessNames", cloudProcesses);
     applicationControl.Set("syncDirectories", syncDirectories);
     policy.Set("applicationControl", applicationControl);
+    Napi::Object webProtection = Napi::Object::New(env);
+    webProtection.Set("enabled", Napi::Boolean::New(env, pol->NetworkFilterEnabled != 0));
+    webProtection.Set("blockedIpPrefixes", blockedIpPrefixes);
+    webProtection.Set("quicMode", pol->QuicFallbackBlock ? "block_when_inspection_required" : "allow");
+    policy.Set("webProtection", webProtection);
     Napi::Object fileActions = Napi::Object::New(env);
     fileActions.Set("create", FileActionName(pol->FileCreateAction));
     fileActions.Set("write", FileActionName(pol->FileWriteAction));
@@ -608,6 +662,14 @@ SetPolicy(const Napi::CallbackInfo& info)
             &pol.BlockedDomains[0][0],
             PS_MAX_BLOCK_DOMAIN,
             PS_DOMAIN_LEN);
+    }
+
+    if (p.Has("blockedIpPrefixes") && p.Get("blockedIpPrefixes").IsArray()) {
+        pol.BlockedIpPrefixCount = FillIpPrefixArray(
+            p.Get("blockedIpPrefixes").As<Napi::Array>(), pol.BlockedIpPrefixes);
+    }
+    if (p.Has("quicMode") && p.Get("quicMode").IsString()) {
+        pol.QuicFallbackBlock = p.Get("quicMode").ToString().Utf8Value() == "block_when_inspection_required" ? 1 : 0;
     }
 
     if (p.Has("blockedUrls") && p.Get("blockedUrls").IsArray()) {

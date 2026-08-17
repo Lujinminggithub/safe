@@ -7,7 +7,18 @@ export const BROKER_AUTH_TOKEN_BYTES = 32
 export const BROKER_AUTH_WINDOW_MS = 60_000
 const BROKER_AUTH_NONCE_BYTES = 16
 const MAX_REPLAY_ENTRIES = 4_096
-const READONLY_METHODS = new Set(['agent.summary', 'agent.events'])
+const READONLY_METHODS = new Set([
+  'agent.summary', 'agent.events', 'agent.computerInfo', 'malware.status', 'malware.scan.tasks',
+  'malware.scan.findings', 'malware.quarantine.list', 'web.reputation.status',
+  'community.rules.status',
+  'cleanup.scan',
+]);
+const USER_SCAN_METHODS = new Set([
+  'malware.scan.start', 'malware.scan.pause', 'malware.scan.resume', 'malware.scan.cancel',
+  'malware.finding.review', 'malware.quarantine.restore', 'malware.quarantine.purge',
+  'cleanup.execute',
+  'cleanup.cancel',
+])
 
 export interface BrokerAuthOptions {
   nowMs?: number
@@ -16,6 +27,7 @@ export interface BrokerAuthOptions {
 
 export interface BrokerAuthorizerOptions {
   now?: () => number
+  maintenanceToken?: Buffer | null
 }
 
 export type BrokerAuthFailure =
@@ -42,6 +54,17 @@ export function loadBrokerAuthToken(path = brokerAuthTokenPath()): Buffer | null
   } catch {
     return null
   }
+}
+
+export function maintenanceHostAuthTokenPath(): string {
+  return process.env.PS_BROKER_MAINTENANCE_AUTH_TOKEN_PATH || join(
+    process.env.ProgramData || 'C:\\ProgramData',
+    'PersonalSafer', 'maintenance', 'host-auth.bin',
+  )
+}
+
+export function loadMaintenanceHostAuthToken(path = maintenanceHostAuthTokenPath()): Buffer | null {
+  return loadBrokerAuthToken(path)
 }
 
 function byteLengthPrefixed(value: string): string {
@@ -76,8 +99,24 @@ export function createBrokerRequestAuth(
   token: Buffer,
   options: BrokerAuthOptions = {},
 ): BrokerRequestAuth {
+  return createRequestAuth(request, token, 'service_internal', options)
+}
+
+export function createMaintenanceHostRequestAuth(
+  request: Pick<BrokerRequest, 'version' | 'id' | 'method' | 'params'>,
+  token: Buffer,
+  options: BrokerAuthOptions = {},
+): BrokerRequestAuth {
+  return createRequestAuth(request, token, 'maintenance_host', options)
+}
+
+function createRequestAuth(
+  request: Pick<BrokerRequest, 'version' | 'id' | 'method' | 'params'>,
+  token: Buffer,
+  role: BrokerRequestAuth['role'],
+  options: BrokerAuthOptions,
+): BrokerRequestAuth {
   if (token.length !== BROKER_AUTH_TOKEN_BYTES) throw new Error('BROKER_AUTH_TOKEN_INVALID')
-  const role = 'service_internal' as const
   const timestampMs = options.nowMs ?? Date.now()
   const nonce = options.nonce ?? randomBytes(BROKER_AUTH_NONCE_BYTES).toString('hex')
   const signature = createHmac('sha256', token)
@@ -94,14 +133,18 @@ export class BrokerAuthorizer {
   private readonly consumedNonces = new Map<string, number>()
   private readonly now: () => number
 
+  private readonly maintenanceToken: Buffer | null
+
   constructor(private readonly token: Buffer | null, options: BrokerAuthorizerOptions = {}) {
     this.now = options.now || Date.now
+    this.maintenanceToken = options.maintenanceToken || null
   }
 
   authorizeWithReason(request: BrokerRequest): BrokerAuthorizationDecision {
     const auth = request?.auth
-    if (!this.token || this.token.length !== BROKER_AUTH_TOKEN_BYTES || !auth ||
-        auth.role !== 'service_internal' || !Number.isSafeInteger(auth.timestampMs) ||
+    const token = auth?.role === 'maintenance_host' ? this.maintenanceToken : this.token
+    if (!token || token.length !== BROKER_AUTH_TOKEN_BYTES || !auth ||
+        (auth.role !== 'service_internal' && auth.role !== 'maintenance_host') || !Number.isSafeInteger(auth.timestampMs) ||
         !validHex(auth.nonce, BROKER_AUTH_NONCE_BYTES) || !validHex(auth.signature, 32)) {
       return { role: 'ui_readonly', failure: 'BROKER_AUTH_INVALID' }
     }
@@ -113,7 +156,7 @@ export class BrokerAuthorizer {
     if (this.consumedNonces.has(auth.nonce)) {
       return { role: 'ui_readonly', failure: 'BROKER_AUTH_REPLAY' }
     }
-    const expected = createHmac('sha256', this.token)
+    const expected = createHmac('sha256', token)
       .update(signaturePayload(request, auth.role, auth.timestampMs, auth.nonce), 'utf8')
       .digest()
     const actual = Buffer.from(auth.signature, 'hex')
@@ -125,7 +168,7 @@ export class BrokerAuthorizer {
       auth.nonce,
       Math.max(now, auth.timestampMs) + BROKER_AUTH_WINDOW_MS,
     )
-    return { role: 'service_internal' }
+    return { role: auth.role }
   }
 
   authorize(request: BrokerRequest): BrokerRole {
@@ -148,7 +191,13 @@ export class BrokerAuthorizer {
 }
 
 export function isBrokerMethodAllowed(role: BrokerRole, method: unknown): boolean {
-  return role === 'service_internal' || (typeof method === 'string' && READONLY_METHODS.has(method))
+  if (typeof method !== 'string') return false
+  const maintenance = method === 'maintenance.uninstall.redeem' ||
+    method === 'maintenance.uninstall.verifyOffline' || method === 'maintenance.uninstall.consume' ||
+    method === 'maintenance.upgrade.verify' || method === 'maintenance.upgrade.consume'
+  if (role === 'maintenance_host') return maintenance
+  if (role === 'service_internal') return !maintenance
+  return READONLY_METHODS.has(method) || USER_SCAN_METHODS.has(method)
 }
 
 export async function authorizeAndDispatch<T>(

@@ -72,17 +72,36 @@ function main() {
     assert.match(mismatch.error, /memoryInjection/, 'EDR action mismatch does not identify the differing action set')
 
     const broker = readFileSync(join(electronRoot, 'main', 'modules', 'system_broker.ts'), 'utf8')
-    const startup = broker.slice(broker.indexOf('export async function startSystemBroker'))
-    assert(startup.indexOf('initializeManagedStorage(') < startup.indexOf('startEdrRuntime('),
+    const runtimeInitialization = broker.slice(
+      broker.indexOf('async function initializeBrokerRuntime'),
+      broker.indexOf('function scheduleBrokerRuntimeInitialization'),
+    )
+    assert(runtimeInitialization.indexOf('initializeManagedStorage(') < runtimeInitialization.indexOf('startEdrRuntime('),
       'managed storage ACLs must be initialized before the EDR runtime starts writing')
+    assert(runtimeInitialization.indexOf('await loadAndRestore(true,') < runtimeInitialization.indexOf('startEdrRuntime('),
+      'core driver protection must be restored before optional EDR runtime initialization')
     const storage = broker.slice(broker.indexOf('function initializeManagedStorage'), broker.indexOf('function brokerQuarantineRoot'))
-    assert(storage.indexOf("'/grant:r'") < storage.indexOf('probeManagedStorage(dataRoot)'),
+    assert(storage.indexOf("'/grant:r'") < storage.indexOf('probeManagedStorage(eventsRoot)'),
       'managed storage must be hardened before its write probe runs')
-    assert(storage.indexOf('probeManagedStorage(dataRoot)') < storage.indexOf("'/reset'"),
+    assert(storage.indexOf('probeManagedStorage(eventsRoot)') < storage.indexOf("'/reset'"),
       'managed storage ACL reset must be a recovery path, not a normal-start operation')
-    assert(storage.lastIndexOf('probeManagedStorage(dataRoot)') > storage.indexOf("'/reset'"),
+    assert(storage.lastIndexOf('probeManagedStorage(eventsRoot)') > storage.indexOf("'/reset'"),
       'managed storage must be re-probed after ACL recovery')
     assert(storage.includes("[eventsRoot, '/reset'"), 'ACL recovery must be limited to the EDR event directory')
+    assert(storage.includes("join(dataRoot, 'edr', 'events-v2')"),
+      'active EDR event storage is not isolated from legacy event files with incompatible ACLs')
+    assert(!storage.includes("/^events-.*\\.jsonl$/"),
+      'managed storage startup still requires append access to every legacy event segment')
+    assert(runtimeInitialization.includes('startEdrRuntime(edrStorageRoot, eventStorageRoot)'),
+      'EDR runtime does not use the versioned event directory validated during startup')
+    for (const stage of ['CREATE', 'WRITE', 'DELETE']) {
+      assert(storage.includes(`managedStorageProbeError('${stage}', error)`),
+        `managed storage probe does not report its ${stage.toLowerCase()} stage`)
+    }
+    assert(storage.includes('`MANAGED_STORAGE_PROBE_${stage}_FAILED:'),
+      'managed storage probe errors do not include a stable diagnostic stage')
+    assert(storage.includes('(error as NodeJS.ErrnoException).code = cause?.code'),
+      'managed storage probe drops EPERM/EACCES before ACL recovery can inspect it')
     assert(!storage.includes("[dataRoot, '/reset'"), 'ACL recovery must not reset the complete product data tree')
     assert(storage.includes("['EPERM', 'EACCES']"), 'ACL reset must only run for an access-denied write probe')
     process.stdout.write('EDR kernel policy readback tests passed.\n')

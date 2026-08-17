@@ -90,7 +90,7 @@ for (const packageName of [
   if (!fs.existsSync(source)) throw new Error(`[copy-native] missing OCR runtime dependency: ${source}`)
   fs.rmSync(destination, { recursive: true, force: true })
   fs.mkdirSync(path.dirname(destination), { recursive: true })
-  fs.cpSync(source, destination, { recursive: true })
+  fs.cpSync(source, destination, { recursive: true, dereference: true })
 }
 fs.mkdirSync(ocrRoot, { recursive: true })
 for (const language of ['eng', 'chi_sim']) {

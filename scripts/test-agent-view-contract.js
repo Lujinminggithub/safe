@@ -102,7 +102,7 @@ function main() {
     assert.equal(event.severity, 'high')
     assert.equal(event.application, 'Unknown application')
     assert.equal(event.target, 'This device')
-    assert.equal(event.outcome, 'blocked')
+    assert.equal(event.outcome, 'observed')
     assert.match(event.id, /^event-[a-f0-9]{24}$/)
 
     const serialized = JSON.stringify(event)
@@ -121,8 +121,17 @@ function main() {
       'warning')
     assert.equal(view.mapFindingToUserEvent(finding({ severity: 'info', response: 'observe', mode: 'audit' })).severity,
       'info')
-    assert.equal(view.mapFindingToUserEvent(finding({ response: 'quarantine', mode: 'audit' })).outcome, 'contained')
-    assert.equal(view.mapFindingToUserEvent(finding({ response: 'isolate_network', mode: 'audit' })).outcome, 'contained')
+    assert.equal(view.mapFindingToUserEvent(finding({
+      response: 'block_operation', mode: 'block', evidence: { operationBlocked: true },
+    })).outcome, 'blocked')
+    assert.equal(view.mapFindingToUserEvent(finding({
+      response: 'quarantine', mode: 'block', evidence: { responseState: 'succeeded', responseAction: 'quarantine_file' },
+    })).outcome, 'contained')
+    assert.equal(view.mapFindingToUserEvent(finding({
+      response: 'block_operation', mode: 'block', evidence: { responseState: 'failed', responseAction: 'terminate_process_tree' },
+    })).outcome, 'failed')
+    assert.equal(view.mapFindingToUserEvent(finding({ response: 'quarantine', mode: 'audit' })).outcome, 'observed')
+    assert.equal(view.mapFindingToUserEvent(finding({ response: 'isolate_network', mode: 'audit' })).outcome, 'observed')
     assert.equal(view.mapFindingToUserEvent(finding({ response: 'alert', mode: 'audit' })).outcome, 'observed')
     const defaults = view.mapFindingToUserEvent(finding({ processName: '', target: '', timestampMs: NaN }))
     assert(defaults)
@@ -131,6 +140,21 @@ function main() {
     assert.equal(defaults.timestamp, '1970-01-01T00:00:00.000Z')
     assert.equal(view.mapFindingToUserEvent(finding({ timestampMs: Number.MAX_VALUE })).timestamp,
       '1970-01-01T00:00:00.000Z')
+
+    for (const [observationType, expectedTarget] of [
+      ['process_start', '进程启动行为'],
+      ['handle_access', '受保护进程访问'],
+      ['registry_change', '系统配置修改'],
+      ['network_connect', '网络连接'],
+    ]) {
+      const mapped = view.mapFindingToUserEvent(finding({
+        processName: '360PatchMgr.exe',
+        target: '',
+        evidence: { observationType, operationBlocked: true },
+      }))
+      assert(mapped)
+      assert.equal(mapped.target, expectedTarget, `${observationType} retained the meaningless device fallback`)
+    }
 
     const visibleTargets = [
       [finding({ processName: 'C:\\Program Files\\Example\\trusted.exe', target: 'C:\\Users\\Public\\report.docx' }),

@@ -66,7 +66,12 @@ async function main() {
     }
 
     registerProductHandlers(dependencies)
-    assert.deepEqual([...handles.keys()].sort(), ['agent:get-events', 'agent:get-summary', 'app:get-info'])
+    assert.deepEqual([...handles.keys()].sort(), [
+      'agent:cancel-scan', 'agent:delete-finding', 'agent:get-computer-info', 'agent:get-events',
+      'agent:get-scan-findings', 'agent:get-scans', 'agent:get-summary', 'agent:pause-scan',
+      'agent:restore-finding', 'agent:resume-scan', 'agent:review-finding', 'agent:start-scan', 'app:get-info',
+      'cleanup:cancel', 'cleanup:execute', 'cleanup:scan',
+    ])
     assert.deepEqual([...listeners.keys()], ['app:close-window'])
     assert.deepEqual(await handles.get('app:get-info')(), {
       name: 'PersonalSafer', version: '1.0.0.1', platform: 'win32', arch: 'x64',
@@ -89,6 +94,28 @@ async function main() {
     await assert.rejects(() => handles.get('agent:get-events')({}, 0), /AGENT_EVENTS_PARAMS_INVALID/)
     await assert.rejects(() => handles.get('agent:get-events')({}, '5'), /AGENT_EVENTS_PARAMS_INVALID/)
     assert.equal(calls.length, 0, 'invalid event limits reached the broker')
+
+    const operationId = `cleanup-op-${'a'.repeat(8)}-${'b'.repeat(4)}-${'c'.repeat(4)}-${'d'.repeat(4)}-${'e'.repeat(12)}`
+    await handles.get('cleanup:scan')({}, { ruleIds: ['user-temp', 'vscode-cache'], operationId })
+    assert.deepEqual(calls.shift(), ['cleanup.scan', { ruleIds: ['user-temp', 'vscode-cache'], operationId }])
+    await handles.get('cleanup:cancel')({}, operationId)
+    assert.deepEqual(calls.shift(), ['cleanup.cancel', { operationId }])
+    await assert.rejects(() => handles.get('cleanup:scan')({}, { ruleIds: ['C:\\Windows'], operationId }), /CLEANUP_RULE_ID_INVALID/)
+    await assert.rejects(() => handles.get('cleanup:scan')({}, { ruleIds: ['user-temp', 'user-temp'], operationId }), /CLEANUP_RULE_ID_INVALID/)
+    await handles.get('cleanup:execute')({}, { planId: `cleanup-${'a'.repeat(8)}-${'b'.repeat(4)}-${'c'.repeat(4)}-${'d'.repeat(4)}-${'e'.repeat(12)}`, digest: 'a'.repeat(64), operationId })
+    assert.equal(calls.shift()[0], 'cleanup.execute')
+    await assert.rejects(() => handles.get('cleanup:execute')({}, { planId: 'cleanup-bad', digest: 'a'.repeat(64), operationId, path: 'C:\\' }), /CLEANUP_PLAN_INVALID/)
+    assert.equal(calls.length, 0, 'invalid cleanup params reached the broker')
+
+    const findingId = `finding-${'a'.repeat(8)}-${'b'.repeat(4)}-${'c'.repeat(4)}-${'d'.repeat(4)}-${'e'.repeat(12)}`
+    await handles.get('agent:get-scan-findings')({}, { scanTaskId: 'scan-abc', limit: 25, offset: 5 })
+    assert.deepEqual(calls.shift(), ['malware.scan.findings', {
+      scanTaskId: 'scan-abc', verdict: undefined, status: undefined, limit: 25, offset: 5,
+    }])
+    await handles.get('agent:review-finding')({}, findingId)
+    assert.deepEqual(calls.shift(), ['malware.finding.review', { id: findingId }])
+    await assert.rejects(() => handles.get('agent:delete-finding')({}, 'C:\\bad.exe'), /AGENT_FINDING_ID_INVALID/)
+    assert.equal(calls.length, 0, 'invalid finding id reached the broker')
 
     listeners.get('app:close-window')({ sender: 'known-sender' })
     listeners.get('app:close-window')({ sender: 'unknown-sender' })

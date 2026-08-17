@@ -14,7 +14,7 @@ import {
   type EdrStatus,
 } from './edr_types'
 import { isIP } from 'node:net'
-import { EDR_RULE_BY_ID, EDR_RULE_CATALOG } from './edr_rule_catalog'
+import { EDR_RULE_BY_ID, EDR_RULE_CATALOG, EDR_RULE_PACK } from './edr_rule_catalog'
 import { EdrRuleHealthTracker } from './edr_rule_health'
 import { inspectProcessStart, isUserWritableExecutionPath, type EdrScriptCandidate } from './edr_rules/process_rules'
 import { inspectCredentialObservation } from './edr_rules/credential_rules'
@@ -23,11 +23,17 @@ import { inspectP1HostObservation } from './edr_rules/p1_host_rules'
 import { normalizeRegistryTarget } from './edr_registry_normalizer'
 import { EdrRansomwareInspector } from './edr_rules/ransomware_rules'
 import { EdrP1SequenceInspector } from './edr_rules/p1_sequence_rules'
+import { evaluateSigmaRule, type ImportedSigmaRule } from './sigma_rule_importer'
 
 export interface EdrEngineOptions {
   maxProcesses?: number
   maxFindings?: number
   policy?: EdrPolicy
+  sigmaRules?: ImportedSigmaRule[]
+  trustedProductPaths?: string[]
+  trustedProductIdentities?: Array<{ path: string; sha256: string }>
+  trustedSystemPathPrefixes?: string[]
+  trustedProductChildExecutables?: string[]
 }
 
 interface ServiceRegistryTransaction {
@@ -51,6 +57,7 @@ const MAX_SERVICE_TRANSACTIONS = 2048
 
 export function createDefaultEdrPolicy(): EdrPolicy {
   const issuedAtMs = Date.now()
+  const defaults = EDR_RULE_PACK.defaults
   const rules: EdrRuleConfig[] = EDR_RULE_CATALOG.map((definition) => ({
     id: definition.id,
     name: definition.name,
@@ -68,24 +75,24 @@ export function createDefaultEdrPolicy(): EdrPolicy {
   return {
     schemaVersion: EDR_SCHEMA_VERSION,
     policyGeneration: 1,
-    rulePackVersion: '2.0.0',
+    rulePackVersion: EDR_RULE_PACK.rulePackVersion,
     issuedAtMs,
-    expiresAtMs: issuedAtMs + MAX_POLICY_LIFETIME_MS,
-    ransomwareWindowMs: 10_000,
-    ransomwareDistinctFileThreshold: 20,
-    ransomwareDistinctDirectoryThreshold: 3,
-    scriptChainWindowMs: 60_000,
-    archiveExfilWindowMs: 10 * 60_000,
-    lateralMovementWindowMs: 5 * 60_000,
-    c2ObservationWindowMs: 30 * 60_000,
-    incidentCooldownMs: 30_000,
+    expiresAtMs: issuedAtMs + defaults.policyLifetimeMs,
+    ransomwareWindowMs: defaults.ransomwareWindowMs,
+    ransomwareDistinctFileThreshold: defaults.ransomwareDistinctFileThreshold,
+    ransomwareDistinctDirectoryThreshold: defaults.ransomwareDistinctDirectoryThreshold,
+    scriptChainWindowMs: defaults.scriptChainWindowMs,
+    archiveExfilWindowMs: defaults.archiveExfilWindowMs,
+    lateralMovementWindowMs: defaults.lateralMovementWindowMs,
+    c2ObservationWindowMs: defaults.c2ObservationWindowMs,
+    incidentCooldownMs: defaults.incidentCooldownMs,
     vulnerableDriverSha256: [],
     managementEndpoints: [],
     responseAuthorizations: rules.map((item) => ({
       ruleId: item.id,
       actions: [...item.authorizedActions],
-      maxProcessTreeTargets: 256,
-      deadlineMs: 30_000,
+      maxProcessTreeTargets: defaults.maxProcessTreeTargets,
+      deadlineMs: defaults.responseDeadlineMs,
       requireManagementBypass: item.authorizedActions.includes('isolate_network'),
     })),
     rules,
@@ -107,6 +114,11 @@ export class EdrEngine {
   private readonly ransomwareInspector = new EdrRansomwareInspector()
   private readonly incidentCooldowns = new Map<string, number>()
   private readonly ruleHealth = new EdrRuleHealthTracker(EDR_RULE_CATALOG)
+  private readonly trustedProductPaths: ReadonlySet<string>
+  private readonly trustedProductIdentities: ReadonlyMap<string, string>
+  private readonly trustedSystemPathPrefixes: readonly string[]
+  private readonly trustedProductChildExecutables: ReadonlySet<string>
+  private sigmaRules: ImportedSigmaRule[]
   private capabilities: EdrCapability[]
   private policy: EdrPolicy
   private findingSequence = 0
@@ -114,7 +126,21 @@ export class EdrEngine {
   constructor(options: EdrEngineOptions = {}) {
     this.maxProcesses = Math.max(1, Math.trunc(options.maxProcesses || 8192))
     this.maxFindings = Math.max(1, Math.trunc(options.maxFindings || 5000))
+    this.trustedProductPaths = new Set((options.trustedProductPaths || [])
+      .filter((value) => typeof value === 'string' && value.length > 0 && value.length <= 1024)
+      .map((value) => this.normalizePath(value)))
+    this.trustedProductIdentities = new Map((options.trustedProductIdentities || [])
+      .filter((value) => typeof value?.path === 'string' && value.path.length > 0 && value.path.length <= 1024 &&
+        typeof value.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(value.sha256))
+      .map((value) => [this.normalizePath(value.path), value.sha256.toLowerCase()]))
+    this.trustedSystemPathPrefixes = (options.trustedSystemPathPrefixes || [])
+      .filter((value) => typeof value === 'string' && value.length > 0 && value.length <= 1024)
+      .map((value) => `${this.normalizePath(value).replace(/\\+$/, '')}\\`)
+    this.trustedProductChildExecutables = new Set((options.trustedProductChildExecutables || [])
+      .filter((value) => typeof value === 'string' && /^[a-z0-9_.-]{1,128}$/i.test(value))
+      .map((value) => value.toLowerCase()))
     this.policy = this.normalizePolicy(options.policy || createDefaultEdrPolicy())
+    this.sigmaRules = this.validateSigmaRules(options.sigmaRules || [])
     const now = Date.now()
     this.capabilities = [
       { id: 'process_snapshot', name: 'Process snapshot', state: 'degraded', details: 'Awaiting first snapshot', lastUpdatedMs: now },
@@ -128,6 +154,21 @@ export class EdrEngine {
       { id: 'amsi_sensor', name: 'AMSI metadata provider', state: 'unsupported', details: 'Local AMSI provider is not installed', lastUpdatedMs: now },
       { id: 'local_persistence_sensors', name: 'Persistence baseline sensors', state: 'unsupported', details: 'Awaiting signed local baseline', lastUpdatedMs: now },
     ]
+  }
+
+  setSigmaRules(rules: ImportedSigmaRule[]): void {
+    this.sigmaRules = this.validateSigmaRules(rules)
+  }
+
+  private validateSigmaRules(rules: ImportedSigmaRule[]): ImportedSigmaRule[] {
+    const sigmaIds = new Set<string>()
+    return rules.slice(0, 256).map((rule) => {
+      if (!rule?.id?.startsWith('SIGMA-') || sigmaIds.has(rule.id) || rule.defaultMode !== 'audit' || rule.blockSupported !== false) {
+        throw new Error('SIGMA_RULE_SET_INVALID')
+      }
+      sigmaIds.add(rule.id)
+      return structuredClone(rule)
+    })
   }
 
   reconcileProcesses(snapshots: EdrProcessSnapshot[], observedAtMs = Date.now()): EdrProcessNode[] {
@@ -345,7 +386,54 @@ export class EdrEngine {
       this.evaluate(match.ruleId, observation, node, match.target, match.evidence, emitted)
     }
 
+    for (const rule of this.sigmaRules) {
+      if (evaluateSigmaRule(rule, observation)) this.evaluateSigma(rule, observation, node, emitted)
+    }
+
     return emitted
+  }
+
+  private evaluateSigma(
+    rule: ImportedSigmaRule,
+    observation: EdrObservation,
+    node: EdrProcessNode | undefined,
+    emitted: EdrFinding[],
+  ): void {
+    if (this.isTrustedProductActor(node)) return
+    const target = observation.target || observation.path || node?.imagePath || observation.processName || 'unknown target'
+    const cooldownKey = `${rule.id}|${node?.processKey || observation.processKey || observation.pid || 0}|${this.normalizePath(target)}`
+    const previous = this.incidentCooldowns.get(cooldownKey)
+    if (previous !== undefined && observation.timestampMs - previous < this.policy.incidentCooldownMs) return
+    this.incidentCooldowns.set(cooldownKey, observation.timestampMs)
+    const finding: EdrFinding = {
+      id: `edr-${observation.timestampMs}-${++this.findingSequence}`,
+      schemaVersion: EDR_SCHEMA_VERSION,
+      ruleId: rule.id,
+      ruleName: rule.title,
+      severity: rule.severity,
+      mode: 'audit',
+      response: 'alert',
+      timestampMs: observation.timestampMs,
+      processKey: node?.processKey || observation.processKey || null,
+      pid: node?.pid || observation.pid || 0,
+      processName: node?.processName || observation.processName || 'unknown',
+      target,
+      summary: `${rule.title}: ${target}`,
+      evidence: {
+        observationType: observation.type,
+        source: 'sigma',
+        sourceId: rule.sourceId,
+        author: rule.author,
+        license: rule.license,
+        status: rule.status,
+        tags: rule.tags,
+        references: rule.references,
+      },
+      policyGeneration: this.policy.policyGeneration,
+    }
+    this.findings.push(finding)
+    if (this.findings.length > this.maxFindings) this.findings.splice(0, this.findings.length - this.maxFindings)
+    emitted.push(finding)
   }
 
   private actorTreeRoot(node: EdrProcessNode): string {
@@ -465,6 +553,14 @@ export class EdrEngine {
   ): void {
     const rule = this.policy.rules.find((item) => item.id === ruleId)
     if (!rule?.enabled || rule.mode === 'disabled') return
+    if (this.isTrustedProductActor(node)) {
+      this.ruleHealth.recordEvaluation(ruleId, {
+        timestampMs: observation.timestampMs,
+        matched: false,
+        excepted: true,
+      })
+      return
+    }
     const excepted = this.isExcepted(rule, node, observation, target)
     this.ruleHealth.recordEvaluation(ruleId, { timestampMs: observation.timestampMs, matched: !excepted, excepted })
     if (excepted) return
@@ -678,6 +774,35 @@ export class EdrEngine {
 
   private normalizePath(value: string): string {
     return value.replace(/\//g, '\\').replace(/\\+/g, '\\').toLowerCase()
+  }
+
+  private isTrustedProductActor(node: EdrProcessNode | undefined): boolean {
+    if (!node) return false
+    if (this.isTrustedProductRoot(node)) return true
+    const seen = new Set<string>()
+    let current: EdrProcessNode | undefined = node
+    for (let depth = 0; depth < 4 && current && !seen.has(current.processKey); ++depth) {
+      seen.add(current.processKey)
+      if (!this.isTrustedProductChild(current)) return false
+      current = current.parentProcessKey ? this.processes.get(current.parentProcessKey) : undefined
+      if (current && this.isTrustedProductRoot(current)) return true
+    }
+    return false
+  }
+
+  private isTrustedProductRoot(node: EdrProcessNode): boolean {
+    const path = this.normalizePath(node.imagePath)
+    const pinnedSha256 = this.trustedProductIdentities.get(path)
+    if (pinnedSha256) return node.identity?.sha256?.toLowerCase() === pinnedSha256
+    return node.identity?.signatureTrusted === true && this.trustedProductPaths.has(path)
+  }
+
+  private isTrustedProductChild(node: EdrProcessNode): boolean {
+    const path = this.normalizePath(node.imagePath)
+    const executable = path.split('\\').pop() || ''
+    return node.identity?.signatureTrusted === true &&
+      this.trustedProductChildExecutables.has(executable) &&
+      this.trustedSystemPathPrefixes.some((prefix) => path.startsWith(prefix))
   }
 
   private correlateScriptCandidate(observation: EdrObservation, node: EdrProcessNode | undefined, emitted: EdrFinding[]): void {

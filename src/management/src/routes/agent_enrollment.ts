@@ -3,11 +3,12 @@ import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { EnrollmentService } from '../pki/enrollment.ts'
 
 interface EnrollBody {
-  token?: unknown
+  deviceId?: unknown
   csrPem?: unknown
-  installId?: unknown
+  installationId?: unknown
   deviceName?: unknown
   agentVersion?: unknown
+  publicKeySha256?: unknown
 }
 
 interface RotateBody {
@@ -18,6 +19,9 @@ interface RotateBody {
 
 function strings(body: object, names: readonly string[]): Record<string, string> {
   const source = body as Record<string, unknown>
+  if (Object.keys(source).length !== names.length || Object.keys(source).some((name) => !names.includes(name))) {
+    throw new Error('AGENT_REQUEST_INVALID')
+  }
   const result: Record<string, string> = {}
   for (const name of names) {
     const value = source[name]
@@ -38,13 +42,17 @@ function peerFingerprint(request: FastifyRequest): string {
 
 export function registerAgentEnrollmentRoutes(app: FastifyInstance, service: EnrollmentService): void {
   app.post('/api/v1/agent/enroll', async (request: FastifyRequest<{ Body: EnrollBody }>, reply) => {
-    const values = strings(request.body ?? {}, ['token', 'csrPem', 'installId', 'deviceName', 'agentVersion'])
-    const result = await service.enroll({
-      token: values.token!,
+    const values = strings(request.body ?? {}, [
+      'deviceId', 'csrPem', 'installationId', 'deviceName', 'agentVersion', 'publicKeySha256',
+    ])
+    const result = await service.enrollDirect({
+      deviceId: values.deviceId!,
       csrPem: values.csrPem!,
-      installId: values.installId!,
+      installationId: values.installationId!,
       deviceName: values.deviceName!,
       agentVersion: values.agentVersion!,
+      publicKeySha256: values.publicKeySha256!,
+      sourceIp: request.ip,
     })
     return reply.code(201).send(result)
   })

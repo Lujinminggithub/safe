@@ -11,6 +11,8 @@ const compiler = join(electronRoot, 'node_modules', 'typescript', 'bin', 'tsc')
 const sources = [
   join(electronRoot, 'main', 'modules', 'edr_types.ts'),
   join(electronRoot, 'main', 'modules', 'edr_engine.ts'),
+  join(electronRoot, 'main', 'modules', 'sigma_field_mapping.ts'),
+  join(electronRoot, 'main', 'modules', 'sigma_rule_importer.ts'),
 ]
 const compiledModule = createCompiledModuleResolver(outputRoot, electronRoot)
 
@@ -38,6 +40,7 @@ function main() {
     assert(existsSync(sources[1]), 'edr_engine.ts is missing')
     compileEngine()
     const { EdrEngine, createDefaultEdrPolicy } = require(compiledModule('main/modules/edr_engine.ts'))
+    const { importSigmaRule } = require(compiledModule('main/modules/sigma_rule_importer.ts'))
     const engine = new EdrEngine({ maxProcesses: 3, maxFindings: 20 })
 
     engine.reconcileProcesses([
@@ -238,6 +241,41 @@ function main() {
     const duplicateRule = createDefaultEdrPolicy()
     duplicateRule.rules[1].id = duplicateRule.rules[0].id
     assert.throws(() => new EdrEngine({ policy: duplicateRule }), /INVALID/)
+
+    const sigmaRule = importSigmaRule({
+      title: 'Encoded PowerShell', id: '11111111-2222-4333-8444-555555555555', status: 'stable',
+      author: 'PersonalSafer Test', license: 'DRL-1.1', level: 'high',
+      logsource: { category: 'process_creation', product: 'windows' },
+      detection: { selection: { 'Image|endswith': '\\powershell.exe', 'CommandLine|contains': '-enc' }, condition: 'selection' },
+    })
+    const sigmaEngine = new EdrEngine({ sigmaRules: [sigmaRule] })
+    sigmaEngine.reconcileProcesses([{ pid: 910, parentPid: 1, createTimeMs: 9100,
+      imagePath: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', processName: 'powershell.exe', available: true }], 9_100)
+    findings = sigmaEngine.ingest({ schemaVersion: 1, type: 'process_start', timestampMs: 9_101,
+      processKey: '910:9100', pid: 910, processName: 'powershell.exe',
+      path: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', details: { commandLine: 'powershell.exe -enc AAA' } })
+    const sigmaFinding = findings.find((item) => item.ruleId === sigmaRule.id)
+    assert(sigmaFinding, 'imported Sigma rule did not evaluate inside the EDR engine')
+    assert.equal(sigmaFinding.mode, 'audit')
+    assert.equal(sigmaFinding.response, 'alert')
+    assert.equal(sigmaFinding.evidence.license, 'DRL-1.1')
+
+    const replacementSigmaRule = importSigmaRule({
+      title: 'Suspicious Cmd', id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', status: 'stable',
+      author: 'PersonalSafer Test', license: 'DRL-1.1', level: 'medium',
+      logsource: { category: 'process_creation', product: 'windows' },
+      detection: { selection: { 'Image|endswith': '\\cmd.exe' }, condition: 'selection' },
+    })
+    sigmaEngine.setSigmaRules([replacementSigmaRule])
+    findings = sigmaEngine.ingest({ schemaVersion: 1, type: 'process_start', timestampMs: 9_102,
+      processKey: '910:9100', pid: 910, processName: 'powershell.exe',
+      path: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', details: { commandLine: 'powershell.exe -enc BBB' } })
+    assert(!findings.some((item) => item.ruleId === sigmaRule.id), 'replaced Sigma rule remained active')
+    sigmaEngine.reconcileProcesses([{ pid: 911, parentPid: 1, createTimeMs: 9110,
+      imagePath: 'C:\\Windows\\System32\\cmd.exe', processName: 'cmd.exe', available: true }], 9_110)
+    findings = sigmaEngine.ingest({ schemaVersion: 1, type: 'process_start', timestampMs: 9_111,
+      processKey: '911:9110', pid: 911, processName: 'cmd.exe', path: 'C:\\Windows\\System32\\cmd.exe' })
+    assert(findings.some((item) => item.ruleId === replacementSigmaRule.id), 'replacement Sigma rule was not activated')
 
     process.stdout.write('EDR engine tests passed.\n')
   } finally {

@@ -20,6 +20,7 @@ VOID ProtectQueryState(_Out_ PS_PROTECT_STATUS* Status);
 BOOLEAN ProtectShouldEnforce(VOID);
 BOOLEAN ProtectCanUnload(VOID);
 BOOLEAN ProtectIsPathProtected(_In_z_ const WCHAR* Path, _In_ ULONG ProcessId);
+BOOLEAN ProtectIsUnicodePathProtected(_In_ PCUNICODE_STRING Path, _In_ ULONG ProcessId);
 BOOLEAN ProtectIsProcessProtected(_In_ ULONG ProcessId);
 BOOLEAN ProtectIsMaintenanceProcess(_In_ ULONG ProcessId);
 BOOLEAN ProtectShouldBypassDlp(_In_ ULONG ProcessId);

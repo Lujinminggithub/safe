@@ -8,7 +8,7 @@ assert(existsSync(sourcePath), 'native EDR local sensor source is missing')
 const source = readFileSync(sourcePath, 'utf8')
 const entry = readFileSync(join(root, 'src/native/src/native_entry.cpp'), 'utf8')
 const binding = readFileSync(join(root, 'src/native/binding.gyp'), 'utf8')
-for (const token of ['ITaskService', 'IWbemLocator', 'NetUserEnum', 'captureSnapshot',
+for (const token of ['ITaskService', 'IWbemLocator', 'NetUserEnum', 'captureSnapshot', 'captureSnapshotSync',
   'FROM __EventFilter', 'FROM __EventConsumer', 'FROM __FilterToConsumerBinding',
   'EvtQuery', 'EvtCreateRenderContext', 'actorCreateTimeMs', 'attributions',
   '4698', '4699', '4702', 'Security', '5860', 'NotificationQuery',
@@ -27,6 +27,8 @@ async function main() {
   if (addonPath) {
     const addon = require(addonPath)
     assert.equal(typeof addon.edr?.local_sensor?.captureSnapshot, 'function', 'built addon is stale: local sensor export is missing')
+    assert.equal(typeof addon.edr?.local_sensor?.captureSnapshotSync, 'function',
+      'built addon is stale: synchronous isolated-worker snapshot export is missing')
     assert.equal(typeof addon.edr?.local_sensor?.sealBaselineKey, 'function', 'DPAPI baseline key sealer is missing')
     assert.equal(typeof addon.edr?.local_sensor?.unsealBaselineKey, 'function', 'DPAPI baseline key unsealer is missing')
     const key = Buffer.from('local-system-baseline-test-key')
@@ -59,6 +61,14 @@ async function main() {
       'steady-state persistence polling still generated recovery blobs')
     assert(lightweight.persistence.items.some((item) => !item.id.endsWith(':__family__') && /^[a-f0-9]{64}$/.test(item.aclDigest)),
       'steady-state persistence polling omitted ACL digests')
+    const synchronous = addon.edr.local_sensor.captureSnapshotSync({ includeRecoveryBlobs: false })
+    for (const section of ['tasks', 'wmi', 'accounts', 'persistence']) {
+      assert(['active', 'degraded', 'unsupported'].includes(synchronous[section]?.state),
+        `synchronous ${section} state is invalid`)
+      assert(Array.isArray(synchronous[section]?.items), `synchronous ${section} items are missing`)
+    }
+    assert(synchronous.persistence.items.every((item) => item.recoveryBlob === undefined),
+      'synchronous steady-state snapshot generated recovery blobs')
     assert.equal(snapshot.accounts.state, 'active', `account inventory failed: ${snapshot.accounts.details}`)
   }
   process.stdout.write(`EDR native local sensor contract passed${addonPath ? ' with live snapshot' : ''}.\n`)

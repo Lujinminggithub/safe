@@ -6,6 +6,7 @@ import { EdrIncidentStore } from './edr_incident_store'
 import { EdrStore } from './edr_store'
 import { EDR_SCHEMA_VERSION, type EdrCapabilityId, type EdrCheckpoint, type EdrFinding, type EdrIncident, type EdrObservation, type EdrObservationType, type EdrPolicy, type EdrProcessIdentity, type EdrProcessNode, type EdrProcessSnapshot, type EdrStatus, type EdrTransportEvent, type EdrTransportRecord } from './edr_types'
 import { inspectScriptCommandLine } from './edr_command_line'
+import type { ImportedSigmaRule } from './sigma_rule_importer'
 
 export interface EdrRuntimeOptions {
   store?: EdrStore
@@ -16,6 +17,11 @@ export interface EdrRuntimeOptions {
   identityResolver?: (pid: number, processName: string, createTimeMs: number) => EdrProcessIdentity
   fileIdentityResolver?: (path: string) => object
   evaluateInitialSnapshot?: boolean
+  sigmaRules?: ImportedSigmaRule[]
+  trustedProductPaths?: string[]
+  trustedProductIdentities?: Array<{ path: string; sha256: string }>
+  trustedSystemPathPrefixes?: string[]
+  trustedProductChildExecutables?: string[]
 }
 
 export class EdrRuntime {
@@ -36,8 +42,22 @@ export class EdrRuntime {
     this.store = options.store || new EdrStore(storageRoot)
     this.eventStore = options.eventStore || new EdrEventStore(join(storageRoot, 'events'))
     this.incidentStore = options.incidentStore || new EdrIncidentStore(join(storageRoot, 'incidents'))
-    const persistedPolicy = this.store.loadPolicy()
-    this.engine = new EdrEngine({ policy: persistedPolicy || createDefaultEdrPolicy() })
+    let persistedPolicy: EdrPolicy | undefined
+    let policyFallbackWarning = ''
+    try {
+      persistedPolicy = this.store.loadPolicy()
+    } catch (error: any) {
+      if (error?.message !== 'EDR_POLICY_CORRUPT') throw error
+      policyFallbackWarning = 'EDR_POLICY_CORRUPT; rejected persisted policy and retained built-in P0 protection'
+    }
+    this.engine = new EdrEngine({
+      policy: persistedPolicy || createDefaultEdrPolicy(),
+      sigmaRules: options.sigmaRules,
+      trustedProductPaths: options.trustedProductPaths,
+      trustedProductIdentities: options.trustedProductIdentities,
+      trustedSystemPathPrefixes: options.trustedSystemPathPrefixes,
+      trustedProductChildExecutables: options.trustedProductChildExecutables,
+    })
     this.engine.restoreFindings(this.store.loadFindings())
     const checkpoint = this.incidentStore.loadCheckpoint()
     if (checkpoint) {
@@ -46,7 +66,7 @@ export class EdrRuntime {
     }
     const findingWarning = this.store.getFindingLoadWarning?.()
     this.engine.setCapability('finding_store', findingWarning ? 'degraded' : 'active', findingWarning || 'Redundant bounded finding store ready')
-    const policyWarning = this.store.getPolicyLoadWarning?.()
+    const policyWarning = policyFallbackWarning || this.store.getPolicyLoadWarning?.()
     this.engine.setCapability('policy_store', policyWarning ? 'degraded' : 'active', policyWarning || 'Redundant atomic policy store ready')
     this.syncEventStoreCapability()
     const incidentHealth = this.incidentStore.health()
@@ -390,6 +410,10 @@ export class EdrRuntime {
 
   getPolicy(): EdrPolicy {
     return this.engine.getPolicy()
+  }
+
+  setSigmaRules(rules: ImportedSigmaRule[]): void {
+    this.engine.setSigmaRules(rules)
   }
 
   resolveProcessKey(pid: number, timestampMs: number): string | null {

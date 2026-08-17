@@ -153,19 +153,44 @@ function isNetworkTarget(value: string): boolean {
   return host.split('.').every((label) => /^[\p{L}\p{N}](?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])?$/u.test(label))
 }
 
-function formatTarget(value: unknown): string {
+const ACTIVITY_TARGETS: Readonly<Record<string, string>> = {
+  process_start: '进程启动行为',
+  process_exit: '进程退出行为',
+  image_load: '程序模块加载',
+  handle_access: '受保护进程访问',
+  file_create: '文件创建操作',
+  file_write: '文件写入操作',
+  file_delete: '文件删除操作',
+  file_rename: '文件重命名操作',
+  registry_change: '系统配置修改',
+  network_connect: '网络连接',
+  dns_query: '域名访问',
+  scheduled_task_change: '计划任务修改',
+  wmi_subscription_change: 'WMI 永久订阅修改',
+  service_change: '系统服务修改',
+  account_change: '系统账户修改',
+  protection_change: '安全防护设置修改',
+}
+
+function activityTarget(finding: unknown): string {
+  const evidence = ownDataValue(finding, 'evidence')
+  const observationType = ownDataValue(evidence, 'observationType')
+  return typeof observationType === 'string' ? ACTIVITY_TARGETS[observationType] || '设备安全操作' : 'This device'
+}
+
+function formatTarget(value: unknown, fallback = 'This device'): string {
   if (typeof value !== 'string' || value.length === 0 || value.length > 4096 ||
-      CONTROL_CHARACTER.test(value)) return 'This device'
+      CONTROL_CHARACTER.test(value)) return fallback
   const trimmed = value.trim()
   if (!trimmed || containsInternalIdentifier(trimmed) || containsJsonStructure(trimmed) || /^[\[{]/u.test(trimmed) ||
-      /\b[\p{L}_][\p{L}\p{N}_-]{1,32}\s*=/iu.test(trimmed)) return 'This device'
+      /\b[\p{L}_][\p{L}\p{N}_-]{1,32}\s*=/iu.test(trimmed)) return fallback
   if (/^[a-z]:[\\/]/iu.test(trimmed) || /^\\\\[^\\/]+[\\/][^\\/]+/u.test(trimmed)) {
     const normalized = win32.normalize(trimmed.replaceAll('/', '\\'))
-    return normalized.length <= 1024 ? normalized : 'This device'
+    return normalized.length <= 1024 ? normalized : fallback
   }
   if (isNetworkTarget(trimmed)) return trimmed
   if (trimmed.length <= 128 && GENERAL_TARGET.test(trimmed)) return trimmed
-  return 'This device'
+  return fallback
 }
 
 function eventSeverity(severity: unknown): UserVisibleSecurityEvent['severity'] {
@@ -184,10 +209,13 @@ function eventTitle(severity: UserVisibleSecurityEvent['severity']): string {
 }
 
 function eventOutcome(finding: unknown): UserVisibleSecurityEvent['outcome'] {
-  const response = ownDataValue(finding, 'response')
-  const mode = ownDataValue(finding, 'mode')
-  if (response === 'quarantine' || response === 'isolate_network') return 'contained'
-  if (mode === 'block' || response === 'block_operation') return 'blocked'
+  const evidence = ownDataValue(finding, 'evidence')
+  const responseState = ownDataValue(evidence, 'responseState')
+  const responseAction = ownDataValue(evidence, 'responseAction')
+  if (responseState === 'failed') return 'failed'
+  if (responseState === 'succeeded' &&
+      (responseAction === 'quarantine_file' || responseAction === 'isolate_network')) return 'contained'
+  if (responseState === 'succeeded' || ownDataValue(evidence, 'operationBlocked') === true) return 'blocked'
   return 'observed'
 }
 
@@ -207,7 +235,7 @@ export function mapFindingToUserEvent(finding: unknown): UserVisibleSecurityEven
     severity,
     title: eventTitle(severity),
     application: formatApplication(ownDataValue(finding, 'processName')),
-    target: formatTarget(ownDataValue(finding, 'target')),
+    target: formatTarget(ownDataValue(finding, 'target'), activityTarget(finding)),
     outcome: eventOutcome(finding),
   }
 }

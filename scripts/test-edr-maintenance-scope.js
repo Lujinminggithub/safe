@@ -23,6 +23,6 @@ assert(device.includes('PS_PROTECT_CHALLENGE_REQUEST request'), 'challenge IOCTL
 assert(trustedUnlock.includes("operation: 'driver_unload' | 'product_uninstall' | 'product_repair'"),
   'Broker maintenance API accepts an unscoped unlock')
 assert(trustedUnlock.includes('policyGeneration'), 'Broker maintenance ticket is not bound to policy generation')
-assert(protect.includes('protectedTarget &&\n        !ProtectIsProcessProtected(sourcePid)'),
-  'registered product processes cannot manage their own Electron child processes while protection is locked')
+assert(protect.includes('protectedTarget && !ProtectIsMaintenanceProcess(sourcePid)'),
+  'only an authorized maintenance process may manage protected product processes')
 process.stdout.write('EDR maintenance scope contract passed.\n')

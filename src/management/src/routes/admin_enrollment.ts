@@ -7,20 +7,17 @@ interface CreateTokenBody {
   deviceGroup?: unknown
 }
 
+export interface EnrollmentBootstrapOptions {
+  managementUrl: string
+  tenantId: string
+  trustAnchorSha256: string
+  signingKeys: Array<{ usage: 'policy' | 'task' | 'uninstall'; algorithm: 'ed25519'; keyId: string; publicKeyPem: string }>
+}
+
 export function registerAdminEnrollmentRoutes(app: FastifyInstance, auth: AdminAuthService,
-    enrollment: EnrollmentService): void {
+    enrollment: EnrollmentService, bootstrap?: EnrollmentBootstrapOptions): void {
   app.post('/api/v1/enrollment-tokens', async (request: FastifyRequest<{ Body: CreateTokenBody }>, reply) => {
-    const session = await auth.requireRequestPermission(request, 'device.manage')
-    const body = request.body ?? {}
-    if (typeof body.expiresAt !== 'string' ||
-        (body.deviceGroup !== undefined && body.deviceGroup !== null && typeof body.deviceGroup !== 'string')) {
-      throw new Error('ENROLLMENT_TOKEN_REQUEST_INVALID')
-    }
-    const created = await enrollment.createToken({
-      expiresAt: body.expiresAt,
-      actorId: session.user.id,
-      ...(body.deviceGroup === undefined ? {} : { deviceGroup: body.deviceGroup as string | null }),
-    })
-    return reply.code(201).send(created)
+    await auth.requireRequestPermission(request, 'device.manage')
+    return reply.code(410).send({ error: 'ENROLLMENT_FILE_DOWNLOAD_RETIRED' })
   })
 }

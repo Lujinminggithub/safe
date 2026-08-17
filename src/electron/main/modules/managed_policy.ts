@@ -64,6 +64,13 @@ export interface ManagedManagementPolicy {
     readonly addresses?: readonly string[]
     readonly ports?: readonly number[]
   }
+  readonly migration?: {
+    readonly fromOrigin: string
+    readonly toOrigin: string
+    readonly trustAnchorSha256: string
+    readonly effectiveAt: string
+    readonly rollbackUntil: string
+  }
 }
 
 export interface ManagedPolicyEnvelope {
@@ -123,13 +130,16 @@ export const AGENT_NOTIFICATION_FIELDS = ['enabled', 'minimumSeverity', 'display
 const RESPONSE_FIELDS = ['defaults', 'rules'] as const
 export const RESPONSE_RULE_FIELDS = ['ruleId', 'actions', 'maxTargets', 'timeoutMs', 'failureMode'] as const
 export const RESPONSE_DEFAULT_FIELDS = ['actions', 'maxTargets', 'timeoutMs', 'failureMode'] as const
-const MANAGEMENT_FIELDS = ['endpoints', 'tls', 'connection', 'bypass'] as const
+const MANAGEMENT_FIELDS = ['endpoints', 'tls', 'connection', 'bypass', 'migration'] as const
 export const MANAGEMENT_ENDPOINT_FIELDS = ['id', 'httpsUrl', 'websocketUrl', 'priority'] as const
 export const MANAGEMENT_TLS_FIELDS = ['minimumVersion', 'requireMutualTls', 'trustAnchorIds'] as const
 export const MANAGEMENT_CONNECTION_FIELDS = [
   'heartbeatSeconds', 'pollIntervalSeconds', 'requestTimeoutMs', 'maxBackoffSeconds',
 ] as const
 export const MANAGEMENT_BYPASS_FIELDS = ['addresses', 'ports'] as const
+export const MANAGEMENT_MIGRATION_FIELDS = [
+  'fromOrigin', 'toOrigin', 'trustAnchorSha256', 'effectiveAt', 'rollbackUntil',
+] as const
 const MAX_SCHEMA_ERROR_LENGTH = 256
 
 export function ownDataValue<T = unknown>(source: object, key: PropertyKey): T | undefined {
@@ -237,6 +247,7 @@ function validateEnvelopeSchema(
   addUnknownFields(management?.tls, MANAGEMENT_TLS_FIELDS, 'management.tls', add)
   addUnknownFields(management?.connection, MANAGEMENT_CONNECTION_FIELDS, 'management.connection', add)
   addUnknownFields(management?.bypass, MANAGEMENT_BYPASS_FIELDS, 'management.bypass', add)
+  addUnknownFields(management?.migration, MANAGEMENT_MIGRATION_FIELDS, 'management.migration', add)
 }
 
 function hasOnlyOptionalTypes(
@@ -305,7 +316,24 @@ function isManagedManagementPolicy(value: unknown): boolean {
   const bypassValid = value.bypass === undefined || (!!bypass &&
     (bypass.addresses === undefined || isStringArray(bypass.addresses)) &&
     (bypass.ports === undefined || isNumberArray(bypass.ports)))
-  return endpointsValid && tlsValid && connectionValid && bypassValid
+  const migration = isPlainObject(value.migration) ? value.migration : undefined
+  const migrationValid = value.migration === undefined || (!!migration &&
+    Object.keys(migration).length === MANAGEMENT_MIGRATION_FIELDS.length &&
+    MANAGEMENT_MIGRATION_FIELDS.every((field) => typeof migration[field] === 'string') &&
+    isHttpsOrigin(migration.fromOrigin) && isHttpsOrigin(migration.toOrigin) &&
+    /^[a-f0-9]{64}$/u.test(String(migration.trustAnchorSha256)) &&
+    parseIsoDate(migration.effectiveAt) !== null && parseIsoDate(migration.rollbackUntil) !== null &&
+    Date.parse(String(migration.rollbackUntil)) > Date.parse(String(migration.effectiveAt)))
+  return endpointsValid && tlsValid && connectionValid && bypassValid && migrationValid
+}
+
+function isHttpsOrigin(value: unknown): boolean {
+  if (typeof value !== 'string') return false
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' && url.origin === value && !url.username && !url.password &&
+      url.pathname === '/' && !url.search && !url.hash
+  } catch { return false }
 }
 
 export function compareManagedAgentVersions(left: string, right: string): number | null {

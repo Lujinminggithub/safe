@@ -1938,7 +1938,7 @@ PolicyEngineQueryNetAction(
 
     /* QUIC/HTTP3 hides the hostname from the TCP SNI parser. Refuse UDP/443
        while domain rules exist so browsers retry over TCP and become inspectable. */
-    if (Url == NULL && EventType == EventNetworkConnect &&
+    if (Url == NULL && EventType == EventNetworkConnect && snapshot->QuicFallbackBlock &&
         Protocol == PS_IPPROTO_UDP && RemotePort == 443 &&
         snapshot->BlockedDomainCount > 0) {
         action = ActionBlocked;
@@ -1988,4 +1988,83 @@ PolicyEngineQueryNetAction(
 
     PolicyEngineFreeSnapshot(snapshot);
     return action;
+}
+
+static
+BOOLEAN
+PolicyAddressMatchesPrefix(
+    _In_reads_(AddressBytes) const UCHAR* Address,
+    _In_ ULONG AddressBytes,
+    _In_ const PS_IP_PREFIX* Prefix
+    )
+{
+    ULONG fullBytes;
+    UCHAR remainingBits;
+    UCHAR mask;
+    if (Address == NULL || Prefix == NULL || Prefix->PrefixLength > AddressBytes * 8) return FALSE;
+    fullBytes = Prefix->PrefixLength / 8;
+    remainingBits = Prefix->PrefixLength % 8;
+    if (fullBytes > 0 && RtlCompareMemory(Address, Prefix->Address, fullBytes) != fullBytes) return FALSE;
+    if (remainingBits == 0) return TRUE;
+    mask = (UCHAR)(0xFF << (8 - remainingBits));
+    return (Address[fullBytes] & mask) == (Prefix->Address[fullBytes] & mask);
+}
+
+static
+BOOLEAN
+PolicyEngineShouldBlockRemoteAddress(
+    _In_ ULONG ProcessId,
+    _In_ UCHAR AddressFamily,
+    _In_reads_(AddressBytes) const UCHAR* Address,
+    _In_ ULONG AddressBytes
+    )
+{
+    PPS_POLICY_DATA snapshot;
+    WCHAR processName[260];
+    ULONG count;
+    ULONG i;
+    BOOLEAN blocked = FALSE;
+    if (ProtectShouldBypassDlp(ProcessId)) return FALSE;
+    snapshot = PolicyEngineAllocateSnapshot();
+    if (snapshot == NULL) return FALSE;
+    if (!snapshot->NetworkFilterEnabled) {
+        PolicyEngineFreeSnapshot(snapshot);
+        return FALSE;
+    }
+    processName[0] = L'\0';
+    if (ProcessId != 0 && KeGetCurrentIrql() <= APC_LEVEL) {
+        ProcessTrackerGetProcessNameById((HANDLE)(ULONG_PTR)ProcessId, processName, ARRAYSIZE(processName));
+        if (PolicyMatchesAllowedProcessName(snapshot, processName)) {
+            PolicyEngineFreeSnapshot(snapshot);
+            return FALSE;
+        }
+    }
+    count = snapshot->BlockedIpPrefixCount;
+    if (count > PS_MAX_BLOCK_IP_PREFIX) count = PS_MAX_BLOCK_IP_PREFIX;
+    for (i = 0; i < count; ++i) {
+        if (snapshot->BlockedIpPrefixes[i].AddressFamily == AddressFamily &&
+            PolicyAddressMatchesPrefix(Address, AddressBytes, &snapshot->BlockedIpPrefixes[i])) {
+            blocked = TRUE;
+            break;
+        }
+    }
+    PolicyEngineFreeSnapshot(snapshot);
+    return blocked;
+}
+
+BOOLEAN
+PolicyEngineShouldBlockRemoteAddressV4(_In_ ULONG ProcessId, _In_ UINT32 RemoteAddress)
+{
+    UCHAR address[4] = {
+        (UCHAR)(RemoteAddress >> 24), (UCHAR)(RemoteAddress >> 16),
+        (UCHAR)(RemoteAddress >> 8), (UCHAR)RemoteAddress
+    };
+    return PolicyEngineShouldBlockRemoteAddress(ProcessId, 4, address, sizeof(address));
+}
+
+BOOLEAN
+PolicyEngineShouldBlockRemoteAddressV6(_In_ ULONG ProcessId, _In_reads_(16) const UCHAR* RemoteAddress)
+{
+    if (RemoteAddress == NULL) return FALSE;
+    return PolicyEngineShouldBlockRemoteAddress(ProcessId, 6, RemoteAddress, 16);
 }

@@ -22,7 +22,7 @@ describe('administrator session', () => {
     }), { status: 200, headers: { 'content-type': 'application/json' } })))
 
     const session = useSessionStore()
-    await session.login({ username: 'admin', password: 'password', totp: '123456' })
+    await session.login({ username: 'admin', password: 'password' })
 
     expect(session.user?.role).toBe('system_admin')
     expect(session.bootstrapPending).toBe(true)
@@ -30,7 +30,7 @@ describe('administrator session', () => {
     expect(sessionStorage.length).toBe(0)
   })
 
-  it('allows the first credential submission to omit TOTP without persisting bootstrap state', async () => {
+  it('sends only username and password and ignores TOTP enrollment state', async () => {
     const fetchMock = vi.fn(async (_input: string | URL | Request, _init?: RequestInit) => new Response(JSON.stringify({
       user: { id: 'admin-1', username: 'admin', role: 'system_admin' },
       csrfToken: 'csrf-1',
@@ -45,13 +45,12 @@ describe('administrator session', () => {
     const request = fetchMock.mock.calls[0]?.[1]
     if (!request) throw new Error('login request was not sent')
     expect(JSON.parse(String(request.body))).toEqual({ username: 'admin', password: 'admin123' })
-    expect(session.bootstrap).toEqual({ mustChangePassword: true, mustEnrollTotp: true })
+    expect(session.bootstrapPending).toBe(true)
     expect(localStorage.length).toBe(0)
     expect(sessionStorage.length).toBe(0)
   })
 
-  it('clears the local bootstrap session after TOTP confirmation revokes it on the server', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 204 })))
+  it('does not treat TOTP enrollment alone as pending bootstrap work', async () => {
     const session = useSessionStore()
     session.apply({
       user: { id: 'admin-1', username: 'admin', role: 'system_admin' },
@@ -60,10 +59,7 @@ describe('administrator session', () => {
       bootstrap: { mustChangePassword: false, mustEnrollTotp: true },
     })
 
-    await session.confirmBootstrapTotp('123456')
-
-    expect(session.user).toBeNull()
-    expect(session.bootstrap).toBeNull()
+    expect(session.user?.id).toBe('admin-1')
     expect(session.bootstrapPending).toBe(false)
   })
 

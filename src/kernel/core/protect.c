@@ -49,6 +49,7 @@ typedef struct _PS_PROTECT_CONTEXT {
     volatile LONG Enabled;
     volatile LONG Mode;
     volatile LONG64 UnlockExpire;
+    volatile LONG UnloadAuthorized;
     volatile LONG FailedUnlocks;
     BOOLEAN ChallengeActive;
     PS_PROTECT_TICKET Challenge;
@@ -712,6 +713,7 @@ ProtectRelockDpc(
     if (expiry != 0 && expiry <= now.QuadPart) {
         InterlockedExchange(&gProtect.Mode, PS_PROTECT_MODE_LOCKED);
         InterlockedExchange64(&gProtect.UnlockExpire, 0);
+        InterlockedExchange(&gProtect.UnloadAuthorized, FALSE);
     }
 }
 
@@ -921,9 +923,10 @@ ProtectHandlePreOperation(_In_ PVOID RegistrationContext, _Inout_ POB_PRE_OPERAT
     credentialAction = credentialTarget
         ? PolicyEngineQueryEdrCredentialProcessAction()
         : FileActionNone;
-    if (objectType == PS_EDR_HANDLE_OBJECT_PROCESS && protectedTarget &&
-        !ProtectIsProcessProtected(sourcePid)) {
-        *desiredAccess &= ~PS_PROTECT_DENIED_PROCESS_ACCESS;
+    if (protectedTarget && !ProtectIsMaintenanceProcess(sourcePid)) {
+        *desiredAccess &= objectType == PS_EDR_HANDLE_OBJECT_PROCESS
+            ? ~PS_PROTECT_DENIED_PROCESS_ACCESS
+            : ~PS_EDR_AUDITED_THREAD_ACCESS;
     }
     if (credentialAction == FileActionBlock && !ProtectShouldBypassDlp(sourcePid)) {
         *desiredAccess &= objectType == PS_EDR_HANDLE_OBJECT_PROCESS
@@ -1051,6 +1054,7 @@ ProtectShouldEnforce(VOID)
     if (expiry <= now.QuadPart) {
         InterlockedExchange(&gProtect.Mode, PS_PROTECT_MODE_LOCKED);
         InterlockedExchange64(&gProtect.UnlockExpire, 0);
+        InterlockedExchange(&gProtect.UnloadAuthorized, FALSE);
         return TRUE;
     }
     return FALSE;
@@ -1058,8 +1062,8 @@ ProtectShouldEnforce(VOID)
 
 BOOLEAN ProtectCanUnload(VOID)
 {
-    (VOID)ProtectShouldEnforce();
-    return ProtectIsMaintenanceProcess(HandleToULong(PsGetCurrentProcessId()));
+    if (ProtectShouldEnforce()) return FALSE;
+    return InterlockedCompareExchange(&gProtect.UnloadAuthorized, 0, 1) == 1;
 }
 
 BOOLEAN
@@ -1075,6 +1079,27 @@ ProtectIsPathProtected(_In_z_ const WCHAR* Path, _In_ ULONG ProcessId)
     KeAcquireSpinLock(&gProtect.ListLock, &oldIrql);
     for (i = 0; i < gProtect.PathCount; ++i) {
         if (ProtectPathPrefixMatches(Path, gProtect.Paths[i])) {
+            matched = TRUE;
+            break;
+        }
+    }
+    KeReleaseSpinLock(&gProtect.ListLock, oldIrql);
+    return matched;
+}
+
+BOOLEAN
+ProtectIsUnicodePathProtected(_In_ PCUNICODE_STRING Path, _In_ ULONG ProcessId)
+{
+    KIRQL oldIrql;
+    ULONG i;
+    BOOLEAN matched = FALSE;
+
+    if (Path == NULL || Path->Buffer == NULL) return FALSE;
+    (VOID)ProtectShouldEnforce();
+    if (ProtectIsMaintenanceProcess(ProcessId)) return FALSE;
+    KeAcquireSpinLock(&gProtect.ListLock, &oldIrql);
+    for (i = 0; i < gProtect.PathCount; ++i) {
+        if (ProtectUnicodePathMatches(Path, gProtect.Paths[i])) {
             matched = TRUE;
             break;
         }
@@ -1268,6 +1293,7 @@ ProtectControl(_In_ const PS_PROTECT_CONTROL* Control)
             &gProtect.UnlockExpire,
             now.QuadPart + 120LL * 10000000LL);
         InterlockedExchange(&gProtect.Mode, PS_PROTECT_MODE_UNLOCKED);
+        InterlockedExchange(&gProtect.UnloadAuthorized, TRUE);
         dueTime.QuadPart = -120LL * 10000000LL;
         KeSetTimer(&gProtect.RelockTimer, dueTime, &gProtect.RelockDpc);
         return STATUS_SUCCESS;
@@ -1447,6 +1473,7 @@ ProtectUnlock(_In_ const PS_PROTECT_UNLOCK_REQUEST* Request)
     InterlockedExchange64(&gProtect.UnlockExpire,
         now.QuadPart + (LONG64)Request->Ticket.TtlSeconds * 10000000LL);
     InterlockedExchange(&gProtect.Mode, PS_PROTECT_MODE_UNLOCKED);
+    InterlockedExchange(&gProtect.UnloadAuthorized, TRUE);
     dueTime.QuadPart = -(LONG64)Request->Ticket.TtlSeconds * 10000000LL;
     KeSetTimer(&gProtect.RelockTimer, dueTime, &gProtect.RelockDpc);
     status = STATUS_SUCCESS;
@@ -1463,6 +1490,7 @@ ProtectRelock(VOID)
     KeCancelTimer(&gProtect.RelockTimer);
     InterlockedExchange(&gProtect.Mode, PS_PROTECT_MODE_LOCKED);
     InterlockedExchange64(&gProtect.UnlockExpire, 0);
+    InterlockedExchange(&gProtect.UnloadAuthorized, FALSE);
 }
 
 VOID

@@ -5,13 +5,11 @@ import { fileURLToPath } from 'node:url'
 
 import cookie from '@fastify/cookie'
 import Fastify from 'fastify'
-import { newDb } from 'pg-mem'
-
 import { AdminAuthService } from '../src/auth/admin_auth_service.ts'
 import { hashBootstrapPassword, hashPassword } from '../src/auth/passwords.ts'
 import { createSessionCredentials } from '../src/auth/sessions.ts'
-import { createTotpToken, decryptTotpSecret, encryptTotpSecret, generateTotpSecret } from '../src/auth/totp.ts'
 import { runMigrations } from '../src/database.ts'
+import { newPostgresTestDb } from './pg_mem.ts'
 import { registerAdminAuthRoutes } from '../src/routes/admin_auth.ts'
 import { registerManagementErrorHandler } from '../src/error_handler.ts'
 
@@ -19,17 +17,15 @@ const here = dirname(fileURLToPath(import.meta.url))
 const migrationDirectory = join(here, '..', 'src', 'migrations')
 
 async function fixture() {
-  const memory = newDb({ autoCreateForeignKeyIndices: true })
+  const memory = newPostgresTestDb()
   const adapter = memory.adapters.createPg()
   const pool = new adapter.Pool()
   await runMigrations(pool, migrationDirectory)
   const masterKey = Buffer.alloc(32, 11)
-  const secret = generateTotpSecret()
   await pool.query(`
-    insert into admin_users(id, username, password_hash, totp_secret_ciphertext, role)
-    values($1, $2, $3, $4, $5)
-  `, ['admin-1', 'auditor', await hashPassword('Correct Horse Battery 2026!'),
-    encryptTotpSecret(secret, masterKey), 'auditor'])
+    insert into admin_users(id, username, password_hash, role)
+    values($1, $2, $3, $4)
+  `, ['admin-1', 'auditor', await hashPassword('Correct Horse Battery 2026!'), 'auditor'])
   const service = await AdminAuthService.create({ pool, masterKey, secureCookies: true })
   const app = Fastify({ logger: false })
   registerManagementErrorHandler(app)
@@ -40,7 +36,7 @@ async function fixture() {
     return reply.code(204).send()
   })
   await app.ready()
-  return { app, pool, secret }
+  return { app, pool }
 }
 
 function sessionCookie(response) {
@@ -52,13 +48,13 @@ function sessionCookie(response) {
 const bootstrapMasterKey = Buffer.alloc(32, 23)
 
 async function bootstrapFixture(options = {}) {
-  const memory = newDb({ autoCreateForeignKeyIndices: true })
+  const memory = newPostgresTestDb()
   const adapter = memory.adapters.createPg()
   const pool = new adapter.Pool()
   await runMigrations(pool, migrationDirectory)
   await pool.query(`
     insert into admin_users(id, username, password_hash, role, must_change_password, must_enroll_totp)
-    values($1, 'admin', $2, 'system_admin', true, true)
+    values($1, 'admin', $2, 'system_admin', true, false)
   `, ['bootstrap-admin', await hashBootstrapPassword('admin123')])
   const service = await AdminAuthService.create({ pool, masterKey: bootstrapMasterKey,
     secureCookies: true, ...options })
@@ -92,25 +88,12 @@ async function changeBootstrapPassword(app, session, newPassword) {
   assert.equal(response.statusCode, 200)
 }
 
-async function totpTokenWithVerificationMargin(secret) {
-  const periodMs = 30_000
-  const remainingMs = periodMs - (Date.now() % periodMs)
-  if (remainingMs < 5_000) await new Promise((resolve) => setTimeout(resolve, remainingMs + 100))
-  return createTotpToken(secret)
-}
-
-test('login requires password and TOTP and creates a secure opaque session', async () => {
-  const { app, pool, secret } = await fixture()
-  const invalid = await app.inject({
-    method: 'POST',
-    url: '/api/v1/auth/login',
-    payload: { username: 'auditor', password: 'Correct Horse Battery 2026!', totp: '000000' },
-  })
-  assert.equal(invalid.statusCode, 401)
+test('login requires a password and creates a secure opaque session', async () => {
+  const { app, pool } = await fixture()
   const login = await app.inject({
     method: 'POST',
     url: '/api/v1/auth/login',
-    payload: { username: 'auditor', password: 'Correct Horse Battery 2026!', totp: await createTotpToken(secret) },
+    payload: { username: 'auditor', password: 'Correct Horse Battery 2026!', totp: 'ignored-legacy-value' },
   })
   assert.equal(login.statusCode, 200)
   assert.match(login.headers['set-cookie'], /HttpOnly/iu)
@@ -129,11 +112,11 @@ test('login requires password and TOTP and creates a secure opaque session', asy
 })
 
 test('session-bound CSRF protects writes and auditors cannot publish policy', async () => {
-  const { app, pool, secret } = await fixture()
+  const { app, pool } = await fixture()
   const login = await app.inject({
     method: 'POST',
     url: '/api/v1/auth/login',
-    payload: { username: 'auditor', password: 'Correct Horse Battery 2026!', totp: await createTotpToken(secret) },
+    payload: { username: 'auditor', password: 'Correct Horse Battery 2026!' },
   })
   const cookieHeader = sessionCookie(login)
   const csrfToken = login.json().csrfToken
@@ -208,45 +191,11 @@ test('login preserves its original transaction error when rollback also fails', 
   assert.deepEqual(releases, [rollbackError])
 })
 
-test('TOTP confirmation preserves its original transaction error when rollback also fails', async () => {
-  const originalError = new Error('TOTP_UPDATE_FAILURE')
-  const rollbackError = new Error('TOTP_ROLLBACK_FAILURE')
-  const releases = []
-  const credentials = createSessionCredentials()
-  const secret = generateTotpSecret()
-  const client = {
-    async query(sql) {
-      if (/update admin_users set totp_secret_ciphertext/iu.test(sql)) throw originalError
-      if (sql === 'rollback') throw rollbackError
-      return { rows: [], rowCount: 1 }
-    },
-    release(error) { releases.push(error) },
-  }
-  const pool = {
-    async query() {
-      return { rows: [{ session_id: 'fault-totp-session', csrf_hash: credentials.csrfTokenHash,
-        expires_at: new Date(Date.now() + 60_000), user_id: 'fault-totp-user', username: 'admin',
-        role: 'system_admin', must_change_password: false, must_enroll_totp: true, bootstrap_only: true }],
-      rowCount: 1 }
-    },
-    async connect() { return client },
-  }
-  const service = await AdminAuthService.create({ pool, masterKey: bootstrapMasterKey, secureCookies: true })
-  service.pendingTotp.set('fault-totp-session', { userId: 'fault-totp-user',
-    secretCiphertext: encryptTotpSecret(secret, bootstrapMasterKey), expiresAtMs: Date.now() + 60_000 })
-  const request = { cookies: { ps_session: credentials.sessionToken },
-    headers: { 'x-csrf-token': credentials.csrfToken } }
-  const token = await createTotpToken(secret)
-  await assert.rejects(() => service.confirmTotpEnrollment(request, token),
-    (error) => error === originalError)
-  assert.deepEqual(releases, [rollbackError])
-})
-
 describe('bootstrap authentication flow', () => {
   test('fresh login omits TOTP and cannot use management permissions', async () => {
     const { app, pool } = await bootstrapFixture()
     const session = await bootstrapLogin(app)
-    assert.deepEqual(session.response.json().bootstrap, { mustChangePassword: true, mustEnrollTotp: true })
+    assert.deepEqual(session.response.json().bootstrap, { mustChangePassword: true, mustEnrollTotp: false })
     const stored = await pool.query('select bootstrap_only from admin_sessions where user_id = $1',
       ['bootstrap-admin'])
     assert.equal(stored.rows[0]?.bootstrap_only, true)
@@ -259,7 +208,7 @@ describe('bootstrap authentication flow', () => {
     assert.equal(write.statusCode, 428)
     const me = await app.inject({ method: 'GET', url: '/api/v1/auth/me',
       headers: { cookie: session.cookie } })
-    assert.deepEqual(me.json().bootstrap, { mustChangePassword: true, mustEnrollTotp: true })
+    assert.deepEqual(me.json().bootstrap, { mustChangePassword: true, mustEnrollTotp: false })
     await app.close()
     await pool.end()
   })
@@ -278,16 +227,18 @@ describe('bootstrap authentication flow', () => {
 
   test('password change enforces CSRF, sequence, current password, and password policy', async () => {
     const { app, pool } = await bootstrapFixture()
+    await pool.query(`update admin_users set totp_secret_ciphertext = 'legacy-secret',
+      must_enroll_totp = true where id = 'bootstrap-admin'`)
     const session = await bootstrapLogin(app)
     const missingCsrf = await app.inject({ method: 'GET', url: '/api/v1/auth/bootstrap/status',
       headers: { cookie: session.cookie } })
     assert.equal(missingCsrf.statusCode, 403)
     const status = await app.inject({ method: 'GET', url: '/api/v1/auth/bootstrap/status',
       headers: { cookie: session.cookie, 'x-csrf-token': session.csrf } })
-    assert.deepEqual(status.json().bootstrap, { mustChangePassword: true, mustEnrollTotp: true })
+    assert.deepEqual(status.json().bootstrap, { mustChangePassword: true, mustEnrollTotp: false })
     const early = await app.inject({ method: 'POST', url: '/api/v1/auth/bootstrap/totp/start',
       headers: { cookie: session.cookie, 'x-csrf-token': session.csrf } })
-    assert.equal(early.statusCode, 409)
+    assert.equal(early.statusCode, 410)
     const wrong = await app.inject({ method: 'POST', url: '/api/v1/auth/bootstrap/password',
       headers: { cookie: session.cookie, 'x-csrf-token': session.csrf },
       payload: { currentPassword: 'wrong-current', newPassword: 'A compliant replacement 2026!' } })
@@ -299,9 +250,12 @@ describe('bootstrap authentication flow', () => {
       assert.equal(rejected.statusCode, 400)
     }
     await changeBootstrapPassword(app, session, 'A compliant replacement 2026!')
-    const stored = await pool.query('select must_change_password, must_enroll_totp from admin_users where id = $1',
+    const stored = await pool.query(`select must_change_password, must_enroll_totp, totp_secret_ciphertext
+      from admin_users where id = $1`,
       ['bootstrap-admin'])
-    assert.deepEqual(stored.rows[0], { must_change_password: false, must_enroll_totp: true })
+    assert.deepEqual(stored.rows[0], {
+      must_change_password: false, must_enroll_totp: false, totp_secret_ciphertext: null,
+    })
     await app.close()
     await pool.end()
   })
@@ -323,69 +277,6 @@ describe('bootstrap authentication flow', () => {
     }
     const remaining = await pool.query('select id from admin_sessions where user_id = $1', ['bootstrap-admin'])
     assert.equal(remaining.rowCount, 0)
-    await app.close()
-    await pool.end()
-  })
-
-  test('TOTP enrollment is encrypted, session-bound, and revokes all sessions on confirmation', async () => {
-    const { app, pool } = await bootstrapFixture()
-    const primary = await bootstrapLogin(app)
-    const newPassword = 'A compliant replacement 2026!'
-    await changeBootstrapPassword(app, primary, newPassword)
-    const secondary = await bootstrapLogin(app, newPassword)
-    const started = await app.inject({ method: 'POST', url: '/api/v1/auth/bootstrap/totp/start',
-      headers: { cookie: primary.cookie, 'x-csrf-token': primary.csrf } })
-    assert.equal(started.statusCode, 200)
-    const { secret, otpauthUri } = started.json()
-    assert.match(secret, /^[A-Z2-7]{26,256}$/u)
-    const uri = new URL(otpauthUri)
-    assert.equal(uri.protocol, 'otpauth:')
-    assert.equal(uri.hostname, 'totp')
-    assert.equal(uri.searchParams.get('secret'), secret)
-    assert.equal(uri.searchParams.get('issuer'), 'PersonalSafer')
-    const before = await pool.query('select totp_secret_ciphertext from admin_users where id = $1',
-      ['bootstrap-admin'])
-    assert.equal(before.rows[0]?.totp_secret_ciphertext, null)
-    const audit = await pool.query('select details from audit_log')
-    assert.equal(JSON.stringify(audit.rows).includes(secret), false)
-    assert.equal(JSON.stringify(audit.rows).includes(otpauthUri), false)
-
-    const exactToken = await createTotpToken(secret)
-    const crossSession = await app.inject({ method: 'POST', url: '/api/v1/auth/bootstrap/totp/confirm',
-      headers: { cookie: secondary.cookie, 'x-csrf-token': secondary.csrf }, payload: { token: exactToken } })
-    assert.equal(crossSession.statusCode, 409)
-    assert.deepEqual(crossSession.json(), { error: 'AUTH_TOTP_ENROLLMENT_NOT_STARTED' })
-    let wrongToken = await createTotpToken(generateTotpSecret())
-    while (wrongToken === exactToken) wrongToken = await createTotpToken(generateTotpSecret())
-    const wrong = await app.inject({ method: 'POST', url: '/api/v1/auth/bootstrap/totp/confirm',
-      headers: { cookie: primary.cookie, 'x-csrf-token': primary.csrf }, payload: { token: wrongToken } })
-    assert.equal(wrong.statusCode, 401)
-    const confirmed = await app.inject({ method: 'POST', url: '/api/v1/auth/bootstrap/totp/confirm',
-      headers: { cookie: primary.cookie, 'x-csrf-token': primary.csrf }, payload: { token: exactToken } })
-    assert.equal(confirmed.statusCode, 204)
-    const stored = await pool.query(
-      'select totp_secret_ciphertext, must_change_password, must_enroll_totp from admin_users where id = $1',
-      ['bootstrap-admin'])
-    assert.equal(decryptTotpSecret(stored.rows[0].totp_secret_ciphertext, bootstrapMasterKey), secret)
-    assert.equal(stored.rows[0].must_change_password, false)
-    assert.equal(stored.rows[0].must_enroll_totp, false)
-    for (const session of [primary, secondary]) {
-      const revoked = await app.inject({ method: 'GET', url: '/api/v1/auth/me',
-        headers: { cookie: session.cookie } })
-      assert.equal(revoked.statusCode, 401)
-    }
-    for (const totp of [undefined, wrongToken]) {
-      const payload = { username: 'admin', password: newPassword, ...(totp ? { totp } : {}) }
-      const rejected = await app.inject({ method: 'POST', url: '/api/v1/auth/login', payload })
-      assert.equal(rejected.statusCode, 401)
-    }
-    const normal = await app.inject({ method: 'POST', url: '/api/v1/auth/login',
-      payload: { username: 'admin', password: newPassword, totp: await totpTokenWithVerificationMargin(secret) } })
-    assert.equal(normal.statusCode, 200)
-    assert.deepEqual(normal.json().bootstrap, { mustChangePassword: false, mustEnrollTotp: false })
-    const normalStored = await pool.query('select bootstrap_only from admin_sessions where user_id = $1',
-      ['bootstrap-admin'])
-    assert.equal(normalStored.rows[0]?.bootstrap_only, false)
     await app.close()
     await pool.end()
   })
@@ -460,110 +351,4 @@ describe('bootstrap authentication flow', () => {
     await pool.end()
   })
 
-  test('pending TOTP state is bounded and releases capacity on logout and expiry', async () => {
-    let nowMs = Date.parse('2026-08-11T12:00:00.000Z')
-    const { app, pool } = await bootstrapFixture({ now: () => new Date(nowMs) })
-    const primary = await bootstrapLogin(app)
-    await changeBootstrapPassword(app, primary, 'A compliant replacement 2026!')
-    const sessions = []
-    let overflow
-    for (let index = 0; index < 300; index += 1) {
-      const credentials = createSessionCredentials()
-      await pool.query(`
-        insert into admin_sessions(id, user_id, token_hash, csrf_hash, expires_at, bootstrap_only)
-        values($1, 'bootstrap-admin', $2, $3, $4, true)
-      `, [`capacity-${index}`, credentials.sessionTokenHash, credentials.csrfTokenHash,
-        new Date(nowMs + 60 * 60 * 1000).toISOString()])
-      const session = { cookie: `ps_session=${credentials.sessionToken}`, csrf: credentials.csrfToken }
-      const started = await app.inject({ method: 'POST', url: '/api/v1/auth/bootstrap/totp/start',
-        headers: { cookie: session.cookie, 'x-csrf-token': session.csrf } })
-      if (started.statusCode === 409) {
-        overflow = session
-        break
-      }
-      assert.equal(started.statusCode, 200)
-      sessions.push(session)
-    }
-    assert.equal(sessions.length, 256)
-    assert.ok(overflow)
-    const logout = await app.inject({ method: 'POST', url: '/api/v1/auth/logout',
-      headers: { cookie: sessions[0].cookie, 'x-csrf-token': sessions[0].csrf } })
-    assert.equal(logout.statusCode, 204)
-    const afterLogout = await app.inject({ method: 'POST', url: '/api/v1/auth/bootstrap/totp/start',
-      headers: { cookie: overflow.cookie, 'x-csrf-token': overflow.csrf } })
-    assert.equal(afterLogout.statusCode, 200)
-
-    const extraCredentials = createSessionCredentials()
-    await pool.query(`
-      insert into admin_sessions(id, user_id, token_hash, csrf_hash, expires_at, bootstrap_only)
-      values('capacity-expiry', 'bootstrap-admin', $1, $2, $3, true)
-    `, [extraCredentials.sessionTokenHash, extraCredentials.csrfTokenHash,
-      new Date(nowMs + 60 * 60 * 1000).toISOString()])
-    const extra = { cookie: `ps_session=${extraCredentials.sessionToken}`, csrf: extraCredentials.csrfToken }
-    const full = await app.inject({ method: 'POST', url: '/api/v1/auth/bootstrap/totp/start',
-      headers: { cookie: extra.cookie, 'x-csrf-token': extra.csrf } })
-    assert.equal(full.statusCode, 409)
-    nowMs += 11 * 60 * 1000
-    const afterExpiry = await app.inject({ method: 'POST', url: '/api/v1/auth/bootstrap/totp/start',
-      headers: { cookie: extra.cookie, 'x-csrf-token': extra.csrf } })
-    assert.equal(afterExpiry.statusCode, 200)
-    await app.close()
-    await pool.end()
-  })
-
-  test('concurrent confirmations install exactly one pending secret', async () => {
-    const { app, pool } = await bootstrapFixture()
-    const first = await bootstrapLogin(app)
-    const newPassword = 'A concurrent replacement 2026!'
-    await changeBootstrapPassword(app, first, newPassword)
-    const second = await bootstrapLogin(app, newPassword)
-    const sessions = [first, second]
-    const secrets = await Promise.all(sessions.map(async (session) => {
-      const response = await app.inject({ method: 'POST', url: '/api/v1/auth/bootstrap/totp/start',
-        headers: { cookie: session.cookie, 'x-csrf-token': session.csrf } })
-      assert.equal(response.statusCode, 200)
-      return response.json().secret
-    }))
-    const tokens = await Promise.all(secrets.map((secret) => createTotpToken(secret)))
-    const confirmations = await Promise.all(sessions.map((session, index) => app.inject({
-      method: 'POST', url: '/api/v1/auth/bootstrap/totp/confirm',
-      headers: { cookie: session.cookie, 'x-csrf-token': session.csrf }, payload: { token: tokens[index] },
-    })))
-    const winner = confirmations.findIndex((response) => response.statusCode === 204)
-    assert.notEqual(winner, -1)
-    assert.equal(confirmations.filter((response) => response.statusCode === 204).length, 1)
-    assert.ok(confirmations.every((response) => [204, 401, 409].includes(response.statusCode)))
-    const stored = await pool.query('select totp_secret_ciphertext from admin_users where id = $1',
-      ['bootstrap-admin'])
-    assert.equal(decryptTotpSecret(stored.rows[0].totp_secret_ciphertext, bootstrapMasterKey), secrets[winner])
-    const remaining = await pool.query('select id from admin_sessions where user_id = $1', ['bootstrap-admin'])
-    assert.equal(remaining.rowCount, 0)
-    await app.close()
-    await pool.end()
-  })
-
-  test('pending enrollment is cleared when the auth service restarts', async () => {
-    const { app, pool } = await bootstrapFixture()
-    const session = await bootstrapLogin(app)
-    await changeBootstrapPassword(app, session, 'A restart replacement 2026!')
-    const started = await app.inject({ method: 'POST', url: '/api/v1/auth/bootstrap/totp/start',
-      headers: { cookie: session.cookie, 'x-csrf-token': session.csrf } })
-    assert.equal(started.statusCode, 200)
-    await app.close()
-
-    const restartedService = await AdminAuthService.create({ pool, masterKey: bootstrapMasterKey,
-      secureCookies: true })
-    const restartedApp = Fastify({ logger: false })
-    registerManagementErrorHandler(restartedApp)
-    await restartedApp.register(cookie)
-    registerAdminAuthRoutes(restartedApp, restartedService)
-    await restartedApp.ready()
-    const confirm = await restartedApp.inject({ method: 'POST', url: '/api/v1/auth/bootstrap/totp/confirm',
-      headers: { cookie: session.cookie, 'x-csrf-token': session.csrf },
-      payload: { token: await createTotpToken(started.json().secret) } })
-    assert.equal(confirm.statusCode, 409)
-    assert.deepEqual(confirm.json(), { error: 'AUTH_TOTP_ENROLLMENT_NOT_STARTED' })
-    await restartedApp.close()
-    await pool.end()
-  })
 })

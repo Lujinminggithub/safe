@@ -1,6 +1,7 @@
 import { app } from 'electron'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { appendBoundedFile } from './bounded_storage'
 import { CentralHttpEventSink } from './event_sink_central_http'
 import { HttpEventSink } from './event_sink_http'
 import { LocalTestEventSink } from './event_sink_local_test'
@@ -127,6 +128,12 @@ const PIPELINE_HISTORY_FILE = 'pipeline-history.ndjson'
 const REPORTS_DIR = 'reports'
 const DEFAULT_MAX_RETRY_COUNT = 8
 const MAX_COMPLETED_CHECKPOINTS = 64
+const MAX_JOURNAL_BYTES = 16 * 1024 * 1024
+const MAX_JOURNAL_ARCHIVES = 3
+
+function appendDeliveryJournal(path: string, content: string): void {
+  appendBoundedFile(path, content, { maxFileBytes: MAX_JOURNAL_BYTES, maxArchives: MAX_JOURNAL_ARCHIVES })
+}
 
 let workerRunning = false
 let workerPromise: Promise<void> | null = null
@@ -379,19 +386,17 @@ function persistCheckpointStore(): void {
 
 function archiveCheckpoint(checkpoint: DeliveryBatchCheckpoint, reason: string): void {
   ensureOutboxDir()
-  appendFileSync(
+  appendDeliveryJournal(
     getCheckpointArchivePath(),
-    `${JSON.stringify({ archivedAt: new Date().toISOString(), reason, checkpoint })}\n`,
-    'utf8'
+    `${JSON.stringify({ archivedAt: new Date().toISOString(), reason, checkpoint })}\n`
   )
 }
 
 function appendPipelineHistoryEntry(entry: PipelineHistoryEntry): void {
   ensureOutboxDir()
-  appendFileSync(
+  appendDeliveryJournal(
     getPipelineHistoryPath(),
-    `${JSON.stringify(entry)}\n`,
-    'utf8'
+    `${JSON.stringify(entry)}\n`
   )
 }
 
@@ -665,10 +670,9 @@ function deliveryBackoffMs(retryCount: number, retryAfterMs?: number): number {
 
 function appendDeliveredRecord(event: PersistedDlpEvent, results: DeliveryAttemptResult[]): void {
   ensureOutboxDir()
-  appendFileSync(
+  appendDeliveryJournal(
     getDeliveredPath(),
-    `${JSON.stringify({ deliveredAt: new Date().toISOString(), results, event })}\n`,
-    'utf8'
+    `${JSON.stringify({ deliveredAt: new Date().toISOString(), results, event })}\n`
   )
 }
 
@@ -680,7 +684,7 @@ function appendDeadLetterRecord(
   statusCode?: number
 ): void {
   ensureOutboxDir()
-  appendFileSync(
+  appendDeliveryJournal(
     getDeadLetterPath(),
     `${JSON.stringify({
       abandonedAt: new Date().toISOString(),
@@ -689,8 +693,7 @@ function appendDeadLetterRecord(
       statusCode: statusCode || 0,
       results,
       event,
-    })}\n`,
-    'utf8'
+    })}\n`
   )
 }
 

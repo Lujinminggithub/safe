@@ -13,6 +13,30 @@ import type { EdrLocalSensorSnapshot } from './edr_local_sensors'
 // 原生插件的导出接口
 export interface NativeAddon {
   debugLog?: (moduleName: string, message: string) => void
+  client_autostart?: {
+    register: (input: { executablePath: string; arguments: string }) => { success: boolean; win32Error: number }
+    remove: () => { success: boolean; win32Error: number }
+  }
+  disk_cleanup?: {
+    resolveActiveUserRoots: () => { localAppData: string; roamingAppData: string; windowsDirectory: string }
+  }
+  device_identity?: {
+    ensureKey: (keyName: string) => { keyId: string; publicKeySpki: Buffer; nonExportable: boolean }
+    signDigest: (keyId: string, digest: Buffer) => Buffer
+    installCertificate: (keyId: string, certificatePem: string) => boolean
+  }
+  management_transport?: {
+    request: (input: {
+      url: string
+      method: 'GET' | 'POST'
+      headers: Record<string, string>
+      body: Buffer
+      certificateFingerprintSha256: string
+      serverTrustAnchorSha256: string
+      timeoutMs: number
+      rejectUnauthorized: true
+    }) => Promise<{ statusCode: number; headers: Record<string, string>; body: Buffer }>
+  }
   monitor: {
     getCpuUsage: () => any
     getMemoryInfo: () => any
@@ -108,8 +132,27 @@ export interface NativeAddon {
     }
   }
   edr?: {
+    usn_journal?: {
+      enumerateFixedVolumes: () => string[]
+      readChanges: (input: { volume: string; journalId: string; nextUsn: string; maxRecords: number }) => {
+        available: boolean
+        reset: boolean
+        win32Error: number
+        details: string
+        journalId: string
+        nextUsn: string
+        records: Array<{ path: string; usn: string; reason: number }>
+        truncated?: boolean
+      }
+    }
+    malware_engine?: {
+      health: () => import('./malware_types').MalwareEngineHealth
+      scanBuffer: (buffer: Buffer, contentName?: string) => import('./malware_types').MalwareScanResult
+      scanFile: (path: string) => import('./malware_types').MalwareScanResult
+    }
     local_sensor?: {
       captureSnapshot: (options?: { includeRecoveryBlobs?: boolean }) => Promise<EdrLocalSensorSnapshot>
+      captureSnapshotSync: (options?: { includeRecoveryBlobs?: boolean }) => EdrLocalSensorSnapshot
       sealBaselineKey: (value: Buffer) => Buffer
       unsealBaselineKey: (value: Buffer) => Buffer
     }

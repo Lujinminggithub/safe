@@ -27,6 +27,7 @@ export interface IssuedDeviceCertificate {
 
 export interface DeviceCertificateAuthority {
   readonly caCertificatePem: string
+  readonly caFingerprintSha256: string
   issueDeviceCertificate(input: { csrPem: string; installId: string; deviceId: string }): Promise<IssuedDeviceCertificate>
 }
 
@@ -81,6 +82,7 @@ export async function exportPkcs8Pem(privateKey: CryptoKey): Promise<string> {
 
 export class PersistentCertificateAuthority implements DeviceCertificateAuthority {
   readonly caCertificatePem: string
+  readonly caFingerprintSha256: string
   private readonly caCertificate: X509Certificate
   private readonly signingKey: CryptoKey
   private readonly signingAlgorithm: Algorithm | EcdsaParams
@@ -90,6 +92,7 @@ export class PersistentCertificateAuthority implements DeviceCertificateAuthorit
   private constructor(options: PersistentCertificateAuthorityOptions, certificate: X509Certificate,
       signingKey: CryptoKey, signingAlgorithm: Algorithm | EcdsaParams) {
     this.caCertificatePem = options.certificatePem
+    this.caFingerprintSha256 = createHash('sha256').update(Buffer.from(certificate.rawData)).digest('hex')
     this.caCertificate = certificate
     this.signingKey = signingKey
     this.signingAlgorithm = signingAlgorithm

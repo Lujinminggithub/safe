@@ -5,21 +5,11 @@ import { AuditRepository } from '../audit.ts'
 import { type AdminRole, type Permission, requirePermission } from './authorization.ts'
 import { hashPassword, verifyPassword } from './passwords.ts'
 import { createSessionCredentials, hashOpaqueToken } from './sessions.ts'
-import { createTotpAuthUri, decryptTotpSecret, encryptTotpSecret, generateTotpSecret, verifyTotpToken } from './totp.ts'
 
 const SESSION_COOKIE = 'ps_session'
 const SESSION_DURATION_MS = 8 * 60 * 60 * 1000
 const LOCKOUT_FAILURES = 5
 const LOCKOUT_MS = 15 * 60 * 1000
-const PENDING_TOTP_DURATION_MS = 10 * 60 * 1000
-const MAX_PENDING_TOTP_ENROLLMENTS = 256
-
-interface PendingTotpEnrollment {
-  userId: string
-  secretCiphertext: string
-  expiresAtMs: number
-}
-
 export type AdminAuthTransactionClient = Pick<PoolClient, 'query' | 'release'>
 
 export interface AdminAuthTransactionPool {
@@ -97,7 +87,6 @@ export class AdminAuthService {
   private readonly dummyPasswordHash: string
   private readonly now: () => Date
   private readonly audit: AuditRepository
-  private readonly pendingTotp = new Map<string, PendingTotpEnrollment>()
 
   private constructor(options: AdminAuthServiceOptions, dummyPasswordHash: string) {
     this.pool = options.pool
@@ -159,8 +148,7 @@ export class AdminAuthService {
 
   async login(input: { username: string; password: string; totp?: string; ipAddress: string | null }): Promise<LoginResult> {
     if (!/^[A-Za-z0-9._@-]{1,128}$/u.test(input.username) || typeof input.password !== 'string' ||
-        input.password.length > 1024 || (input.totp !== undefined && input.totp !== '' &&
-          !/^\d{6}$/u.test(input.totp))) throw new Error('AUTH_LOGIN_INPUT_INVALID')
+        input.password.length > 1024) throw new Error('AUTH_LOGIN_INPUT_INVALID')
     const user = await this.userByName(input.username)
     const passwordValid = await verifyPassword(user?.password_hash ?? this.dummyPasswordHash, input.password)
     if (!user || !passwordValid || user.status === 'disabled') {
@@ -170,14 +158,9 @@ export class AdminAuthService {
     if (user.status === 'locked' && lockedUntil > this.now().getTime()) throw new Error('AUTH_ACCOUNT_LOCKED')
     const bootstrap = {
       mustChangePassword: user.must_change_password,
-      mustEnrollTotp: user.must_enroll_totp,
+      mustEnrollTotp: false,
     }
-    const isBootstrap = bootstrap.mustChangePassword || bootstrap.mustEnrollTotp
-    if (!isBootstrap) {
-      if (!user.totp_secret_ciphertext || !input.totp) return this.recordFailure(user, input.username)
-      const secret = decryptTotpSecret(user.totp_secret_ciphertext, this.masterKey)
-      if (!await verifyTotpToken(secret, input.totp)) return this.recordFailure(user, input.username)
-    }
+    const isBootstrap = bootstrap.mustChangePassword
 
     const credentials = createSessionCredentials()
     const sessionId = randomUUID()
@@ -245,7 +228,7 @@ export class AdminAuthService {
       user: { id: row.user_id, username: row.username, role: row.role },
       bootstrap: {
         mustChangePassword: row.must_change_password,
-        mustEnrollTotp: row.must_enroll_totp,
+        mustEnrollTotp: false,
       },
       bootstrapOnly: row.bootstrap_only,
     }
@@ -267,7 +250,7 @@ export class AdminAuthService {
   async requireBootstrapSession(request: FastifyRequest): Promise<AdminSessionView> {
     const session = await this.sessionFromRequest(request)
     this.requireCsrf(request, session)
-    if (!session.bootstrap.mustChangePassword && !session.bootstrap.mustEnrollTotp) {
+    if (!session.bootstrap.mustChangePassword) {
       throw new Error('AUTH_BOOTSTRAP_NOT_REQUIRED')
     }
     return session
@@ -287,81 +270,25 @@ export class AdminAuthService {
     const newPasswordHash = await hashPassword(input.newPassword)
     const bootstrap = await runAdminAuthTransaction(this.pool, async (client) => {
       const updated = await client.query<{ must_change_password: boolean; must_enroll_totp: boolean }>(`
-        update admin_users set password_hash = $2, must_change_password = false, updated_at = now()
+        update admin_users set password_hash = $2, must_change_password = false,
+          must_enroll_totp = false, totp_secret_ciphertext = null, updated_at = now()
         where id = $1 and must_change_password = true
         returning must_change_password, must_enroll_totp
       `, [session.user.id, newPasswordHash])
       const row = updated.rows[0]
       if (updated.rowCount !== 1 || !row) throw new Error('AUTH_BOOTSTRAP_SEQUENCE_INVALID')
-      if (!row.must_change_password && !row.must_enroll_totp) {
+      if (!row.must_change_password) {
         await client.query('delete from admin_sessions where user_id = $1', [session.user.id])
       }
-      return { mustChangePassword: row.must_change_password, mustEnrollTotp: row.must_enroll_totp }
+      return { mustChangePassword: row.must_change_password, mustEnrollTotp: false }
     })
-    if (!bootstrap.mustChangePassword && !bootstrap.mustEnrollTotp) {
-      this.removePendingTotpForUser(session.user.id)
-    }
     return bootstrap
-  }
-
-  private removeExpiredPendingTotp(): void {
-    const nowMs = this.now().getTime()
-    for (const [sessionId, pending] of this.pendingTotp) {
-      if (pending.expiresAtMs <= nowMs) this.pendingTotp.delete(sessionId)
-    }
-  }
-
-  private removePendingTotpForUser(userId: string): void {
-    for (const [sessionId, pending] of this.pendingTotp) {
-      if (pending.userId === userId) this.pendingTotp.delete(sessionId)
-    }
-  }
-
-  async startTotpEnrollment(request: FastifyRequest): Promise<{ secret: string; otpauthUri: string }> {
-    const session = await this.requireBootstrapSession(request)
-    if (session.bootstrap.mustChangePassword || !session.bootstrap.mustEnrollTotp) {
-      throw new Error('AUTH_BOOTSTRAP_SEQUENCE_INVALID')
-    }
-    this.removeExpiredPendingTotp()
-    if (!this.pendingTotp.has(session.sessionId) && this.pendingTotp.size >= MAX_PENDING_TOTP_ENROLLMENTS) {
-      throw new Error('AUTH_TOTP_ENROLLMENT_CAPACITY_UNAVAILABLE')
-    }
-    const secret = generateTotpSecret()
-    const secretCiphertext = encryptTotpSecret(secret, this.masterKey)
-    this.pendingTotp.set(session.sessionId, {
-      userId: session.user.id,
-      secretCiphertext,
-      expiresAtMs: this.now().getTime() + PENDING_TOTP_DURATION_MS,
-    })
-    return { secret, otpauthUri: createTotpAuthUri(secret, session.user.username) }
-  }
-
-  async confirmTotpEnrollment(request: FastifyRequest, token: string): Promise<void> {
-    const session = await this.requireBootstrapSession(request)
-    if (session.bootstrap.mustChangePassword || !session.bootstrap.mustEnrollTotp) {
-      throw new Error('AUTH_BOOTSTRAP_SEQUENCE_INVALID')
-    }
-    this.removeExpiredPendingTotp()
-    const pending = this.pendingTotp.get(session.sessionId)
-    if (!pending || pending.userId !== session.user.id) throw new Error('AUTH_TOTP_ENROLLMENT_NOT_STARTED')
-    const secret = decryptTotpSecret(pending.secretCiphertext, this.masterKey)
-    if (!await verifyTotpToken(secret, token)) throw new Error('AUTH_TOTP_INVALID')
-
-    await runAdminAuthTransaction(this.pool, async (client) => {
-      const updated = await client.query(`
-        update admin_users set totp_secret_ciphertext = $2, must_enroll_totp = false, updated_at = now()
-        where id = $1 and must_change_password = false and must_enroll_totp = true
-      `, [session.user.id, pending.secretCiphertext])
-      if (updated.rowCount !== 1) throw new Error('AUTH_BOOTSTRAP_SEQUENCE_INVALID')
-      await client.query('delete from admin_sessions where user_id = $1', [session.user.id])
-    })
-    this.removePendingTotpForUser(session.user.id)
   }
 
   async requireRequestPermission(request: FastifyRequest, permission: Permission): Promise<AdminSessionView> {
     const session = await this.sessionFromRequest(request)
     this.requireCsrf(request, session)
-    if (session.bootstrapOnly || session.bootstrap.mustChangePassword || session.bootstrap.mustEnrollTotp) {
+    if (session.bootstrapOnly || session.bootstrap.mustChangePassword) {
       throw new Error('AUTH_BOOTSTRAP_REQUIRED')
     }
     requirePermission(session.user.role, permission)
@@ -370,7 +297,7 @@ export class AdminAuthService {
 
   async requireReadPermission(request: FastifyRequest, permission: Permission): Promise<AdminSessionView> {
     const session = await this.sessionFromRequest(request)
-    if (session.bootstrapOnly || session.bootstrap.mustChangePassword || session.bootstrap.mustEnrollTotp) {
+    if (session.bootstrapOnly || session.bootstrap.mustChangePassword) {
       throw new Error('AUTH_BOOTSTRAP_REQUIRED')
     }
     requirePermission(session.user.role, permission)
@@ -392,7 +319,6 @@ export class AdminAuthService {
     const session = await this.sessionFromRequest(request)
     this.requireCsrf(request, session)
     await this.pool.query('delete from admin_sessions where id = $1', [session.sessionId])
-    this.pendingTotp.delete(session.sessionId)
     await this.audit.append({
       actorId: session.user.id,
       action: 'auth.logout',

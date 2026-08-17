@@ -4,6 +4,7 @@ const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = require('fs')
 const { tmpdir } = require('os')
 const { join, resolve } = require('path')
 const { spawnSync } = require('child_process')
+const { createCompiledModuleResolver } = require('./lib/compiled-module-path')
 
 function assert(condition, message) {
   if (!condition) throw new Error(message)
@@ -13,6 +14,7 @@ async function main() {
   const root = resolve(__dirname, '..')
   const electronRoot = join(root, 'src', 'electron')
   const compiledRoot = join(electronRoot, '.m3-m4-test-build')
+  const compiledModule = createCompiledModuleResolver(compiledRoot, electronRoot)
   const compiler = join(electronRoot, 'node_modules', 'typescript', 'bin', 'tsc')
   rmSync(compiledRoot, { recursive: true, force: true })
   const sources = ['policy_matrix.ts', 'policy_store.ts', 'policy_source.ts', 'edr_types.ts', 'edr_engine.ts']
@@ -23,7 +25,7 @@ async function main() {
   const temporaryRoot = mkdtempSync(join(tmpdir(), 'personalsafer-m3-m4-'))
   process.env.PS_USER_DATA_PATH = temporaryRoot
 
-  const matrix = require(join(compiledRoot, 'policy_matrix.js'))
+  const matrix = require(compiledModule('main/modules/policy_matrix.ts'))
   const identity = {
     available: true,
     processId: 42,
@@ -79,9 +81,9 @@ async function main() {
     publicKeyPath: keyPath,
   }))
 
-  const store = require(join(compiledRoot, 'policy_store.js'))
-  const source = require(join(compiledRoot, 'policy_source.js'))
-  const { createDefaultEdrPolicy } = require(join(compiledRoot, 'edr_engine.js'))
+  const store = require(compiledModule('main/modules/policy_store.ts'))
+  const source = require(compiledModule('main/modules/policy_source.ts'))
+  const { createDefaultEdrPolicy } = require(compiledModule('main/modules/edr_engine.ts'))
   store.initializePolicyStore()
   const makeEnvelope = (generation, signatureOverride, edrGeneration = generation) => {
     const edrPolicy = createDefaultEdrPolicy()

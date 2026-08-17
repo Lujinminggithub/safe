@@ -7,6 +7,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session'
 import DeviceDetailView from '@/views/DeviceDetailView.vue'
+import DevicesView from '@/views/DevicesView.vue'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -79,5 +80,38 @@ describe('device inventory', () => {
     await flushPromises()
     expect(wrapper.get('[data-testid="uninstall-authorization-entry"] a').attributes('href'))
       .toContain('installationId=install-api-1')
+  })
+
+  it('retires naked enrollment JSON downloads in favor of deployment packages', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ items: [], nextCursor: null,
+      totalApproximate: 0 }), { status: 200, headers: { 'content-type': 'application/json' } })))
+    const pinia = createPinia(); setActivePinia(pinia)
+    useSessionStore().apply({ user: { id: 'admin-1', username: 'admin', role: 'system_admin' },
+      csrfToken: 'csrf', expiresAt: '2026-08-14T00:00:00.000Z',
+      bootstrap: { mustChangePassword: false, mustEnrollTotp: false } })
+    const router = createRouter({ history: createMemoryHistory(), routes: [
+      { path: '/devices', component: DevicesView },
+      { path: '/client-releases', name: 'client-releases', component: { template: '<div />' } },
+    ] })
+    await router.push('/devices'); await router.isReady()
+    const wrapper = mount(DevicesView, { global: { plugins: [pinia, router] } }); await flushPromises()
+    expect(wrapper.text()).not.toContain('生成注册文件')
+    expect(wrapper.text()).toContain('客户端发布')
+    expect(wrapper.find('a[href="/client-releases"]').exists()).toBe(true)
+  })
+
+  it('hides the client release entry from non-system administrators', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ items: [], nextCursor: null,
+      totalApproximate: 0 }), { status: 200, headers: { 'content-type': 'application/json' } })))
+    const pinia = createPinia(); setActivePinia(pinia)
+    useSessionStore().apply({ user: { id: 'policy-1', username: 'policy', role: 'policy_admin' },
+      csrfToken: 'csrf', expiresAt: '2026-08-14T00:00:00.000Z',
+      bootstrap: { mustChangePassword: false, mustEnrollTotp: false } })
+    const router = createRouter({ history: createMemoryHistory(), routes: [
+      { path: '/devices', component: DevicesView }, { path: '/client-releases', component: { template: '<div />' } },
+    ] })
+    await router.push('/devices'); await router.isReady()
+    const wrapper = mount(DevicesView, { global: { plugins: [pinia, router] } }); await flushPromises()
+    expect(wrapper.text()).not.toContain('客户端发布')
   })
 })
