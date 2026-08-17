@@ -50,6 +50,7 @@ DWORD g_statusCheckpoint = 0;
 std::wstring g_maintenanceInstallDirectory;
 std::wstring g_maintenanceSessionPath;
 std::wstring g_maintenanceServiceName;
+DWORD g_enrollmentBootstrapLauncherProcessId = 0;
 std::wstring g_brokerAuthTokenPath;
 std::array<UCHAR, kBrokerAuthTokenBytes> g_brokerAuthToken = {};
 bool g_brokerAuthTokenLoaded = false;
@@ -1704,6 +1705,28 @@ void WINAPI MaintenanceServiceMain(DWORD, wchar_t**) {
     ReportStatus(SERVICE_STOPPED, result);
 }
 
+void WINAPI EnrollmentBootstrapServiceMain(DWORD, wchar_t**) {
+    g_statusHandle = RegisterServiceCtrlHandlerExW(
+        g_maintenanceServiceName.c_str(), ServiceControlHandler, nullptr);
+    if (g_statusHandle == nullptr) return;
+    ReportStatus(SERVICE_START_PENDING, NO_ERROR, 30'000);
+
+    DWORD result = ERROR_ELEVATION_REQUIRED;
+    if (IsRunningAsLocalSystem()) {
+        std::wstring source;
+        result = ERROR_INVALID_PARAMETER;
+        if (ResolveEnrollmentBootstrapFromLauncher(
+                g_enrollmentBootstrapLauncherProcessId, source, result)) {
+            result = StageEnrollmentBootstrapFile(source, result)
+                ? ERROR_SUCCESS
+                : result;
+        }
+    } else {
+        LogServiceMessage(L"Enrollment bootstrap worker is not running as LocalSystem.");
+    }
+    ReportStatus(SERVICE_STOPPED, result);
+}
+
 bool CreateMaintenanceServiceName(std::wstring& serviceName) {
     std::array<UCHAR, 16> nonce = {};
     if (BCryptGenRandom(nullptr, nonce.data(), static_cast<ULONG>(nonce.size()),
@@ -1726,6 +1749,64 @@ bool IsValidMaintenanceServiceName(const std::wstring& serviceName) {
     return std::all_of(serviceName.begin() + prefixLength, serviceName.end(),
         [](const wchar_t value) { return (value >= L'0' && value <= L'9') ||
             (value >= L'a' && value <= L'f'); });
+}
+
+int RunEnrollmentBootstrapThroughScm(DWORD launcherProcessId) {
+    if (!IsElevated() || launcherProcessId == 0) return ERROR_ELEVATION_REQUIRED;
+
+    std::vector<wchar_t> modulePath(32768, L'\0');
+    const DWORD moduleLength = GetModuleFileNameW(
+        nullptr, modulePath.data(), static_cast<DWORD>(modulePath.size()));
+    if (moduleLength == 0 || moduleLength >= modulePath.size()) return GetLastError();
+
+    SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_ALL_ACCESS);
+    if (scm == nullptr) return static_cast<int>(GetLastError());
+    SC_HANDLE service = nullptr;
+    std::wstring serviceName;
+    for (size_t attempt = 0; attempt < 8 && service == nullptr; ++attempt) {
+        if (!CreateMaintenanceServiceName(serviceName)) break;
+        const std::wstring binaryPath = L"\"" + std::wstring(modulePath.data(), moduleLength)
+            + L"\" --enrollment-bootstrap-service --maintenance-service-name=\"" + serviceName
+            + L"\" --launcher-pid=" + std::to_wstring(launcherProcessId);
+        service = CreateServiceW(
+            scm, serviceName.c_str(), L"PersonalSafer enrollment bootstrap worker",
+            SERVICE_START | SERVICE_QUERY_STATUS | DELETE,
+            SERVICE_WIN32_OWN_PROCESS, SERVICE_DEMAND_START, SERVICE_ERROR_NORMAL,
+            binaryPath.c_str(), nullptr, nullptr, nullptr, nullptr, nullptr);
+        const DWORD createError = GetLastError();
+        if (service == nullptr && createError != ERROR_SERVICE_MARKED_FOR_DELETE &&
+            createError != ERROR_SERVICE_EXISTS && createError != ERROR_DUP_NAME) break;
+    }
+    if (service == nullptr) {
+        const DWORD error = GetLastError();
+        CloseServiceHandle(scm);
+        return static_cast<int>(error);
+    }
+
+    if (!StartServiceW(service, 0, nullptr)) {
+        const DWORD error = GetLastError();
+        DeleteService(service);
+        CloseServiceHandle(service);
+        CloseServiceHandle(scm);
+        return static_cast<int>(error);
+    }
+
+    SERVICE_STATUS_PROCESS status = {};
+    DWORD bytesNeeded = 0;
+    const ULONGLONG deadline = GetTickCount64() + 30'000;
+    do {
+        QueryServiceStatusEx(service, SC_STATUS_PROCESS_INFO,
+            reinterpret_cast<LPBYTE>(&status), sizeof(status), &bytesNeeded);
+        if (status.dwCurrentState == SERVICE_STOPPED) break;
+        Sleep(100);
+    } while (GetTickCount64() < deadline);
+    const int result = status.dwCurrentState == SERVICE_STOPPED
+        ? static_cast<int>(status.dwWin32ExitCode)
+        : static_cast<int>(ERROR_SERVICE_REQUEST_TIMEOUT);
+    DeleteService(service);
+    CloseServiceHandle(service);
+    CloseServiceHandle(scm);
+    return result;
 }
 
 int RunMaintenanceThroughScm(
@@ -2390,11 +2471,7 @@ int wmain(int argc, wchar_t** argv) {
             ? 0 : static_cast<int>(status);
     }
     if (argc >= 2 && _wcsicmp(argv[1], L"--stage-enrollment-bootstrap") == 0) {
-        DWORD status = ERROR_INVALID_PARAMETER;
-        std::wstring enrollmentBootstrap;
-        return ResolveEnrollmentBootstrapFromLauncher(launcherProcessId, enrollmentBootstrap, status) &&
-            StageEnrollmentBootstrapFile(enrollmentBootstrap, status)
-            ? 0 : static_cast<int>(status);
+        return RunEnrollmentBootstrapThroughScm(launcherProcessId);
     }
     if (argc >= 2 && _wcsicmp(argv[1], L"--rollback-failed-install") == 0) {
         return static_cast<int>(RollbackFailedInstall(launcherProcessId));
@@ -2439,6 +2516,18 @@ int wmain(int argc, wchar_t** argv) {
             { nullptr, nullptr },
         };
         if (StartServiceCtrlDispatcherW(maintenanceTable)) return 0;
+        return static_cast<int>(GetLastError());
+    }
+    if (argc >= 2 && _wcsicmp(argv[1], L"--enrollment-bootstrap-service") == 0) {
+        if (!IsValidMaintenanceServiceName(g_maintenanceServiceName) || launcherProcessId == 0) {
+            return ERROR_INVALID_PARAMETER;
+        }
+        g_enrollmentBootstrapLauncherProcessId = launcherProcessId;
+        SERVICE_TABLE_ENTRYW enrollmentBootstrapTable[] = {
+            { g_maintenanceServiceName.data(), EnrollmentBootstrapServiceMain },
+            { nullptr, nullptr },
+        };
+        if (StartServiceCtrlDispatcherW(enrollmentBootstrapTable)) return 0;
         return static_cast<int>(GetLastError());
     }
     if (argc >= 2 && _wcsicmp(argv[1], L"--register-client-autostart") == 0) {

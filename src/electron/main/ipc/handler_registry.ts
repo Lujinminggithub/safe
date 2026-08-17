@@ -710,7 +710,7 @@ export function registerHandlers(): void {
   })
 
   ipcMain.handle('app:get-info', () => ({
-    version: '1.0.0.8',
+    version: '1.0.0.9',
     platform: process.platform,
     arch: process.arch,
     isPackaged: app.isPackaged,

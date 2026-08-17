@@ -9,9 +9,9 @@ const nativeHost = readFileSync(join(root, 'src/native/src/broker/service_main.c
 const packageDocument = JSON.parse(readFileSync(join(root, 'src/electron/package.json'), 'utf8'))
 const builderDocument = JSON.parse(readFileSync(join(root, 'src/electron/electron-builder.yml'), 'utf8'))
 const systemBroker = readFileSync(join(root, 'src/electron/main/modules/system_broker.ts'), 'utf8')
-const releaseVersion = '1.0.0.8'
+const releaseVersion = '1.0.0.9'
 
-assert.equal(packageDocument.version, '1.0.0-8')
+assert.equal(packageDocument.version, '1.0.0-9')
 assert.equal(builderDocument.buildVersion, releaseVersion)
 assert.equal(builderDocument.artifactName, `PersonalSafer Setup ${releaseVersion}.\${ext}`)
 assert.ok(!packageDocument.scripts.build.includes('generate-upgrade-manifest'))
@@ -40,6 +40,20 @@ assert.ok(nativeHost.includes('ResolveEnrollmentBootstrapFromLauncher'),
   'native bootstrap source must be derived from the verified launcher process')
 assert.ok(nativeHost.includes('PersonalSafer-bootstrap.json'), 'native bootstrap source uses the retired filename')
 assert.ok(!nativeHost.includes('"enrollmentToken"'), 'native bootstrap still requires an enrollment token')
+const stageEntry = nativeHost.slice(nativeHost.indexOf('if (argc >= 2 && _wcsicmp(argv[1], L"--stage-enrollment-bootstrap")'),
+  nativeHost.indexOf('if (argc >= 2 && _wcsicmp(argv[1], L"--rollback-failed-install")'))
+assert.ok(stageEntry.includes('RunEnrollmentBootstrapThroughScm(launcherProcessId)'),
+  'elevated installer must delegate protected bootstrap staging to a LocalSystem worker')
+assert.ok(!stageEntry.includes('StageEnrollmentBootstrapFile('),
+  'elevated installer must not write directly into the SYSTEM-only bootstrap directory')
+const stageService = nativeHost.slice(nativeHost.indexOf('void WINAPI EnrollmentBootstrapServiceMain'),
+  nativeHost.indexOf('bool CreateMaintenanceServiceName'))
+assert.ok(stageService.includes('IsRunningAsLocalSystem()'),
+  'bootstrap staging worker must fail closed unless it is running as LocalSystem')
+assert.ok(stageService.includes('ResolveEnrollmentBootstrapFromLauncher'),
+  'bootstrap staging worker must resolve the fixed source from the live installer process')
+assert.ok(stageService.includes('StageEnrollmentBootstrapFile'),
+  'bootstrap staging worker does not perform the protected write')
 assert.ok(nativeHost.includes('SecureDeleteEnrollmentBootstrap'),
   'native rollback must securely erase the staged bearer')
 assert.ok(!/StageEnrollmentBootstrapFile[\s\S]{0,2500}CopyFileW/u.test(nativeHost),
