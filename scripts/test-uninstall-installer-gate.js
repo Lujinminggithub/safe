@@ -27,6 +27,15 @@ assert.doesNotMatch(installer, /selected \.psua bearer file is read in place/i,
   'selected .psua bearer file must never be read in place')
 assert.match(installer, /IfSilent[\s\S]*Abort/,
   'silent uninstall can bypass interactive authorization')
+assert.match(installer,
+  /File\s+\/oname=\$PLUGINSDIR\\PersonalSaferCurrentUninstaller\.exe\s+"\$\{UNINSTALLER_OUT_FILE\}"/,
+  'installer does not embed its current authorized uninstaller for legacy replacement')
+assert.match(installer,
+  /ExecWait\s+'"\$PLUGINSDIR\\PersonalSaferCurrentUninstaller\.exe"\s+_\?=\$R0'/,
+  'legacy replacement does not execute the current authorized uninstaller')
+assert.doesNotMatch(installer,
+  /ExecWait\s+'\$R1\s+_\?=\$R0'/,
+  'legacy replacement still executes the installed version\'s obsolete maintenance broker')
 
 const uninit = installer.slice(installer.indexOf('!macro customUnInit'), installer.indexOf('!macro customUnInstall'))
 assert.ok(installer.indexOf('--authorize-uninstall') < installer.indexOf('--remove-client-autostart'),

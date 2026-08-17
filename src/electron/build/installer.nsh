@@ -206,6 +206,10 @@ FunctionEnd
   DeleteRegValue HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce" "${PS_UPGRADE_RUNONCE}"
   InitPluginsDir
   File /oname=$PLUGINSDIR\PersonalSaferMaintenance.exe "${PROJECT_DIR}\upgrade-payload\resources\broker\PersonalSaferBroker.exe"
+  ; Always use this package's uninstaller for legacy replacement. Older
+  ; uninstallers embed a fixed-name maintenance worker that can remain marked
+  ; for deletion (Win32 1072) and cannot be repaired by the new installation.
+  File /oname=$PLUGINSDIR\PersonalSaferCurrentUninstaller.exe "${UNINSTALLER_OUT_FILE}"
   SetOutPath "$INSTDIR"
   StrCpy $R7 "$PLUGINSDIR\PersonalSaferMaintenance.exe"
   StrCpy $R6 $R7
@@ -255,10 +259,11 @@ ps_run_native_maintenance:
   StrCmp $R1 "" ps_no_existing_install
   MessageBox MB_ICONINFORMATION|MB_OKCANCEL "An existing PersonalSafer installation was found. To continue, complete the controlled uninstall using an online 8-digit code or offline authorization." IDOK ps_run_authorized_uninstaller IDCANCEL ps_existing_install_cancelled
 ps_run_authorized_uninstaller:
-  ; Keep the existing uninstaller interactive. Its authorization page enforces
-  ; online 8-digit or offline signed authorization before removing protection.
+  ; Keep the current uninstaller interactive. Its authorization page enforces
+  ; online 8-digit or offline signed authorization before removing protection,
+  ; while its current broker uses a unique SCM maintenance service name.
   ; _?= keeps it in this process so the new install cannot race cleanup.
-  ExecWait '$R1 _?=$R0' $R5
+  ExecWait '"$PLUGINSDIR\PersonalSaferCurrentUninstaller.exe" _?=$R0' $R5
   StrCmp $R5 "0" ps_old_uninstall_complete
   MessageBox MB_ICONSTOP|MB_OK "The controlled uninstall did not complete. Installation has not continued.$\r$\n$\r$\nUninstaller exit code: $R5"
   Abort

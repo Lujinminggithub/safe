@@ -39,8 +39,11 @@ assert(!installerInit.includes('UPGRADE_BASELINE_REINSTALL_REQUIRED'),
   'installer still rejects pre-trusted-upgrade baseline versions')
 assert(!installerInit.includes('--authorize-upgrade'), 'installer still depends on trusted upgrade authorization')
 assert(!installerInit.includes('upgrade-manifest.json'), 'installer still embeds the retired PSUP upgrade manifest')
-assert.match(installerInit, /ExecWait '\$R1 _\?=\$R0' \$R5/,
-  'existing installations are not removed through the interactive authorized uninstaller')
+assert.match(installerInit,
+  /ExecWait '"\$PLUGINSDIR\\PersonalSaferCurrentUninstaller\.exe" _\?=\$R0' \$R5/,
+  'existing installations are not removed through the current interactive authorized uninstaller')
+assert.doesNotMatch(installerInit, /ExecWait '\$R1 _\?=\$R0' \$R5/,
+  'existing installations still execute the obsolete registered uninstaller')
 assert(!installerInit.includes('QuietUninstallString'),
   'installer can still select a silent uninstaller and bypass the authorization UI')
 assert(native.includes('L"PersonalSafer-bootstrap.json"'), 'native host uses the retired bootstrap filename')
