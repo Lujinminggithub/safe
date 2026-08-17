@@ -160,6 +160,22 @@ FunctionEnd
   ${EndIf}
 !macroend
 
+; NSIS estimates progress by instruction count. Native service operations can
+; each take tens of seconds, so update the standard InstFiles controls at the
+; boundaries of those operations to avoid an apparently frozen installer.
+!macro PS_INSTALL_PROGRESS position message
+  Push $0
+  Push $1
+  DetailPrint "${message}"
+  FindWindow $0 "#32770" "" $HWNDPARENT
+  GetDlgItem $1 $0 1004
+  SendMessage $1 0x0402 ${position} 0
+  GetDlgItem $1 $0 1006
+  SendMessage $1 ${WM_SETTEXT} 0 "STR:${message}"
+  Pop $1
+  Pop $0
+!macroend
+
 !macro PS_WRITE_DRIVER_REGISTRY
   DeleteRegKey HKLM "${PS_SERVICE_KEY}"
   ; A missing key is expected on first install; only track the writes below.
@@ -320,6 +336,7 @@ ps_no_existing_install:
 !macroend
 
 !macro customInstall
+  !insertmacro PS_INSTALL_PROGRESS 72 "Installing driver"
   IfFileExists "$INSTDIR\resources\driver\PersonalSafer.sys" 0 ps_driver_source_missing
 
   !insertmacro PS_SET_NATIVE_SYSTEM_CONTEXT
@@ -352,6 +369,7 @@ ps_driver_registry_failed:
   Abort
 
 ps_driver_install_complete:
+  !insertmacro PS_INSTALL_PROGRESS 80 "Securing deployment configuration"
   ; Stage the validated bearer document at a fixed ProgramData path. Only the
   ; SYSTEM broker can read it; no token value crosses a process command line.
   nsExec::ExecToStack /TIMEOUT=10000 '"$R7" --stage-enrollment-bootstrap --launcher-pid=$9'
@@ -372,6 +390,7 @@ ps_management_bootstrap_failed:
   Abort
 
 ps_management_bootstrap_ready:
+  !insertmacro PS_INSTALL_PROGRESS 86 "Starting protection service"
   ; Signature and rule updates are broker-owned. Use well-known SIDs so this
   ; remains correct on localized Windows installations.
   CreateDirectory "$APPDATA\PersonalSafer"
@@ -424,6 +443,7 @@ ps_broker_failed:
   Abort
 
 ps_broker_ready:
+  !insertmacro PS_INSTALL_PROGRESS 94 "Registering client startup"
   nsExec::ExecToStack /TIMEOUT=30000 '"$INSTDIR\resources\broker\PersonalSaferBroker.exe" --register-client-autostart "--client-executable=$INSTDIR\PersonalSafer.exe" "--client-arguments=--ui-autostart"'
   Pop $0
   Pop $1
@@ -440,6 +460,7 @@ ps_client_autostart_ready:
   Goto ps_broker_failed
 
 ps_client_active_ready:
+  !insertmacro PS_INSTALL_PROGRESS 100 "Installation complete"
   DeleteRegValue HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce" "${PS_UPGRADE_RUNONCE}"
   Delete /REBOOTOK "$APPDATA\PersonalSafer\maintenance\PersonalSaferUpgrade.exe"
   Delete /REBOOTOK "$APPDATA\PersonalSafer\maintenance\PersonalSaferUpgrade.psup"

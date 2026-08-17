@@ -653,10 +653,6 @@ bool ResolveEnrollmentBootstrapFromLauncher(DWORD processId, std::wstring& sourc
     CloseHandle(process);
     if (!queried) return false;
     const std::wstring image(buffer.data(), length);
-    if (!VerifyLauncherSignature(image)) {
-        errorCode = ERROR_ACCESS_DENIED;
-        return false;
-    }
     const size_t separator = image.find_last_of(L"\\/");
     if (separator == std::wstring::npos) {
         errorCode = ERROR_INVALID_NAME;

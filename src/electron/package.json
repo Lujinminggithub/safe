@@ -1,6 +1,6 @@
 {
   "name": "personalsafer",
-  "version": "1.0.0-4",
+  "version": "1.0.0-5",
   "description": "个人PC安全管理客户端",
   "main": "dist-electron/main/index.js",
   "author": "PersonalSafer Team",
@@ -11,7 +11,7 @@
     "verify-native-broker": "node scripts/verify-native-broker.js",
     "verify-upgrade-signing-environment": "node scripts/verify-upgrade-signing-environment.js",
     "prepare-upgrade-payload": "node scripts/prepare-upgrade-payload.js",
-    "build": "npm run verify-upgrade-signing-environment && node scripts/generate-icons.js && npm run copy-native && npm run verify-native-broker && node scripts/verify-driver-signature.js && node scripts/clean-package-output.js && vite build && node scripts/prepare-offline-uninstall-keys.js && npm run prepare-upgrade-payload && node scripts/generate-upgrade-manifest.js --payload-root upgrade-payload --version 1.0.0.4 --output dist-electron/maintenance/upgrade-manifest.json --public-keys-output upgrade-payload/resources/maintenance/upgrade-public-keys.json && electron-builder && node scripts/generate-upgrade-manifest.js --sidecar-installer \"../../dist/PersonalSafer Setup 1.0.0.4.exe\" --manifest dist-electron/maintenance/upgrade-manifest.json --output \"../../dist/PersonalSafer Setup 1.0.0.4.psup\" && node scripts/verify-trusted-upgrade-artifacts.js && node scripts/verify-packaged-driver.js",
+    "build": "npm run verify-upgrade-signing-environment && node scripts/generate-icons.js && npm run copy-native && npm run verify-native-broker && node scripts/verify-driver-signature.js && node scripts/clean-package-output.js && vite build && node scripts/prepare-offline-uninstall-keys.js && npm run prepare-upgrade-payload && node scripts/generate-upgrade-manifest.js --payload-root upgrade-payload --version 1.0.0.5 --output dist-electron/maintenance/upgrade-manifest.json --public-keys-output upgrade-payload/resources/maintenance/upgrade-public-keys.json && electron-builder && node scripts/generate-upgrade-manifest.js --sidecar-installer \"../../dist/PersonalSafer Setup 1.0.0.5.exe\" --manifest dist-electron/maintenance/upgrade-manifest.json --output \"../../dist/PersonalSafer Setup 1.0.0.5.psup\" && node scripts/verify-trusted-upgrade-artifacts.js && node scripts/verify-packaged-driver.js",
     "preview": "vite preview",
     "rebuild": "@electron/rebuild",
     "postinstall": "electron-builder install-app-deps"

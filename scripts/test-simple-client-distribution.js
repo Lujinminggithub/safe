@@ -35,6 +35,12 @@ for (const field of ['deviceId', 'installationId', 'publicKeySha256']) {
 }
 assert(installer.includes('$EXEDIR\\PersonalSafer-bootstrap.json'), 'installer uses the retired bootstrap filename')
 assert(native.includes('L"PersonalSafer-bootstrap.json"'), 'native host uses the retired bootstrap filename')
+const bootstrapResolver = native.slice(native.indexOf('bool ResolveEnrollmentBootstrapFromLauncher'),
+  native.indexOf('ULONGLONG UnixTimeMilliseconds'))
+assert(bootstrapResolver.includes('QueryFullProcessImageNameW'),
+  'native bootstrap source is not derived from the live installer process')
+assert(!bootstrapResolver.includes('VerifyLauncherSignature'),
+  'simple distribution still requires an Authenticode-trusted installer')
 
 const outputRoot = mkdtempSync(join(tmpdir(), 'personalsafer-simple-distribution-'))
 try {

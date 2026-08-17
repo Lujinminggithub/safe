@@ -11,7 +11,7 @@ if (import.meta.env.DEV && new URLSearchParams(location.search).get('preview') =
     security: { onAlert: () => () => undefined },
     agent: {
       getSummary: async () => ({ state: 'protected', message: '所有核心防护均正常运行', managementConnected: true,
-        lastSyncAt: new Date().toISOString(), deviceName: 'DESKTOP-SECURE', version: '1.0.0.4', eventCount: 3 }),
+        lastSyncAt: new Date().toISOString(), deviceName: 'DESKTOP-SECURE', version: '1.0.0.5', eventCount: 3 }),
       getEvents: async () => [], getScans: async () => [scan], startScan: async () => scan,
       pauseScan: async () => ({ ...scan, state: 'paused' }), resumeScan: async () => scan,
       cancelScan: async () => ({ ...scan, state: 'cancelled' }),
@@ -25,7 +25,7 @@ if (import.meta.env.DEV && new URLSearchParams(location.search).get('preview') =
         memory: { totalBytes: 32 * 1024 ** 3, usedBytes: 12 * 1024 ** 3 },
         disks: [{ name: 'C:', totalBytes: 1024 ** 4, freeBytes: 640 * 1024 ** 3 }],
         network: [{ name: '以太网', inBytesPerSec: 320000, outBytesPerSec: 85000, addresses: ['192.168.1.18'] }],
-        uptimeSeconds: 18640, agentVersion: '1.0.0.4', managementConnected: true, lastSyncAt: new Date().toISOString() }),
+        uptimeSeconds: 18640, agentVersion: '1.0.0.5', managementConnected: true, lastSyncAt: new Date().toISOString() }),
     },
   } as unknown as Window['saferAPI']
 }
