@@ -125,10 +125,6 @@ ps_uninstall_authorization_input_ready:
   StrCpy $UninstallAuthorizationTemporaryInput ""
   StrCmp $0 "0" ps_uninstall_authorization_success
   MessageBox MB_ICONSTOP|MB_OK "Uninstall authorization failed. No client or driver changes were made. Error code: $0"
-!if 0
-  MessageBox MB_ICONSTOP|MB_OK "卸载授权失败，未对客户端或驱动执行任何操作。$$\n错误码：$0"
-  Abort
-!endif
   Abort
 
 ps_uninstall_authorization_success:
@@ -210,9 +206,6 @@ FunctionEnd
   DeleteRegValue HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce" "${PS_UPGRADE_RUNONCE}"
   InitPluginsDir
   File /oname=$PLUGINSDIR\PersonalSaferMaintenance.exe "${PROJECT_DIR}\upgrade-payload\resources\broker\PersonalSaferBroker.exe"
-  File /oname=$PLUGINSDIR\upgrade-manifest.json "${PROJECT_DIR}\dist-electron\maintenance\upgrade-manifest.json"
-  SetOutPath "$PLUGINSDIR\upgrade-payload"
-  File /r "${PROJECT_DIR}\upgrade-payload\*.*"
   SetOutPath "$INSTDIR"
   StrCpy $R7 "$PLUGINSDIR\PersonalSaferMaintenance.exe"
   StrCpy $R6 $R7
@@ -253,80 +246,24 @@ ps_existing_install_found:
   ReadRegStr $R4 HKLM "${PS_UNINSTALL_ROOT}\$R3" "InstallLocation"
   StrCmp $R4 "" +2
   StrCpy $R0 $R4
-  ReadRegStr $R1 HKLM "${PS_UNINSTALL_ROOT}\$R3" "QuietUninstallString"
-  StrCmp $R1 "" 0 ps_run_native_maintenance
   ReadRegStr $R1 HKLM "${PS_UNINSTALL_ROOT}\$R3" "UninstallString"
   StrCmp $R1 "" 0 ps_run_native_maintenance
   IfFileExists "$R0\Uninstall PersonalSafer.exe" 0 ps_run_native_maintenance
   StrCpy $R1 '$\"$R0\Uninstall PersonalSafer.exe$\"'
 
 ps_run_native_maintenance:
-  ; The installed broker and loaded driver share one maintenance protocol version.
-  ; Prefer that broker during upgrades; the embedded current broker is only the
-  ; first-install/corrupt-install fallback.
-  ; First install has no prior uninstaller or installation identity to authorize.
-  StrCmp $R1 "" ps_native_maintenance_complete
-  IfFileExists "$R0\resources\broker\PersonalSaferBroker.exe" 0 ps_upgrade_baseline_required
-  StrCpy $R6 "$R0\resources\broker\PersonalSaferBroker.exe"
-  nsExec::ExecToStack /TIMEOUT=10000 '"$R6" --trusted-upgrade-capability-contract-test'
-  Pop $0
-  Pop $1
-  StrCmp $0 "0" ps_upgrade_capability_ready
-ps_upgrade_baseline_required:
-  MessageBox MB_ICONSTOP|MB_OK "UPGRADE_BASELINE_REINSTALL_REQUIRED: The installed PersonalSafer version predates trusted upgrade support. Install the approved baseline package or apply the controlled compatibility patch first."
-  Abort
-ps_upgrade_capability_ready:
-  ; The manifest is an immutable plugin-directory copy embedded by the signed
-  ; installer. The old broker reads it once and binds the repair session to this PID.
-  nsExec::ExecToStack /TIMEOUT=90000 '"$R6" --authorize-upgrade --manifest="$PLUGINSDIR\upgrade-manifest.json" --payload-root="$PLUGINSDIR\upgrade-payload" --launcher-pid=$9 --install-dir="$R0"'
-  Pop $0
-  Pop $TrustedUpgradeSession
-  StrCpy $1 $TrustedUpgradeSession
-  StrCmp $0 "0" ps_native_maintenance_complete
-  StrCmp $0 "3010" ps_schedule_reboot_upgrade
-  Goto ps_native_maintenance_failed
-
-ps_native_maintenance_failed:
-  MessageBox MB_ICONSTOP|MB_OK "The existing PersonalSafer processes or driver could not be stopped.$\r$\n$\r$\nExit code: $0$\r$\n$1$\r$\n$\r$\nDetails: C:\ProgramData\PersonalSafer\log\broker-service.log"
-  Abort
-
-ps_schedule_reboot_upgrade:
-  CreateDirectory "$APPDATA\PersonalSafer"
-  CreateDirectory "$APPDATA\PersonalSafer\maintenance"
-  ClearErrors
-  ${GetBaseName} "$EXEPATH" $R8
-  CopyFiles /SILENT "$EXEPATH" "$APPDATA\PersonalSafer\maintenance\PersonalSaferUpgrade.exe"
-  IfErrors ps_schedule_reboot_failed
-  CopyFiles /SILENT "$EXEDIR\$R8.psup" "$APPDATA\PersonalSafer\maintenance\PersonalSaferUpgrade.psup"
-  IfErrors ps_schedule_reboot_failed
-  WriteRegStr HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce" "${PS_UPGRADE_RUNONCE}" '$\"$APPDATA\PersonalSafer\maintenance\PersonalSaferUpgrade.exe$\"'
-  IfErrors ps_schedule_reboot_failed
-  MessageBox MB_ICONEXCLAMATION|MB_YESNO "The installed driver is waiting for an incomplete unload to finish. Windows must restart once before the upgrade can continue.$\r$\n$\r$\nThe installer will resume automatically after sign-in. Restart now?" IDYES ps_reboot_now IDNO ps_reboot_later
-
-ps_reboot_now:
-  SetRebootFlag true
-  Reboot
-  Abort
-
-ps_reboot_later:
-  MessageBox MB_ICONINFORMATION|MB_OK "The upgrade has been scheduled and will continue automatically after the next Windows restart."
-  Abort
-
-ps_schedule_reboot_failed:
-  DeleteRegValue HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce" "${PS_UPGRADE_RUNONCE}"
-  Delete "$APPDATA\PersonalSafer\maintenance\PersonalSaferUpgrade.psup"
-  MessageBox MB_ICONSTOP|MB_OK "The old driver requires a Windows restart, but the installer could not schedule the upgrade to resume.$\r$\n$\r$\nRestart Windows, then run this installer again."
-  Abort
-
-ps_native_maintenance_complete:
-
-  ; A registered installation is removed completely before the new payload is written.
   StrCmp $R1 "" ps_no_existing_install
-  ; NSIS uninstallers normally relaunch from a temporary child. _?= keeps the
-  ; real uninstall in this process so ExecWait cannot race the new broker setup.
-  ExecWait '$R1 /S --trusted-upgrade-session="$TrustedUpgradeSession" --manifest="$PLUGINSDIR\upgrade-manifest.json" --launcher-pid=$9 _?=$R0' $R5
+  MessageBox MB_ICONINFORMATION|MB_OKCANCEL "An existing PersonalSafer installation was found. To continue, complete the controlled uninstall using an online 8-digit code or offline authorization." IDOK ps_run_authorized_uninstaller IDCANCEL ps_existing_install_cancelled
+ps_run_authorized_uninstaller:
+  ; Keep the existing uninstaller interactive. Its authorization page enforces
+  ; online 8-digit or offline signed authorization before removing protection.
+  ; _?= keeps it in this process so the new install cannot race cleanup.
+  ExecWait '$R1 _?=$R0' $R5
   StrCmp $R5 "0" ps_old_uninstall_complete
-  MessageBox MB_ICONSTOP|MB_OK "The existing PersonalSafer installation could not be removed.$\r$\n$\r$\nUninstaller exit code: $R5"
+  MessageBox MB_ICONSTOP|MB_OK "The controlled uninstall did not complete. Installation has not continued.$\r$\n$\r$\nUninstaller exit code: $R5"
+  Abort
+
+ps_existing_install_cancelled:
   Abort
 
 ps_old_uninstall_complete:

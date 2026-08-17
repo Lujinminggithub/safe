@@ -11,6 +11,7 @@ const uninstallService = read('src', 'management', 'src', 'uninstall', 'uninstal
 const offlineKeyPackager = read('src', 'electron', 'scripts', 'prepare-offline-uninstall-keys.js')
 const installer = read('src', 'electron', 'build', 'installer.nsh')
 const packageJson = read('src', 'electron', 'package.json')
+const packageDocument = JSON.parse(packageJson)
 const nativeVerifier = read('src', 'electron', 'scripts', 'verify-native-broker.js')
 const nativeService = read('src', 'native', 'src', 'broker', 'service_main.cpp')
 const uninstallVerifier = read('src', 'electron', 'main', 'modules', 'uninstall_authorization.ts')
@@ -59,15 +60,20 @@ assert.doesNotMatch(upgradeVerifier, /product_uninstall/,
 const readmePath = join(root, 'src', 'management', 'README.md')
 assert.equal(existsSync(readmePath), true, 'Chinese management deployment and maintenance README is missing')
 const readme = readFileSync(readmePath, 'utf8')
-for (const phrase of ['首次登录', 'admin', 'admin123', '受控卸载', '在线授权码', '离线恢复令牌',
-  '双文件', '.psup', '历史基线']) {
+for (const phrase of ['首次登录', 'admin', 'admin123', '受控卸载', '在线 8 位验证码', '离线签名授权',
+  'PersonalSafer-bootstrap.json', '最近 3 个版本', '不再要求 `.psup`']) {
   assert.ok(readme.includes(phrase), `management README does not document: ${phrase}`)
 }
 
-assert.match(installer, /--trusted-upgrade-capability-contract-test[\s\S]*UPGRADE_BASELINE_REINSTALL_REQUIRED/,
-  'installed stale brokers do not fail closed to the controlled baseline migration')
-assert.match(packageJson, /verify-upgrade-signing-environment/,
-  'client build does not fail closed when upgrade signing inputs are absent')
+assert.doesNotMatch(installer, /UPGRADE_BASELINE_REINSTALL_REQUIRED|--authorize-upgrade/,
+  'simple distribution still depends on the retired trusted-upgrade baseline')
+assert.match(installer, /ExecWait '\$R1 _\?=\$R0' \$R5[\s\S]*StrCmp \$R5 "0" ps_old_uninstall_complete/,
+  'replacement install does not wait for the interactive authorized uninstaller')
+assert.doesNotMatch(installer, /QuietUninstallString/,
+  'replacement install can select a silent uninstaller instead of the authorization UI')
+assert.doesNotMatch(packageDocument.scripts.build,
+  /verify-upgrade-signing-environment|generate-upgrade-manifest|\.psup/,
+  'simple client build still produces retired trusted-upgrade artifacts')
 assert.match(nativeService, /#error PS_UPGRADE_SIGNER_SHA256_REQUIRED/,
   'native broker can be compiled without a pinned trusted installer signer')
 assert.match(nativeVerifier, /--payload-hash-contract-test/,

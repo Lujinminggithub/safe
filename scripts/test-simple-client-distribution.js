@@ -34,6 +34,15 @@ for (const field of ['deviceId', 'installationId', 'publicKeySha256']) {
   assert(agentRoute.includes(field), `management enrollment route omits ${field}`)
 }
 assert(installer.includes('$EXEDIR\\PersonalSafer-bootstrap.json'), 'installer uses the retired bootstrap filename')
+const installerInit = installer.slice(installer.indexOf('!macro customInit'), installer.indexOf('!macro customInstall'))
+assert(!installerInit.includes('UPGRADE_BASELINE_REINSTALL_REQUIRED'),
+  'installer still rejects pre-trusted-upgrade baseline versions')
+assert(!installerInit.includes('--authorize-upgrade'), 'installer still depends on trusted upgrade authorization')
+assert(!installerInit.includes('upgrade-manifest.json'), 'installer still embeds the retired PSUP upgrade manifest')
+assert.match(installerInit, /ExecWait '\$R1 _\?=\$R0' \$R5/,
+  'existing installations are not removed through the interactive authorized uninstaller')
+assert(!installerInit.includes('QuietUninstallString'),
+  'installer can still select a silent uninstaller and bypass the authorization UI')
 assert(native.includes('L"PersonalSafer-bootstrap.json"'), 'native host uses the retired bootstrap filename')
 const bootstrapResolver = native.slice(native.indexOf('bool ResolveEnrollmentBootstrapFromLauncher'),
   native.indexOf('ULONGLONG UnixTimeMilliseconds'))

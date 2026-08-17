@@ -128,7 +128,7 @@ const agentHandlers = createAgentHandlers({
   readEdrStatus: () => edrRuntime?.getStatus() || null,
   readFindings: (limit) => edrRuntime?.getFindings(limit) || [],
   readDeviceName: () => hostname(),
-  readVersion: () => process.env.npm_package_version || '1.0.0.5',
+  readVersion: () => process.env.npm_package_version || '1.0.0.6',
 })
 const computerNetworkSampler = new NetworkRateSampler()
 
@@ -946,7 +946,7 @@ async function dispatch(request: BrokerRequest): Promise<any> {
       const managed = getManagedAgentStatus()
       const source = managed.enabled ? managed : getPolicySourceStatus()
       return readComputerInformation({
-        agentVersion: process.env.npm_package_version || '1.0.0.5',
+        agentVersion: process.env.npm_package_version || '1.0.0.6',
         cpuPercent: Math.max(0, Math.min(100, Number(cpu?.totalUsage) || 0)),
         networkCounters: Array.isArray(network?.interfaces) ? network.interfaces.map((item: any) => ({
           name: String(item?.name || ''),
@@ -1670,7 +1670,7 @@ async function initializeBrokerRuntime(packaged: boolean): Promise<void> {
     })
     if (packaged) {
       startManagedAgentRuntime({
-        agentVersion: '1.0.0.5',
+        agentVersion: '1.0.0.6',
         callbacks: {
           applyPolicy: async (projection: ManagedPolicyRuntimeProjection) => {
             const { addon, kernel } = requireKernel()

@@ -263,10 +263,10 @@ async function main() {
   assert(installer.includes('Wait(15000)'),
     'installer health response has no bounded wait')
   const nsisInstaller = readFileSync(join(root, 'src', 'electron', 'build', 'installer.nsh'), 'utf8')
-  assert(nsisInstaller.includes('"$R6" --authorize-upgrade'),
-    'trusted upgrade is not authorized by the installed broker')
-  assert(!nsisInstaller.includes('"$R7" --authorize-upgrade'),
-    'embedded new broker must not authorize an upgrade for an old installation')
+  assert(!nsisInstaller.includes('--authorize-upgrade'),
+    'simple replacement install still invokes the retired trusted-upgrade protocol')
+  assert(nsisInstaller.includes("ExecWait '$R1 _?=$R0' $R5"),
+    'replacement install does not use the interactive authorized uninstaller')
   assert(!nsisInstaller.includes('--maintenance-stop'),
     'legacy unauthenticated maintenance-stop path remains in the installer')
 
