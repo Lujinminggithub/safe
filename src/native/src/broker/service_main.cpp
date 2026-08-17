@@ -25,7 +25,7 @@
 namespace {
 
 constexpr wchar_t kServiceName[] = L"PersonalSaferBroker";
-constexpr wchar_t kMaintenanceServiceName[] = L"PersonalSaferMaintenance";
+constexpr wchar_t maintenanceServiceNamePrefix[] = L"PersonalSaferMaintenance-";
 constexpr wchar_t kDriverServiceName[] = L"PersonalSafer";
 constexpr wchar_t kClientAutostartTaskName[] = L"PersonalSafer Client";
 constexpr wchar_t kBrokerPipePath[] = L"\\\\.\\pipe\\PersonalSafer\\Control";
@@ -49,6 +49,7 @@ DWORD g_childProcessId = 0;
 DWORD g_statusCheckpoint = 0;
 std::wstring g_maintenanceInstallDirectory;
 std::wstring g_maintenanceSessionPath;
+std::wstring g_maintenanceServiceName;
 std::wstring g_brokerAuthTokenPath;
 std::array<UCHAR, kBrokerAuthTokenBytes> g_brokerAuthToken = {};
 bool g_brokerAuthTokenLoaded = false;
@@ -1663,7 +1664,7 @@ int RunMaintenanceStopAsSystem(const std::wstring& installDirectory) {
 
 void WINAPI MaintenanceServiceMain(DWORD, wchar_t**) {
     g_statusHandle = RegisterServiceCtrlHandlerExW(
-        kMaintenanceServiceName, ServiceControlHandler, nullptr);
+        g_maintenanceServiceName.c_str(), ServiceControlHandler, nullptr);
     if (g_statusHandle == nullptr) return;
     ReportStatus(SERVICE_START_PENDING, NO_ERROR, 60'000);
     UninstallMaintenanceSession session;
@@ -1703,6 +1704,30 @@ void WINAPI MaintenanceServiceMain(DWORD, wchar_t**) {
     ReportStatus(SERVICE_STOPPED, result);
 }
 
+bool CreateMaintenanceServiceName(std::wstring& serviceName) {
+    std::array<UCHAR, 16> nonce = {};
+    if (BCryptGenRandom(nullptr, nonce.data(), static_cast<ULONG>(nonce.size()),
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) return false;
+    constexpr wchar_t hex[] = L"0123456789abcdef";
+    serviceName = L"PersonalSaferMaintenance-";
+    serviceName.reserve(serviceName.size() + nonce.size() * 2);
+    for (const UCHAR value : nonce) {
+        serviceName.push_back(hex[value >> 4]);
+        serviceName.push_back(hex[value & 0x0f]);
+    }
+    SecureZeroMemory(nonce.data(), nonce.size());
+    return true;
+}
+
+bool IsValidMaintenanceServiceName(const std::wstring& serviceName) {
+    const size_t prefixLength = _countof(maintenanceServiceNamePrefix) - 1;
+    if (serviceName.size() != prefixLength + 32 ||
+        serviceName.compare(0, prefixLength, maintenanceServiceNamePrefix) != 0) return false;
+    return std::all_of(serviceName.begin() + prefixLength, serviceName.end(),
+        [](const wchar_t value) { return (value >= L'0' && value <= L'9') ||
+            (value >= L'a' && value <= L'f'); });
+}
+
 int RunMaintenanceThroughScm(
     const std::wstring& installDirectory, const std::wstring& maintenanceSessionPath) {
     LogServiceMessage(L"Authorized native maintenance launcher requested.");
@@ -1734,37 +1759,29 @@ int RunMaintenanceThroughScm(
         LogServiceMessage(L"Unable to stage maintenance worker. win32=" + std::to_wstring(error));
         return static_cast<int>(error);
     }
-    const std::wstring binaryPath = L"\"" + workerPath
-        + L"\" --maintenance-service --install-dir=\"" + installDirectory
-        + L"\" --maintenance-session=\"" + maintenanceSessionPath + L"\"";
-
     SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_ALL_ACCESS);
     if (scm == nullptr) {
         const DWORD error = GetLastError();
         DeleteFileW(workerPath.c_str());
         return static_cast<int>(error);
     }
-    SC_HANDLE stale = OpenServiceW(
-        scm, kMaintenanceServiceName, SERVICE_STOP | SERVICE_QUERY_STATUS | DELETE);
-    if (stale != nullptr) {
-        SERVICE_STATUS ignored = {};
-        ControlService(stale, SERVICE_CONTROL_STOP, &ignored);
-        DeleteService(stale);
-        CloseServiceHandle(stale);
-        Sleep(250);
-    }
-
     SC_HANDLE service = nullptr;
-    const ULONGLONG createDeadline = GetTickCount64() + 10'000;
-    do {
+    std::wstring serviceName;
+    for (size_t attempt = 0; attempt < 8 && service == nullptr; ++attempt) {
+        if (!CreateMaintenanceServiceName(serviceName)) break;
+        const std::wstring binaryPath = L"\"" + workerPath
+            + L"\" --maintenance-service --maintenance-service-name=\"" + serviceName
+            + L"\" --install-dir=\"" + installDirectory
+            + L"\" --maintenance-session=\"" + maintenanceSessionPath + L"\"";
         service = CreateServiceW(
-            scm, kMaintenanceServiceName, L"PersonalSafer maintenance worker",
+            scm, serviceName.c_str(), L"PersonalSafer maintenance worker",
             SERVICE_START | SERVICE_QUERY_STATUS | DELETE,
             SERVICE_WIN32_OWN_PROCESS, SERVICE_DEMAND_START, SERVICE_ERROR_NORMAL,
             binaryPath.c_str(), nullptr, nullptr, nullptr, nullptr, nullptr);
-        if (service != nullptr || GetLastError() != ERROR_SERVICE_MARKED_FOR_DELETE) break;
-        Sleep(100);
-    } while (GetTickCount64() < createDeadline);
+        const DWORD createError = GetLastError();
+        if (service == nullptr && createError != ERROR_SERVICE_MARKED_FOR_DELETE &&
+            createError != ERROR_SERVICE_EXISTS && createError != ERROR_DUP_NAME) break;
+    }
     if (service == nullptr) {
         const DWORD error = GetLastError();
         CloseServiceHandle(scm);
@@ -2275,6 +2292,7 @@ int wmain(int argc, wchar_t** argv) {
     constexpr wchar_t clientArgumentsPrefix[] = L"--client-arguments=";
     constexpr wchar_t inputFilePrefix[] = L"--input-file=";
     constexpr wchar_t maintenanceSessionPrefix[] = L"--maintenance-session=";
+    constexpr wchar_t maintenanceServiceNameArgumentPrefix[] = L"--maintenance-service-name=";
     constexpr wchar_t uninstallModePrefix[] = L"--mode=";
     constexpr wchar_t manifestPrefix[] = L"--manifest=";
     constexpr wchar_t payloadRootPrefix[] = L"--payload-root=";
@@ -2303,6 +2321,9 @@ int wmain(int argc, wchar_t** argv) {
         } else if (_wcsnicmp(argv[index], maintenanceSessionPrefix,
             _countof(maintenanceSessionPrefix) - 1) == 0) {
             maintenanceSessionPath = argv[index] + _countof(maintenanceSessionPrefix) - 1;
+        } else if (_wcsnicmp(argv[index], maintenanceServiceNameArgumentPrefix,
+            _countof(maintenanceServiceNameArgumentPrefix) - 1) == 0) {
+            g_maintenanceServiceName = argv[index] + _countof(maintenanceServiceNameArgumentPrefix) - 1;
         } else if (_wcsnicmp(argv[index], uninstallModePrefix,
             _countof(uninstallModePrefix) - 1) == 0) {
             const std::wstring value = argv[index] + _countof(uninstallModePrefix) - 1;
@@ -2410,10 +2431,11 @@ int wmain(int argc, wchar_t** argv) {
         return static_cast<int>(ERROR_ACCESS_DENIED);
     }
     if (argc >= 2 && _wcsicmp(argv[1], L"--maintenance-service") == 0) {
+        if (!IsValidMaintenanceServiceName(g_maintenanceServiceName)) return ERROR_INVALID_PARAMETER;
         g_maintenanceInstallDirectory = installDirectory;
         g_maintenanceSessionPath = maintenanceSessionPath;
         SERVICE_TABLE_ENTRYW maintenanceTable[] = {
-            { const_cast<wchar_t*>(kMaintenanceServiceName), MaintenanceServiceMain },
+            { g_maintenanceServiceName.data(), MaintenanceServiceMain },
             { nullptr, nullptr },
         };
         if (StartServiceCtrlDispatcherW(maintenanceTable)) return 0;

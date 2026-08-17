@@ -106,6 +106,22 @@ assert.match(
 )
 assert.match(
   maintenance,
+  /BCryptGenRandom\([\s\S]*PersonalSaferMaintenance-[\s\S]*--maintenance-service-name=/,
+  'maintenance still reuses one fixed SCM service name that can remain marked for deletion',
+)
+assert.match(
+  maintenance,
+  /maintenanceServiceNamePrefix[\s\S]*g_maintenanceServiceName\s*=[\s\S]*SERVICE_TABLE_ENTRYW/,
+  'SCM worker does not register under the unique service name supplied by its launcher',
+)
+assert.doesNotMatch(
+  maintenance.slice(maintenance.indexOf('int RunMaintenanceThroughScm'),
+    maintenance.indexOf('int RunAuthorizedMaintenanceThroughScm')),
+  /CreateServiceW\(\s*scm,\s*kMaintenanceServiceName/,
+  'maintenance CreateService still uses the collision-prone fixed service name',
+)
+assert.match(
+  maintenance,
   /ConsumeUninstallMaintenanceSession\([\s\S]*ConsumePendingUninstallAuthorization\([\s\S]*SecureZeroMemory\([\s\S]*RunMaintenanceStopAsSystem/,
   'maintenance actions can run before the one-shot authorization session is consumed',
 )
