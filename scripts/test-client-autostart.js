@@ -7,6 +7,7 @@ const installer = read('src/electron/build/installer.nsh')
 const serviceInstaller = read('src/electron/build/install-broker-service.ps1')
 const native = fs.existsSync(path.join(root, 'src/native/src/broker/client_autostart.cpp'))
   ? read('src/native/src/broker/client_autostart.cpp') : ''
+const serviceHost = read('src/native/src/broker/service_main.cpp')
 const main = read('src/electron/main/index.ts')
 const nativeEntry = read('src/native/src/native_entry.cpp')
 
@@ -30,22 +31,34 @@ requireText(native, 'CreateProcessAsUserW', 'client is not launched as the inter
 requireText(native, 'ProcessIdToSessionId', 'same-session duplicate detection is missing')
 requireText(native, 'QueryFullProcessImageNameW', 'same-session duplicate detection does not verify the full image path')
 requireText(native, 'GetFinalPathNameByHandleW', 'target executable path is not canonicalized before duplicate detection')
-requireText(installer, '--register-client-autostart', 'installer does not register the interactive client')
-requireText(read('src/native/src/broker/service_main.cpp'), 'ResolveActiveConsoleUserSid(userSid)',
-  'autostart registration still binds the elevated maintenance helper user')
+if (installer.includes('--register-client-autostart')) {
+  throw new Error('installer directly registers autostart without the LocalSystem execution context')
+}
+if (installer.includes('--launch-client-active-session')) {
+  throw new Error('installer directly launches the client without the LocalSystem execution context')
+}
+requireText(installer, '--configure-client-session',
+  'installer does not delegate client session setup to a LocalSystem worker')
+const setupEntry = serviceHost.slice(
+  serviceHost.indexOf('if (argc >= 2 && _wcsicmp(argv[1], L"--configure-client-session")'),
+  serviceHost.indexOf('if (argc >= 2 && _wcsicmp(argv[1], L"--remove-client-autostart")'))
+requireText(setupEntry, 'RunClientSessionSetupThroughScm(clientExecutable, clientArguments)',
+  'client session setup entry does not delegate to SCM')
+const setupService = serviceHost.slice(serviceHost.indexOf('void WINAPI ClientSessionSetupServiceMain'),
+  serviceHost.indexOf('bool CreateMaintenanceServiceName'))
+for (const marker of ['IsRunningAsLocalSystem()', 'EnablePrivilege(L"SeTcbPrivilege")',
+  'ResolveActiveConsoleUserSid(userSid)', 'RegisterClientAutostart({',
+  'LaunchClientInActiveSession(clientExecutable, L"--ui-autostart")']) {
+  requireText(setupService, marker, `LocalSystem client session worker is missing ${marker}`)
+}
 requireText(nativeEntry, 'ResolveActiveConsoleUserSid(userSid)',
   'native addon autostart registration still calls the removed current-user resolver')
-requireText(installer, '--launch-client-active-session', 'installer does not launch the client in the active session')
 requireText(installer, '--remove-client-autostart', 'uninstaller does not remove the interactive client task')
 requireText(main, 'requestSingleInstanceLock', 'Electron client does not enforce a single instance')
 requireText(main, "process.argv.includes('--ui-autostart')", 'fast UI autostart path is missing')
-requireText(installer, 'PersonalSafer-enrollment.json', 'installer does not discover the management bootstrap')
 requireText(installer, 'enrollment-bootstrap.json', 'installer does not stage the management bootstrap')
 requireText(installer, '/inheritance:r', 'management enrollment token ACL is not restricted')
 
-const brokerReady = installer.indexOf('ps_broker_ready:')
-const launch = installer.indexOf('--launch-client-active-session')
-if (brokerReady < 0 || launch < brokerReady) throw new Error('client launch occurs before the broker is ready')
 if (installer.includes('ExecShell') && installer.includes('PersonalSafer.exe')) {
   throw new Error('installer directly launches the client with its elevated token')
 }

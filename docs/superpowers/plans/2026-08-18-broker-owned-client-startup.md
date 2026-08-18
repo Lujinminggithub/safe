@@ -4,7 +4,7 @@
 
 **Goal:** Eliminate installer error 1314 by executing client autostart registration and initial active-session launch inside the LocalSystem Broker service.
 
-**Architecture:** `ServiceMain` performs active-console SID resolution, Task Scheduler registration, and initial process launch after the broker child is ready and before reporting `SERVICE_RUNNING`. NSIS relies on its existing Broker service installation and health gate and no longer starts privileged client-session CLI commands as an administrator.
+**Architecture:** NSIS asks the installed Broker executable to create a random-named, demand-start LocalSystem service. This one-shot worker resolves the active-console SID, registers Task Scheduler autostart, launches the client, and returns an exact Win32 status. The ordinary auto-start Broker remains independent of interactive logon state.
 
 **Tech Stack:** C++17 Win32 service host, WTS APIs, Task Scheduler COM, NSIS, Node.js contract tests, MSBuild.
 
@@ -17,7 +17,9 @@
 - Test: `scripts/test-client-autostart.js`
 
 - [ ] Add assertions that the installer contains neither `--register-client-autostart` nor `--launch-client-active-session`.
-- [ ] Add assertions that the `ServiceMain` startup block calls `ResolveActiveConsoleUserSid`, `RegisterClientAutostart`, and `LaunchClientInActiveSession` before `ReportStatus(SERVICE_RUNNING)`.
+- [ ] Add assertions that NSIS delegates through `--configure-client-session` and the
+  one-shot worker calls `ResolveActiveConsoleUserSid`, `RegisterClientAutostart`, and
+  `LaunchClientInActiveSession` as LocalSystem.
 - [ ] Run `node scripts/test-client-autostart.js` and confirm it fails because the installer still invokes the privileged commands.
 
 ### Task 2: Move startup ownership to LocalSystem
@@ -26,10 +28,10 @@
 - Modify: `src/native/src/broker/service_main.cpp`
 - Modify: `src/electron/build/installer.nsh`
 
-- [ ] In `ServiceMain`, derive the installed client path after broker readiness.
-- [ ] Resolve the active console SID and register `PersonalSaferClientAutostart` before reporting the service running.
+- [ ] Add a random-named demand-start LocalSystem worker for client-session setup.
+- [ ] Resolve the active console SID and register `PersonalSaferClientAutostart` in the worker.
 - [ ] Launch the active-session client and accept `ERROR_ALREADY_EXISTS` as success.
-- [ ] On failure, remove the task, stop the child, close the stop event, and report the exact Win32 status.
+- [ ] On failure, remove the task and report the exact Win32 status to NSIS.
 - [ ] Remove both direct client-session CLI invocations and their intermediate NSIS labels.
 - [ ] Run the focused contract and confirm it passes.
 
@@ -43,4 +45,3 @@
 - [ ] Rebuild `PersonalSaferBroker.vcxproj` with MSBuild and run executable contracts.
 - [ ] Build the next NSIS package, verify its packaged Broker hash, publish it through `SimplePackageService`, and download the fixed public URL to verify the ZIP hash and exact entries.
 - [ ] Commit only source, tests, design, and plan; clean temporary build/deployment scripts.
-

@@ -68,7 +68,7 @@ export function createTray(window: BrowserWindow): void {
           type: 'info',
           title: '关于',
           message: 'PersonalSafer',
-          detail: '终端安全客户端 v1.0.0.9\n\nCopyright 2026 PersonalSafer Team',
+          detail: '终端安全客户端 v1.0.0.10\n\nCopyright 2026 PersonalSafer Team',
         })
       },
     },

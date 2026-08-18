@@ -385,23 +385,17 @@ ps_broker_failed:
   Abort
 
 ps_broker_ready:
+  ; WTSQueryUserToken requires LocalSystem. Delegate autostart registration and
+  ; the initial interactive launch to a short-lived LocalSystem SCM worker.
   !insertmacro PS_INSTALL_PROGRESS 94 "Registering client startup"
-  nsExec::ExecToStack /TIMEOUT=30000 '"$INSTDIR\resources\broker\PersonalSaferBroker.exe" --register-client-autostart "--client-executable=$INSTDIR\PersonalSafer.exe" "--client-arguments=--ui-autostart"'
+  nsExec::ExecToStack /TIMEOUT=30000 '"$INSTDIR\resources\broker\PersonalSaferBroker.exe" --configure-client-session "--client-executable=$INSTDIR\PersonalSafer.exe" "--client-arguments=--ui-autostart"'
   Pop $0
   Pop $1
-  StrCmp $0 "0" ps_client_autostart_ready
-  StrCpy $2 "Interactive client autostart registration failed (exit $0): $1"
+  StrCmp $0 "0" ps_client_session_ready
+  StrCpy $2 "LocalSystem client session setup failed (exit $0): $1"
   Goto ps_broker_failed
 
-ps_client_autostart_ready:
-  nsExec::ExecToStack /TIMEOUT=30000 '"$INSTDIR\resources\broker\PersonalSaferBroker.exe" --launch-client-active-session "--client-executable=$INSTDIR\PersonalSafer.exe" "--client-arguments=--ui-autostart"'
-  Pop $0
-  Pop $1
-  StrCmp $0 "0" ps_client_active_ready
-  StrCpy $2 "Interactive client launch failed (exit $0): $1"
-  Goto ps_broker_failed
-
-ps_client_active_ready:
+ps_client_session_ready:
   !insertmacro PS_INSTALL_PROGRESS 100 "Installation complete"
   DeleteRegValue HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce" "${PS_UPGRADE_RUNONCE}"
   Delete /REBOOTOK "$APPDATA\PersonalSafer\maintenance\PersonalSaferUpgrade.exe"

@@ -51,6 +51,8 @@ std::wstring g_maintenanceInstallDirectory;
 std::wstring g_maintenanceSessionPath;
 std::wstring g_maintenanceServiceName;
 DWORD g_enrollmentBootstrapLauncherProcessId = 0;
+std::wstring g_clientSessionExecutable;
+std::wstring g_clientSessionArguments;
 std::wstring g_brokerAuthTokenPath;
 std::array<UCHAR, kBrokerAuthTokenBytes> g_brokerAuthToken = {};
 bool g_brokerAuthTokenLoaded = false;
@@ -1727,6 +1729,36 @@ void WINAPI EnrollmentBootstrapServiceMain(DWORD, wchar_t**) {
     ReportStatus(SERVICE_STOPPED, result);
 }
 
+void WINAPI ClientSessionSetupServiceMain(DWORD, wchar_t**) {
+    g_statusHandle = RegisterServiceCtrlHandlerExW(
+        g_maintenanceServiceName.c_str(), ServiceControlHandler, nullptr);
+    if (g_statusHandle == nullptr) return;
+    ReportStatus(SERVICE_START_PENDING, NO_ERROR, 30'000);
+
+    const std::wstring& clientExecutable = g_clientSessionExecutable;
+    const std::wstring& clientArguments = g_clientSessionArguments;
+    DWORD result = ERROR_PRIVILEGE_NOT_HELD;
+    if (IsRunningAsLocalSystem() && EnablePrivilege(L"SeTcbPrivilege")) {
+        std::wstring userSid;
+        result = ResolveActiveConsoleUserSid(userSid);
+        if (result == ERROR_SUCCESS) {
+            result = RegisterClientAutostart({
+                kClientAutostartTaskName, clientExecutable, clientArguments, userSid,
+            });
+        }
+        if (result == ERROR_SUCCESS) {
+            result = LaunchClientInActiveSession(clientExecutable, L"--ui-autostart");
+            if (result == ERROR_ALREADY_EXISTS) result = ERROR_SUCCESS;
+        }
+    }
+    if (result != ERROR_SUCCESS) {
+        RemoveClientAutostart(kClientAutostartTaskName);
+        LogServiceMessage(
+            L"LocalSystem client session setup failed. win32=" + std::to_wstring(result));
+    }
+    ReportStatus(SERVICE_STOPPED, result);
+}
+
 bool CreateMaintenanceServiceName(std::wstring& serviceName) {
     std::array<UCHAR, 16> nonce = {};
     if (BCryptGenRandom(nullptr, nonce.data(), static_cast<ULONG>(nonce.size()),
@@ -1783,6 +1815,73 @@ int RunEnrollmentBootstrapThroughScm(DWORD launcherProcessId) {
         return static_cast<int>(error);
     }
 
+    if (!StartServiceW(service, 0, nullptr)) {
+        const DWORD error = GetLastError();
+        DeleteService(service);
+        CloseServiceHandle(service);
+        CloseServiceHandle(scm);
+        return static_cast<int>(error);
+    }
+
+    SERVICE_STATUS_PROCESS status = {};
+    DWORD bytesNeeded = 0;
+    const ULONGLONG deadline = GetTickCount64() + 30'000;
+    do {
+        QueryServiceStatusEx(service, SC_STATUS_PROCESS_INFO,
+            reinterpret_cast<LPBYTE>(&status), sizeof(status), &bytesNeeded);
+        if (status.dwCurrentState == SERVICE_STOPPED) break;
+        Sleep(100);
+    } while (GetTickCount64() < deadline);
+    const int result = status.dwCurrentState == SERVICE_STOPPED
+        ? static_cast<int>(status.dwWin32ExitCode)
+        : static_cast<int>(ERROR_SERVICE_REQUEST_TIMEOUT);
+    DeleteService(service);
+    CloseServiceHandle(service);
+    CloseServiceHandle(scm);
+    return result;
+}
+
+int RunClientSessionSetupThroughScm(
+    const std::wstring& clientExecutable, const std::wstring& clientArguments) {
+    if (!IsElevated() || clientExecutable.empty() ||
+        clientExecutable.find_first_of(L"\"\r\n") != std::wstring::npos ||
+        clientArguments.find_first_of(L"\"\r\n") != std::wstring::npos) {
+        return ERROR_INVALID_PARAMETER;
+    }
+    const DWORD attributes = GetFileAttributesW(clientExecutable.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        return ERROR_FILE_NOT_FOUND;
+    }
+
+    std::vector<wchar_t> modulePath(32768, L'\0');
+    const DWORD moduleLength = GetModuleFileNameW(
+        nullptr, modulePath.data(), static_cast<DWORD>(modulePath.size()));
+    if (moduleLength == 0 || moduleLength >= modulePath.size()) return GetLastError();
+
+    SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_ALL_ACCESS);
+    if (scm == nullptr) return static_cast<int>(GetLastError());
+    SC_HANDLE service = nullptr;
+    std::wstring serviceName;
+    for (size_t attempt = 0; attempt < 8 && service == nullptr; ++attempt) {
+        if (!CreateMaintenanceServiceName(serviceName)) break;
+        const std::wstring binaryPath = L"\"" + std::wstring(modulePath.data(), moduleLength)
+            + L"\" --client-session-service --maintenance-service-name=\"" + serviceName
+            + L"\" --client-executable=\"" + clientExecutable
+            + L"\" --client-arguments=\"" + clientArguments + L"\"";
+        service = CreateServiceW(
+            scm, serviceName.c_str(), L"PersonalSafer client session setup worker",
+            SERVICE_START | SERVICE_QUERY_STATUS | DELETE,
+            SERVICE_WIN32_OWN_PROCESS, SERVICE_DEMAND_START, SERVICE_ERROR_NORMAL,
+            binaryPath.c_str(), nullptr, nullptr, nullptr, nullptr, nullptr);
+        const DWORD createError = GetLastError();
+        if (service == nullptr && createError != ERROR_SERVICE_MARKED_FOR_DELETE &&
+            createError != ERROR_SERVICE_EXISTS && createError != ERROR_DUP_NAME) break;
+    }
+    if (service == nullptr) {
+        const DWORD error = GetLastError();
+        CloseServiceHandle(scm);
+        return static_cast<int>(error);
+    }
     if (!StartServiceW(service, 0, nullptr)) {
         const DWORD error = GetLastError();
         DeleteService(service);
@@ -2529,6 +2628,22 @@ int wmain(int argc, wchar_t** argv) {
         };
         if (StartServiceCtrlDispatcherW(enrollmentBootstrapTable)) return 0;
         return static_cast<int>(GetLastError());
+    }
+    if (argc >= 2 && _wcsicmp(argv[1], L"--client-session-service") == 0) {
+        if (!IsValidMaintenanceServiceName(g_maintenanceServiceName) || clientExecutable.empty()) {
+            return ERROR_INVALID_PARAMETER;
+        }
+        g_clientSessionExecutable = clientExecutable;
+        g_clientSessionArguments = clientArguments;
+        SERVICE_TABLE_ENTRYW clientSessionTable[] = {
+            { g_maintenanceServiceName.data(), ClientSessionSetupServiceMain },
+            { nullptr, nullptr },
+        };
+        if (StartServiceCtrlDispatcherW(clientSessionTable)) return 0;
+        return static_cast<int>(GetLastError());
+    }
+    if (argc >= 2 && _wcsicmp(argv[1], L"--configure-client-session") == 0) {
+        return RunClientSessionSetupThroughScm(clientExecutable, clientArguments);
     }
     if (argc >= 2 && _wcsicmp(argv[1], L"--register-client-autostart") == 0) {
         std::wstring userSid;
