@@ -1,6 +1,6 @@
 {
   "name": "personalsafer",
-  "version": "1.0.0-10",
+  "version": "1.0.0-11",
   "description": "个人PC安全管理客户端",
   "main": "dist-electron/main/index.js",
   "author": "PersonalSafer Team",

@@ -1,8 +1,8 @@
 {
   "appId": "com.personalsafer.app",
   "productName": "PersonalSafer",
-  "buildVersion": "1.0.0.10",
-  "artifactName": "PersonalSafer Setup 1.0.0.10.${ext}",
+  "buildVersion": "1.0.0.11",
+  "artifactName": "PersonalSafer Setup 1.0.0.11.${ext}",
   "directories": {
     "output": "../../dist"
   },
@@ -24,7 +24,7 @@
   "win": {
     "icon": "build/icon.ico",
     "target": "nsis",
-    "requestedExecutionLevel": "requireAdministrator",
+    "requestedExecutionLevel": "asInvoker",
     "signingHashAlgorithms": ["sha256"],
     "signAndEditExecutable": true
   },

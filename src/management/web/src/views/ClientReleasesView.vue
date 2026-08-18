@@ -6,6 +6,7 @@ import { LATEST_PACKAGE_URL, useClientReleasesStore } from '@/stores/client_rele
 
 const store = useClientReleasesStore()
 const installer = ref<File | null>(null)
+const installerInput = ref<HTMLInputElement | null>(null)
 const localError = ref('')
 const copied = ref(false)
 const error = computed(() => localError.value || store.error)
@@ -24,6 +25,7 @@ function selectInstaller(event: Event) {
     ? '安装程序文件名必须为 PersonalSafer Setup <版本号>.exe。'
     : ''
 }
+function chooseInstaller() { installerInput.value?.click() }
 async function upload() {
   if (!installer.value || localError.value) return
   await store.upload(installer.value)
@@ -46,8 +48,13 @@ onMounted(() => void store.load())
   <section class="panel upload-panel">
     <div class="section-head"><h2>上传新版本</h2><span>仅 system_admin 可操作</span></div>
     <div class="upload-row">
-      <label>安装程序 EXE<input name="installer" type="file" accept=".exe" @change="selectInstaller" />
-        <small>{{ installer?.name || '选择 PersonalSafer 安装程序' }}</small></label>
+      <div class="file-field"><span>安装程序 EXE</span>
+        <input ref="installerInput" class="file-input" name="installer" type="file" accept=".exe" tabindex="-1"
+          @change="selectInstaller" />
+        <div class="file-picker"><button type="button" class="secondary-button" data-testid="select-installer"
+          @click="chooseInstaller">选择文件</button>
+          <small>{{ installer?.name || '尚未选择 PersonalSafer 安装程序' }}</small></div>
+      </div>
       <button class="primary-button" data-testid="upload-release" :disabled="!canUpload" @click="upload">
         <Upload :size="16" />{{ store.uploading ? `正在上传 ${store.uploadProgress}%` : '上传并发布' }}</button>
     </div>
@@ -80,5 +87,5 @@ onMounted(() => void store.load())
 </template>
 
 <style scoped>
-.upload-panel{margin-bottom:16px}.section-head span{color:var(--muted);font-size:11px}.upload-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:16px;padding:18px}.upload-row label{display:grid;gap:7px;color:#3a4d57;font-size:12px}.upload-row input{width:100%;height:38px;padding:7px;border:1px solid #c8d4d9;border-radius:5px}.upload-row small,.data-table small{display:block;margin-top:4px;color:#73838c;font-size:11px}.current-band{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-bottom:16px;padding:16px 18px;border:1px solid var(--border);border-left:4px solid var(--good);background:#fff}.current-copy{display:grid;gap:4px;min-width:0}.current-copy strong{overflow-wrap:anywhere;color:#1e424c;font-family:Consolas,monospace;font-size:13px}.current-copy span{color:var(--muted);font-size:11px}.eyebrow{color:#327263!important;font-weight:700;text-transform:uppercase}.link-actions{display:flex;flex:0 0 auto;gap:8px}.link-actions a{text-decoration:none}.link-actions .disabled{pointer-events:none;opacity:.45}.history-panel{overflow:hidden}.hash{font-family:Consolas,monospace}.status.good{white-space:nowrap}.history-panel button{min-height:30px;padding:0 10px}.dialog-backdrop{position:fixed;inset:0;z-index:20;display:grid;place-items:center;background:rgba(18,35,44,.34)}.error-dialog{width:min(420px,calc(100vw - 40px));background:#fff;border:1px solid #d3dde1;border-top:3px solid var(--danger);border-radius:7px;box-shadow:0 20px 55px rgba(19,37,46,.2)}.dialog-head,.dialog-actions{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--border)}.error-dialog p{padding:5px 16px 12px;color:#465963;font-size:13px}.dialog-actions{justify-content:flex-end;border-top:1px solid var(--border);border-bottom:0}@media(max-width:900px){.upload-row{grid-template-columns:1fr}.current-band{align-items:flex-start;flex-direction:column}.link-actions{width:100%;flex-wrap:wrap}}
+.upload-panel{margin-bottom:16px}.section-head span{color:var(--muted);font-size:11px}.upload-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:16px;padding:18px}.file-field{display:grid;gap:7px;color:#3a4d57;font-size:12px}.file-input{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap}.file-picker{display:flex;align-items:center;gap:12px;min-height:38px}.file-picker small{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.upload-row small,.data-table small{display:block;margin-top:4px;color:#73838c;font-size:11px}.current-band{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-bottom:16px;padding:16px 18px;border:1px solid var(--border);border-left:4px solid var(--good);background:#fff}.current-copy{display:grid;gap:4px;min-width:0}.current-copy strong{overflow-wrap:anywhere;color:#1e424c;font-family:Consolas,monospace;font-size:13px}.current-copy span{color:var(--muted);font-size:11px}.eyebrow{color:#327263!important;font-weight:700;text-transform:uppercase}.link-actions{display:flex;flex:0 0 auto;gap:8px}.link-actions a{text-decoration:none}.link-actions .disabled{pointer-events:none;opacity:.45}.history-panel{overflow:hidden}.hash{font-family:Consolas,monospace}.status.good{white-space:nowrap}.history-panel button{min-height:30px;padding:0 10px}.dialog-backdrop{position:fixed;inset:0;z-index:20;display:grid;place-items:center;background:rgba(18,35,44,.34)}.error-dialog{width:min(420px,calc(100vw - 40px));background:#fff;border:1px solid #d3dde1;border-top:3px solid var(--danger);border-radius:7px;box-shadow:0 20px 55px rgba(19,37,46,.2)}.dialog-head,.dialog-actions{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--border)}.error-dialog p{padding:5px 16px 12px;color:#465963;font-size:13px}.dialog-actions{justify-content:flex-end;border-top:1px solid var(--border);border-bottom:0}@media(max-width:900px){.upload-row{grid-template-columns:1fr}.current-band{align-items:flex-start;flex-direction:column}.link-actions{width:100%;flex-wrap:wrap}}
 </style>

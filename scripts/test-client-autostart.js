@@ -4,6 +4,7 @@ const path = require('node:path')
 const root = path.resolve(__dirname, '..')
 const read = (relative) => fs.readFileSync(path.join(root, relative), 'utf8')
 const installer = read('src/electron/build/installer.nsh')
+const builder = read('src/electron/electron-builder.yml')
 const serviceInstaller = read('src/electron/build/install-broker-service.ps1')
 const native = fs.existsSync(path.join(root, 'src/native/src/broker/client_autostart.cpp'))
   ? read('src/native/src/broker/client_autostart.cpp') : ''
@@ -39,6 +40,15 @@ if (installer.includes('--launch-client-active-session')) {
 }
 requireText(installer, '--configure-client-session',
   'installer does not delegate client session setup to a LocalSystem worker')
+requireText(builder, '"requestedExecutionLevel": "asInvoker"',
+  'desktop client manifest still requires elevation and cannot start in the interactive user session')
+requireText(installer, '!define PS_INSTALL_LOG "$APPDATA\\PersonalSafer\\log\\installer.log"',
+  'installer failures are not written to the persistent ProgramData log')
+requireText(installer, 'CreateDirectory "$APPDATA\\PersonalSafer\\log"',
+  'installer does not create the persistent ProgramData log directory')
+if (installer.includes('$TEMP\\PersonalSafer-install-error.log')) {
+  throw new Error('installer still reports a volatile per-user temporary log path')
+}
 const setupEntry = serviceHost.slice(
   serviceHost.indexOf('if (argc >= 2 && _wcsicmp(argv[1], L"--configure-client-session")'),
   serviceHost.indexOf('if (argc >= 2 && _wcsicmp(argv[1], L"--remove-client-autostart")'))

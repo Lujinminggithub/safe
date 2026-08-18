@@ -9,9 +9,9 @@ const nativeHost = readFileSync(join(root, 'src/native/src/broker/service_main.c
 const packageDocument = JSON.parse(readFileSync(join(root, 'src/electron/package.json'), 'utf8'))
 const builderDocument = JSON.parse(readFileSync(join(root, 'src/electron/electron-builder.yml'), 'utf8'))
 const systemBroker = readFileSync(join(root, 'src/electron/main/modules/system_broker.ts'), 'utf8')
-const releaseVersion = '1.0.0.10'
+const releaseVersion = '1.0.0.11'
 
-assert.equal(packageDocument.version, '1.0.0-10')
+assert.equal(packageDocument.version, '1.0.0-11')
 assert.equal(builderDocument.buildVersion, releaseVersion)
 assert.equal(builderDocument.artifactName, `PersonalSafer Setup ${releaseVersion}.\${ext}`)
 assert.ok(!packageDocument.scripts.build.includes('generate-upgrade-manifest'))
@@ -22,7 +22,7 @@ assert.ok(systemBroker.includes(`agentVersion: '${releaseVersion}'`))
 
 for (const required of [
   '$EXEDIR\\PersonalSafer-bootstrap.json',
-  '$COMMONAPPDATA\\PersonalSafer\\agent\\enrollment-bootstrap.json',
+  '$APPDATA\\PersonalSafer\\agent\\enrollment-bootstrap.json',
   '--validate-enrollment-bootstrap',
   '--stage-enrollment-bootstrap',
   '--rollback-failed-install',
@@ -32,7 +32,9 @@ for (const required of [
 assert.ok(!installer.includes('$PID'), 'installer must not use an uninitialized NSIS PID variable')
 assert.ok(installer.indexOf('--validate-enrollment-bootstrap') < installer.indexOf('ps_run_native_maintenance:'),
   'deployment bootstrap must be validated before an installed product is removed')
-assert.ok(!installer.includes('$APPDATA\\PersonalSafer\\agent\\enrollment-bootstrap.json'),
+assert.ok(installer.includes('SetShellVarContext all'),
+  'installer must resolve $APPDATA against the all-users ProgramData profile')
+assert.ok(!installer.includes('$LOCALAPPDATA\\PersonalSafer\\agent\\enrollment-bootstrap.json'),
   'enrollment bootstrap must never be staged in an interactive user profile')
 assert.ok(!installer.includes('--enrollment-token='), 'enrollment token must not cross a command line')
 assert.ok(!installer.includes('--enrollment-bootstrap='), 'installer must not pass an attacker-controlled bootstrap path')

@@ -110,6 +110,15 @@ describe('simple client package releases', () => {
     expect(submitted.has('sidecar')).toBe(false)
   })
 
+  it('opens the installer file chooser from the explicit select button', async () => {
+    const wrapper = await mountView()
+    await flushPromises()
+    const input = wrapper.get('input[name="installer"]')
+    const click = vi.spyOn(input.element as HTMLInputElement, 'click').mockImplementation(() => undefined)
+    await wrapper.get('[data-testid="select-installer"]').trigger('click')
+    expect(click).toHaveBeenCalledOnce()
+  })
+
   it('reactivates a historical version and globally blocks a repeated click in flight', async () => {
     let resolve!: (value: Response) => void
     const pending = new Promise<Response>((done) => { resolve = done })

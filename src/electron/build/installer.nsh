@@ -15,7 +15,8 @@
 !define PS_ALTITUDE "379950"
 !define PS_UNINSTALL_ROOT "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
 !define PS_UPGRADE_RUNONCE "PersonalSaferUpgrade"
-!define PS_ENROLLMENT_BOOTSTRAP "$COMMONAPPDATA\PersonalSafer\agent\enrollment-bootstrap.json"
+!define PS_ENROLLMENT_BOOTSTRAP "$APPDATA\PersonalSafer\agent\enrollment-bootstrap.json"
+!define PS_INSTALL_LOG "$APPDATA\PersonalSafer\log\installer.log"
 
 Var UninstallAuthorizationOnlineRadio
 Var UninstallAuthorizationOfflineRadio
@@ -346,13 +347,14 @@ ps_management_bootstrap_ready:
   Goto ps_broker_failed
 
 ps_malware_storage_ready:
+  CreateDirectory "$APPDATA\PersonalSafer\log"
   IfFileExists "$INSTDIR\resources\broker\PersonalSaferBroker.exe" 0 ps_broker_source_missing
   IfFileExists "$INSTDIR\resources\installer\install-broker-service.ps1" 0 ps_broker_installer_missing
   ; The broker loads and unloads the minifilter itself. Do not declare an SCM
   ; dependency on the driver or SCM can reject a maintenance unload.
   ; Service registration uses New-Service so a quoted executable path is passed
   ; through the SCM API instead of being reconstructed by sc.exe argument parsing.
-  nsExec::ExecToStack /TIMEOUT=60000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\resources\installer\install-broker-service.ps1" -ExecutablePath "$INSTDIR\resources\broker\PersonalSaferBroker.exe" -LogPath "$TEMP\PersonalSafer-install-error.log"'
+  nsExec::ExecToStack /TIMEOUT=60000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\resources\installer\install-broker-service.ps1" -ExecutablePath "$INSTDIR\resources\broker\PersonalSaferBroker.exe" -LogPath "${PS_INSTALL_LOG}"'
   Pop $0
   Pop $1
   StrCmp $0 "0" ps_broker_ready
@@ -377,11 +379,11 @@ ps_broker_failed:
   Delete /REBOOTOK "$SYSDIR\drivers\PersonalSafer.sys"
   !insertmacro PS_RESTORE_SYSTEM_CONTEXT
   ClearErrors
-  FileOpen $3 "$TEMP\PersonalSafer-install-error.log" a
+  FileOpen $3 "${PS_INSTALL_LOG}" a
   IfErrors +3
   FileWrite $3 "$2$\r$\n"
   FileClose $3
-  MessageBox MB_ICONSTOP|MB_OK "The PersonalSafer SYSTEM broker service could not be installed or started.$\r$\n$\r$\n$2$\r$\n$\r$\nDetails: $TEMP\PersonalSafer-install-error.log"
+  MessageBox MB_ICONSTOP|MB_OK "The PersonalSafer SYSTEM broker service could not be installed or started.$\r$\n$\r$\n$2$\r$\n$\r$\nDetails: ${PS_INSTALL_LOG}"
   Abort
 
 ps_broker_ready:
