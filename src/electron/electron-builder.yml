@@ -1,8 +1,8 @@
 {
   "appId": "com.personalsafer.app",
   "productName": "PersonalSafer",
-  "buildVersion": "1.0.0.13",
-  "artifactName": "PersonalSafer Setup 1.0.0.13.${ext}",
+  "buildVersion": "1.0.0.14",
+  "artifactName": "PersonalSafer Setup 1.0.0.14.${ext}",
   "directories": {
     "output": "../../dist"
   },

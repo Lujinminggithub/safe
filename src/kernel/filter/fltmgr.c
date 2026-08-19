@@ -17,6 +17,7 @@
 #define DLP_LOG(level, fmt, ...) DLP_LOG_MODULE(level, "fltmgr", fmt, ##__VA_ARGS__)
 
 #define PS_COPY_CHUNK_SIZE (64 * 1024)
+#define MAX_INTERACTIVE_VERDICT_WAIT_MS 500u
 
 typedef struct _PS_QUARANTINE_MAP_ENTRY {
     LIST_ENTRY ListEntry;
@@ -2511,7 +2512,7 @@ PreRead(
                     event->FileSizeHigh,
                     event->LastWriteTimeLow,
                     event->LastWriteTimeHigh,
-                    30000);
+                    MAX_INTERACTIVE_VERDICT_WAIT_MS);
             } else {
                 action = ActionBlocked;
             }
