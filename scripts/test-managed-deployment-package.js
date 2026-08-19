@@ -9,9 +9,9 @@ const nativeHost = readFileSync(join(root, 'src/native/src/broker/service_main.c
 const packageDocument = JSON.parse(readFileSync(join(root, 'src/electron/package.json'), 'utf8'))
 const builderDocument = JSON.parse(readFileSync(join(root, 'src/electron/electron-builder.yml'), 'utf8'))
 const systemBroker = readFileSync(join(root, 'src/electron/main/modules/system_broker.ts'), 'utf8')
-const releaseVersion = '1.0.0.12'
+const releaseVersion = '1.0.0.13'
 
-assert.equal(packageDocument.version, '1.0.0-12')
+assert.equal(packageDocument.version, '1.0.0-13')
 assert.equal(builderDocument.buildVersion, releaseVersion)
 assert.equal(builderDocument.artifactName, `PersonalSafer Setup ${releaseVersion}.\${ext}`)
 assert.ok(!packageDocument.scripts.build.includes('generate-upgrade-manifest'))

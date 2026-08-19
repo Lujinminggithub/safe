@@ -16,6 +16,7 @@ import { evaluateUnifiedPolicy } from './policy_matrix'
 import { resolveProcessIdentity, type ProcessIdentity } from './process_identity'
 import { adjudicateFile } from './file_content_adjudicator'
 import { parseMultipartFileParts } from './multipart_upload'
+import { isControlPlaneTarget, matchesControlPlaneAuthority } from './control_plane_access'
 
 type DlpPolicyLike = {
   blockedDomains?: string[]
@@ -28,6 +29,7 @@ type DlpPolicyLike = {
   blockedJsonValues?: string[]
   unifiedRules?: any[]
   httpsInspection?: { compatibilityMode?: string; bypassDomains?: string[]; bypassProcessNames?: string[] }
+  controlPlaneOrigins?: string[]
   applicationControl?: {
     enabled?: boolean
     imProcessNames?: string[]
@@ -968,6 +970,10 @@ function shouldBypassHttpsInspection(host: string, processInfo: ProcessInfo): bo
   return domainBypass || processBypass
 }
 
+function isControlPlaneAuthority(host: string, port: number): boolean {
+  return matchesControlPlaneAuthority(host, port, state.policy.controlPlaneOrigins || [])
+}
+
 async function readBody(stream: AsyncIterable<any>, maxBytes: number): Promise<Buffer> {
   const chunks: Buffer[] = []
   let total = 0
@@ -1382,12 +1388,15 @@ async function handleProxyRequest(
     return
   }
 
+  const controlPlaneTarget = isControlPlaneTarget(targetUrl, state.policy.controlPlaneOrigins || [])
+
   const requestContentType = String(req.headers['content-type'] || '')
   const requestText =
     requestBody.length > 0 && isInspectableContentType(requestContentType)
       ? requestBody.toString('utf8')
       : ''
-  let requestDecision = applyUnifiedNetworkPolicy(evaluateProxyPolicy(
+  let requestDecision = controlPlaneTarget ? { blocked: false, reason: 'control-plane-bypass' } :
+    applyUnifiedNetworkPolicy(evaluateProxyPolicy(
     targetUrl,
     req.headers,
     requestText,
@@ -1399,7 +1408,7 @@ async function handleProxyRequest(
     state.policy.blockedJsonValues || []
   ), processInfo, 'outbound')
 
-  if (!requestDecision.blocked) {
+  if (!controlPlaneTarget && !requestDecision.blocked) {
     const uploadDecision = await inspectUploadRequest(targetUrl, req, requestBody, processInfo)
     if (uploadDecision.blocked) requestDecision = uploadDecision
   }
@@ -1429,7 +1438,8 @@ async function handleProxyRequest(
 
   const responseContentType = String(upstream.headers['content-type'] || '')
   const responseEncoding = String(upstream.headers['content-encoding'] || '')
-  const headerDecision = applyUnifiedNetworkPolicy(evaluateProxyPolicy(
+  const headerDecision = controlPlaneTarget ? { blocked: false, reason: 'control-plane-bypass' } :
+    applyUnifiedNetworkPolicy(evaluateProxyPolicy(
     targetUrl,
     upstream.headers,
     '',
@@ -1446,8 +1456,8 @@ async function handleProxyRequest(
     return
   }
 
-  const inspectBody = hasResponseBodyRules() && isInspectableContentType(responseContentType)
-  const inspectTrailers = (state.policy.blockedHttpTrailers || []).length > 0
+  const inspectBody = !controlPlaneTarget && hasResponseBodyRules() && isInspectableContentType(responseContentType)
+  const inspectTrailers = !controlPlaneTarget && (state.policy.blockedHttpTrailers || []).length > 0
   if (!inspectBody && !inspectTrailers) {
     recordProxyAudit('http_response', 'logged', targetUrl.toString(), processInfo,
       targetUrl.port ? Number(targetUrl.port) : (targetUrl.protocol === 'https:' ? 443 : 80))
@@ -1561,6 +1571,11 @@ function inspectWebSocketTextMessage(
   remotePort: number,
   direction: 'c2s' | 's2c'
 ): InspectionResult {
+  if (isControlPlaneTarget(targetUrl, state.policy.controlPlaneOrigins || [])) {
+    recordWebSocketAudit('logged', `WS ${targetUrl.toString()}`, processInfo, remotePort,
+      `${direction} control-plane-bypass`)
+    return { blocked: false, reason: 'control-plane-bypass' }
+  }
   const contentType = text.trim().startsWith('{') || text.trim().startsWith('[')
     ? 'application/json'
     : 'text/plain'
@@ -1802,7 +1817,9 @@ function handleUpgrade(
   const targetUrl = buildTargetUrl(req as GenericRequest, forcedScheme)
   const processInfo = lookupSocketProcess(clientSocket)
   console.log(`[netproxy] upgrade request ${req.method || 'GET'} ${targetUrl.toString()} scheme=${forcedScheme || 'http'} transparent=${(clientSocket as any).__psTransparent ? 'yes' : 'no'}`)
-  const decision = applyUnifiedNetworkPolicy(evaluateProxyPolicy(
+  const decision = isControlPlaneTarget(targetUrl, state.policy.controlPlaneOrigins || [])
+    ? { blocked: false, reason: 'control-plane-bypass' }
+    : applyUnifiedNetworkPolicy(evaluateProxyPolicy(
     targetUrl,
     req.headers,
     '',
@@ -2107,13 +2124,16 @@ function attachProxyServers(): void {
     const [host, portText] = authority.split(':')
     const port = Number(portText || 443)
     const processInfo = lookupSocketProcess(clientSocket as net.Socket)
+    const controlPlaneBypass = isControlPlaneAuthority(host, port)
 
-    const blockedDomain = (state.policy.blockedDomains || [])
+    const blockedDomain = controlPlaneBypass ? undefined : (state.policy.blockedDomains || [])
       .find((rule) => domainMatches(host, rule))
-    const connectDecision = applyUnifiedNetworkPolicy({
-      blocked: !!blockedDomain,
-      reason: blockedDomain ? `domain:${blockedDomain}` : undefined,
-    }, processInfo, 'outbound')
+    const connectDecision = controlPlaneBypass
+      ? { blocked: false, reason: 'control-plane-bypass' }
+      : applyUnifiedNetworkPolicy({
+        blocked: !!blockedDomain,
+        reason: blockedDomain ? `domain:${blockedDomain}` : undefined,
+      }, processInfo, 'outbound')
     if (connectDecision.blocked) {
       recordProxyAudit('network_connect', 'blocked', `domain:${host}`, processInfo, port, connectDecision.reason)
       clientSocket.end(
@@ -2122,7 +2142,7 @@ function attachProxyServers(): void {
       return
     }
 
-    const compatibilityBypass = shouldBypassHttpsInspection(host, processInfo)
+    const compatibilityBypass = controlPlaneBypass || shouldBypassHttpsInspection(host, processInfo)
     const shouldMitmPort = !compatibilityBypass && requiresHttpsMitm() && (
       port === 443 ||
       port === 18443 ||
@@ -2180,6 +2200,7 @@ export function updateLocalProxyPolicy(policy: DlpPolicyLike): void {
     blockedJsonValues: state.policy.blockedJsonValues || [],
     unifiedRules: state.policy.unifiedRules || [],
     httpsInspection: state.policy.httpsInspection || {},
+    controlPlaneOrigins: state.policy.controlPlaneOrigins || [],
   })
   const nextFingerprint = JSON.stringify({
     blockedDomains: policy.blockedDomains || [],
@@ -2192,6 +2213,7 @@ export function updateLocalProxyPolicy(policy: DlpPolicyLike): void {
     blockedJsonValues: policy.blockedJsonValues || [],
     unifiedRules: policy.unifiedRules || [],
     httpsInspection: policy.httpsInspection || {},
+    controlPlaneOrigins: policy.controlPlaneOrigins || [],
   })
   state.policy = { ...policy }
   if (state.running && previousFingerprint !== nextFingerprint) {

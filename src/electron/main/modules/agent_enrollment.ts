@@ -1,8 +1,6 @@
 import { createHash, createPublicKey, randomUUID, X509Certificate } from 'node:crypto'
 import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
-import { request } from 'node:https'
-import { checkServerIdentity as validateServerIdentity, type PeerCertificate } from 'node:tls'
 import { dirname, join } from 'node:path'
 import { hostname } from 'node:os'
 import { DeviceIdentity } from './device_identity'
@@ -10,6 +8,7 @@ import { collectDeviceManagementIdentity, loadOrCreateDeviceManagementId,
   type DeviceManagementIdentityInput } from './device_management_id'
 import { parseEnrollmentBootstrap, parseEnrollmentHttpError,
   type EnrollmentBootstrapDocument } from './enrollment_bootstrap'
+import { postPinnedJson } from './pinned_https'
 
 export type EnrollmentBootstrap = EnrollmentBootstrapDocument
 export interface AgentRegistrationState {
@@ -56,48 +55,9 @@ function syncDirectory(path: string): void {
     }
   } finally { closeSync(directory) }
 }
-type CertificateChainNode = PeerCertificate & { issuerCertificate?: CertificateChainNode }
-
-function pinnedServerIdentity(trustAnchorSha256: string): (host: string, certificate: PeerCertificate) => Error | undefined {
-  return (host, certificate) => {
-    const identityError = validateServerIdentity(host, certificate)
-    if (identityError) return identityError
-    const visited = new Set<string>()
-    let current: CertificateChainNode | undefined = certificate as CertificateChainNode
-    while (current?.raw?.length) {
-      const fingerprint = createHash('sha256').update(current.raw).digest('hex')
-      if (fingerprint === trustAnchorSha256) return undefined
-      if (visited.has(fingerprint) || !current.issuerCertificate || current.issuerCertificate === current) break
-      visited.add(fingerprint)
-      current = current.issuerCertificate
-    }
-    return new Error('ENROLLMENT_TRUST_ANCHOR_MISMATCH')
-  }
-}
 function postJson(url: URL, body: unknown, trustAnchorSha256: string, timeoutMs = 15_000): Promise<Record<string, unknown>> {
-  const encoded = Buffer.from(JSON.stringify(body), 'utf8')
-  return new Promise((resolve, reject) => {
-    const outgoing = request(url, { method: 'POST', timeout: timeoutMs, rejectUnauthorized: true,
-      checkServerIdentity: pinnedServerIdentity(trustAnchorSha256),
-      headers: { accept: 'application/json', 'content-type': 'application/json', 'content-length': encoded.length } },
-    (response) => {
-      const chunks: Buffer[] = []; let size = 0
-      response.on('data', (chunk: Buffer) => {
-        size += chunk.length
-        if (size > 256 * 1024) outgoing.destroy(new Error('ENROLLMENT_RESPONSE_TOO_LARGE'))
-        else chunks.push(chunk)
-      })
-      response.on('end', () => {
-        if (response.statusCode !== 201) return reject(parseEnrollmentHttpError(response.statusCode || 0,
-          Buffer.concat(chunks)))
-        try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>) }
-        catch { reject(new Error('ENROLLMENT_RESPONSE_INVALID')) }
-      })
-    })
-    outgoing.on('timeout', () => outgoing.destroy(new Error('ENROLLMENT_TIMEOUT')))
-    outgoing.on('error', reject)
-    outgoing.end(encoded)
-  })
+  return postPinnedJson(url, body, trustAnchorSha256, { timeoutMs,
+    httpError: (statusCode, responseBody) => parseEnrollmentHttpError(statusCode, responseBody) })
 }
 
 export class AgentEnrollment {

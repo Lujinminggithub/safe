@@ -151,6 +151,16 @@ export function normalizePolicy(policy: any): any {
       bypassDomains: stringArray(source.httpsInspection?.bypassDomains).slice(0, 256),
       bypassProcessNames: stringArray(source.httpsInspection?.bypassProcessNames).slice(0, 256),
     },
+    controlPlaneOrigins: stringArray(source.controlPlaneOrigins)
+      .filter((value) => {
+        try {
+          const url = new URL(value)
+          return (url.protocol === 'https:' || url.protocol === 'wss:') && !url.username && !url.password &&
+            url.origin === value
+        } catch {
+          return false
+        }
+      }).slice(0, 16),
     malwareProtection: {
       enabled: source.malwareProtection?.enabled !== false,
       realTime: {

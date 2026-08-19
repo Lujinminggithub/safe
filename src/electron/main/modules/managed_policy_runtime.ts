@@ -26,6 +26,7 @@ import {
   validateManagedPolicyEnvelope,
 } from './managed_policy'
 import { normalizePolicy, validatePolicy } from './policy_store'
+import { collectControlPlaneOrigins } from './control_plane_access'
 
 export interface ManagedPolicyRuntimeProjection {
   generation: number
@@ -325,6 +326,7 @@ export function projectManagedPolicyEnvelope(
     const protectionErrors = validatePolicy(managedProtection)
     if (protectionErrors.length > 0) throw new Error(protectionErrors.join(','))
     protectionPolicy = normalizePolicy(managedProtection)
+    protectionPolicy.controlPlaneOrigins = collectControlPlaneOrigins(management)
   } catch (error) {
     throw externalError('MANAGED_POLICY_PROTECTION_INVALID', error)
   }

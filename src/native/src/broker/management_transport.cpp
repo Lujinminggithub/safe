@@ -131,7 +131,10 @@ public:
             WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE));
         if (!request) return Fail("MANAGEMENT_WINHTTP_REQUEST_FAILED");
 
-        DWORD strictSecurityFlags = 0;
+        // The management CA is private and pinned below. Permit only the
+        // unknown-root condition; WinHTTP must still reject hostname, expiry,
+        // usage, and revocation failures before the pinned chain is accepted.
+        DWORD strictSecurityFlags = SECURITY_FLAG_IGNORE_UNKNOWN_CA;
         if (!WinHttpSetOption(request.get(), WINHTTP_OPTION_SECURITY_FLAGS,
                 &strictSecurityFlags, sizeof(strictSecurityFlags)))
             return Fail("MANAGEMENT_TLS_STRICT_MODE_FAILED");

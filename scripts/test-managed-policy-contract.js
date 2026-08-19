@@ -318,6 +318,9 @@ function main() {
     ])
     assert.equal(projection.generation, envelope.generation)
     assert.equal(projection.protectionPolicy.policyGeneration, envelope.generation)
+    assert.deepEqual(projection.protectionPolicy.controlPlaneOrigins, [
+      'https://console.example', 'wss://console.example',
+    ])
     assert.equal(projection.edrPolicy.policyGeneration, envelope.generation)
     assert.equal(envelope.protection.applicationControl.autoDiscoverSyncDirectories, true)
     assert.equal(projection.protectionPolicy.applicationControl.autoDiscoverSyncDirectories, false)
