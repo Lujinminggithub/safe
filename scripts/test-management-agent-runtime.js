@@ -24,4 +24,12 @@ has(runtime, 'await this.enrollment.enroll', 'bootstrap is not consumed by the e
 has(runtime, 'if (isTerminalEnrollmentError(error))', 'terminal bootstrap failures are not securely removed')
 has(broker, 'startManagedAgentRuntime', 'system broker does not start the management runtime')
 has(broker, 'stopManagedAgentRuntime', 'system broker does not stop the management runtime')
+const initializeStart = broker.indexOf('async function initializeBrokerRuntime')
+const initializeEnd = broker.indexOf('function scheduleBrokerRuntimeInitialization', initializeStart)
+const initializeBrokerRuntime = broker.slice(initializeStart, initializeEnd)
+const managedRuntimeStart = initializeBrokerRuntime.indexOf('startManagedAgentRuntime')
+const protectionRestore = initializeBrokerRuntime.indexOf('loadAndRestore')
+if (managedRuntimeStart < 0 || protectionRestore < 0 || managedRuntimeStart > protectionRestore) {
+  throw new Error('management enrollment starts only after fallible driver restoration')
+}
 console.log('management agent runtime contract passed')

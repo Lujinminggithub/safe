@@ -128,7 +128,7 @@ const agentHandlers = createAgentHandlers({
   readEdrStatus: () => edrRuntime?.getStatus() || null,
   readFindings: (limit) => edrRuntime?.getFindings(limit) || [],
   readDeviceName: () => hostname(),
-  readVersion: () => process.env.npm_package_version || '1.0.0.11',
+  readVersion: () => process.env.npm_package_version || '1.0.0.12',
 })
 const computerNetworkSampler = new NetworkRateSampler()
 
@@ -946,7 +946,7 @@ async function dispatch(request: BrokerRequest): Promise<any> {
       const managed = getManagedAgentStatus()
       const source = managed.enabled ? managed : getPolicySourceStatus()
       return readComputerInformation({
-        agentVersion: process.env.npm_package_version || '1.0.0.11',
+        agentVersion: process.env.npm_package_version || '1.0.0.12',
         cpuPercent: Math.max(0, Math.min(100, Number(cpu?.totalUsage) || 0)),
         networkCounters: Array.isArray(network?.interfaces) ? network.interfaces.map((item: any) => ({
           name: String(item?.name || ''),
@@ -1642,6 +1642,31 @@ async function initializeBrokerRuntime(packaged: boolean): Promise<void> {
       console.warn('[broker] policy source cache restore failed:', cacheRestore.error)
     }
     if (packaged) {
+      startManagedAgentRuntime({
+        agentVersion: '1.0.0.12',
+        callbacks: {
+          applyPolicy: async (projection: ManagedPolicyRuntimeProjection) => {
+            const { addon, kernel } = requireKernel()
+            const result = applyPolicyToKernel(addon, withCommunityReputation(projection.protectionPolicy), projection.edrPolicy)
+            if (!result.success) throw new Error(result.error || 'MANAGED_POLICY_APPLY_FAILED')
+            persistPolicy({ ...projection.protectionPolicy, ...(result.policy || {}) })
+            edrRuntime?.setPolicy(projection.edrPolicy)
+            invalidateFileVerdicts()
+            kernel.sendContentHeartbeat?.(projection.generation)
+          },
+          executeTask: (task) => executeBoundedManagementTask(task, (method, params) => dispatch({
+            version: BROKER_PROTOCOL_VERSION, id: `management-${Date.now()}`, method: method as BrokerRequest['method'], params,
+          })),
+          health: async () => {
+            const driver = getAddon()?.dlp?.driver_loader?.getLoadState?.()
+            const state = driver?.serviceRunning && driver?.deviceReachable ? 'protected' : 'repair_required'
+            return { state, policyGeneration: getPersistedPolicy().policyGeneration,
+              payload: { driver, edr: edrRuntime?.getStatus() || null, policySource: getPolicySourceStatus() } }
+          },
+        },
+      })
+    }
+    if (packaged) {
       console.log('[broker] runtime initialization stage=driver-restore')
       await loadAndRestore(true, 'edrPolicy' in cacheRestore ? cacheRestore.edrPolicy : undefined)
     }
@@ -1668,31 +1693,6 @@ async function initializeBrokerRuntime(packaged: boolean): Promise<void> {
       kernel.sendContentHeartbeat?.(policy.policyGeneration)
       addonDebugLog('broker', `central policy applied generation=${policy.policyGeneration}`)
     })
-    if (packaged) {
-      startManagedAgentRuntime({
-        agentVersion: '1.0.0.11',
-        callbacks: {
-          applyPolicy: async (projection: ManagedPolicyRuntimeProjection) => {
-            const { addon, kernel } = requireKernel()
-            const result = applyPolicyToKernel(addon, withCommunityReputation(projection.protectionPolicy), projection.edrPolicy)
-            if (!result.success) throw new Error(result.error || 'MANAGED_POLICY_APPLY_FAILED')
-            persistPolicy({ ...projection.protectionPolicy, ...(result.policy || {}) })
-            edrRuntime?.setPolicy(projection.edrPolicy)
-            invalidateFileVerdicts()
-            kernel.sendContentHeartbeat?.(projection.generation)
-          },
-          executeTask: (task) => executeBoundedManagementTask(task, (method, params) => dispatch({
-            version: BROKER_PROTOCOL_VERSION, id: `management-${Date.now()}`, method: method as BrokerRequest['method'], params,
-          })),
-          health: async () => {
-            const driver = getAddon()?.dlp?.driver_loader?.getLoadState?.()
-            const state = driver?.serviceRunning && driver?.deviceReachable ? 'protected' : 'repair_required'
-            return { state, policyGeneration: getPersistedPolicy().policyGeneration,
-              payload: { driver, edr: edrRuntime?.getStatus() || null, policySource: getPolicySourceStatus() } }
-          },
-        },
-      })
-    }
     brokerRuntimeInitializationState = 'ready'
     console.log('[broker] runtime initialization completed')
   } catch (error: any) {
