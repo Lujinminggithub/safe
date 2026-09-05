@@ -1,0 +1,2 @@
+<script setup lang="ts">import type { PolicyFormModel } from '@/stores/policies'; defineProps<{ model: PolicyFormModel['audit'] }>()</script>
+<template><section class="policy-section"><header><div><h2>操作审计</h2><p>记录终端安全事件和管理操作。</p></div><label class="switch"><input v-model="model.enabled" type="checkbox"><span /></label></header><div v-if="model.enabled" class="policy-fields"><label>保留天数<input v-model.number="model.retentionDays" type="number" min="1" max="3650"></label></div></section></template>

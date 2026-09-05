@@ -32,6 +32,17 @@ std::wstring QueryImagePath(HANDLE process) {
     return std::wstring(buffer.data(), length);
 }
 
+double ProcessCreateTimeMs(HANDLE process) {
+    FILETIME createTime = {}, exitTime = {}, kernelTime = {}, userTime = {};
+    if (!GetProcessTimes(process, &createTime, &exitTime, &kernelTime, &userTime)) return 0;
+    ULARGE_INTEGER ticks = {};
+    ticks.LowPart = createTime.dwLowDateTime;
+    ticks.HighPart = createTime.dwHighDateTime;
+    constexpr ULONGLONG kWindowsToUnixEpoch = 116444736000000000ULL;
+    if (ticks.QuadPart <= kWindowsToUnixEpoch) return 0;
+    return static_cast<double>((ticks.QuadPart - kWindowsToUnixEpoch) / 10000ULL);
+}
+
 template <typename T>
 bool QueryTokenBuffer(HANDLE token, TOKEN_INFORMATION_CLASS infoClass,
                       std::vector<BYTE>* storage, T** output) {
@@ -161,6 +172,8 @@ Napi::Value ResolveProcessIdentity(const Napi::CallbackInfo& info) {
         return env.Undefined();
     }
     const DWORD processId = info[0].As<Napi::Number>().Uint32Value();
+    const double expectedCreateTimeMs = info.Length() > 1 && info[1].IsNumber()
+        ? info[1].As<Napi::Number>().DoubleValue() : 0;
     output.Set("processId", processId);
     HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, processId);
     if (!process) {
@@ -174,6 +187,16 @@ Napi::Value ResolveProcessIdentity(const Napi::CallbackInfo& info) {
         output.Set("available", false);
         output.Set("stage", "query-image");
         output.Set("errorCode", GetLastError());
+        CloseHandle(process);
+        return output;
+    }
+
+    const double createTimeMs = ProcessCreateTimeMs(process);
+    output.Set("createTimeMs", Napi::Number::New(env, createTimeMs));
+    if (createTimeMs <= 0 || (expectedCreateTimeMs > 0 && createTimeMs != expectedCreateTimeMs)) {
+        output.Set("available", false);
+        output.Set("stage", "process-reused");
+        output.Set("errorCode", ERROR_NOT_FOUND);
         CloseHandle(process);
         return output;
     }
@@ -212,6 +235,30 @@ Napi::Value ResolveProcessIdentity(const Napi::CallbackInfo& info) {
     output.Set("publisher", WideString(env, SignaturePublisher(imagePath)));
     output.Set("sha256", Napi::String::New(env, Sha256File(imagePath)));
     CloseHandle(process);
+    return output;
+}
+
+Napi::Value ResolveFileIdentity(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    Napi::Object output = Napi::Object::New(env);
+    if (info.Length() < 1 || !info[0].IsString()) {
+        Napi::TypeError::New(env, "file path is required").ThrowAsJavaScriptException();
+        return env.Undefined();
+    }
+    const std::u16string input = info[0].As<Napi::String>().Utf16Value();
+    const std::wstring path(reinterpret_cast<const wchar_t*>(input.data()), input.size());
+    const DWORD attributes = GetFileAttributesW(path.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        output.Set("available", false);
+        output.Set("errorCode", GetLastError());
+        return output;
+    }
+    const bool trusted = VerifySignature(path);
+    output.Set("available", true);
+    output.Set("path", WideString(env, path));
+    output.Set("signatureTrusted", trusted);
+    output.Set("publisher", WideString(env, SignaturePublisher(path)));
+    output.Set("sha256", Napi::String::New(env, Sha256File(path)));
     return output;
 }
 
@@ -267,6 +314,7 @@ Napi::Value ResolveSidName(const Napi::CallbackInfo& info) {
 
 Napi::Object InitIdentityResolverAddon(Napi::Env env, Napi::Object exports) {
     exports.Set("resolveProcess", Napi::Function::New(env, ResolveProcessIdentity));
+    exports.Set("resolveFile", Napi::Function::New(env, ResolveFileIdentity));
     exports.Set("resolveSidName", Napi::Function::New(env, ResolveSidName));
     return exports;
 }

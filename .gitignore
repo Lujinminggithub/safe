@@ -1,6 +1,7 @@
 # 构建产物
 build/
 dist/
+/src/management/offline-tool-dist/
 !src/electron/build/
 src/electron/build/*
 !src/electron/build/installer.nsh
@@ -20,12 +21,14 @@ src/electron/build/*
 
 # Node.js
 node_modules/
+.pnpm-store/
 package-lock.json
 npm-debug.log*
 
 # IDE
 .vscode/
 .idea/
+.worktrees/
 *.swp
 *.swo
 *~
@@ -58,3 +61,6 @@ PersonalSafer-Test.cer
 # 审计日志
 *.log
 audit_logs/
+
+# Local visual design companion
+.superpowers/

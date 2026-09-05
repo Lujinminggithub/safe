@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "offline-tool-dist",
+    "noEmit": false
+  },
+  "include": [
+    "offline-tool-src/**/*.ts",
+    "src/policy/canonical_json.ts",
+    "src/uninstall/offline_recovery.ts"
+  ]
+}

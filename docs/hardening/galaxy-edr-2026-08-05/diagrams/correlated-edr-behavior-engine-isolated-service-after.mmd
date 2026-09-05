@@ -1,0 +1,17 @@
+flowchart LR
+    U["Untrusted process or content"]
+    K["Kernel sensor and enforcement driver"]
+    Q["Authenticated event and command protocol"]
+    E["Isolated EDR service"]
+    G["Durable endpoint behavior graph"]
+    R["Rules, reputation and content engines"]
+    A["Local console and central response"]
+    S["Privileged resources"]
+
+    U --> K
+    K -->|"inline deny"| S
+    K <--> Q
+    Q <--> E
+    E <--> G
+    E <--> R
+    E --> A

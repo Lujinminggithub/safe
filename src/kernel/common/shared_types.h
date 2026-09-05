@@ -118,10 +118,10 @@ typedef struct _PS_EVENT_WAIT_REQUEST {
     ULONG ReadyMask;
 } PS_EVENT_WAIT_REQUEST, *PPS_EVENT_WAIT_REQUEST;
 
-#define PS_POLICY_DATA_CAPACITY 24576
+#define PS_POLICY_DATA_CAPACITY 32768
 #define PS_POLICY_PROTOCOL_MAGIC 0x4C505350UL
 #define PS_POLICY_PROTOCOL_MAJOR 1
-#define PS_POLICY_PROTOCOL_MINOR 2
+#define PS_POLICY_PROTOCOL_MINOR 3
 
 typedef struct _POLICY_COMMAND {
     ULONG Magic;
@@ -162,7 +162,7 @@ typedef struct _PS_REDIRECT_QUERY {
     UCHAR OriginalRemoteAddress[PS_REDIRECT_ADDR_MAX];
 } PS_REDIRECT_QUERY, *PPS_REDIRECT_QUERY;
 
-#define PS_PROTECT_VERSION 1UL
+#define PS_PROTECT_VERSION 2UL
 #define PS_PROTECT_NONCE_LEN 32
 #define PS_PROTECT_BOOT_ID_LEN 16
 #define PS_PROTECT_SIGNATURE_LEN 256
@@ -171,13 +171,27 @@ typedef struct _PS_REDIRECT_QUERY {
 #define PS_PROTECT_PATH_LEN 260
 #define PS_PROTECT_MAX_PIDS 16
 #define PS_PROTECT_MAX_PROCESS_IMAGES 8
+#define PS_PROTECT_OPERATION_DRIVER_UNLOAD 1UL
+#define PS_PROTECT_OPERATION_PRODUCT_UNINSTALL 2UL
+#define PS_PROTECT_OPERATION_PRODUCT_REPAIR 3UL
 
 #pragma pack(push, 1)
+typedef struct _PS_PROTECT_CHALLENGE_REQUEST {
+    ULONG Version;
+    ULONG TtlSeconds;
+    ULONG Operation;
+    ULONG PolicyGeneration;
+    ULONGLONG TargetDigest;
+} PS_PROTECT_CHALLENGE_REQUEST, *PPS_PROTECT_CHALLENGE_REQUEST;
+
 typedef struct _PS_PROTECT_TICKET {
     ULONG Version;
     ULONG TtlSeconds;
     ULONG RequestorPid;
+    ULONG Operation;
+    ULONG PolicyGeneration;
     ULONG Reserved;
+    ULONGLONG TargetDigest;
     ULONGLONG ChallengeIssued;
     UCHAR BootId[PS_PROTECT_BOOT_ID_LEN];
     UCHAR Nonce[PS_PROTECT_NONCE_LEN];
@@ -190,8 +204,9 @@ typedef struct _PS_PROTECT_UNLOCK_REQUEST {
 } PS_PROTECT_UNLOCK_REQUEST, *PPS_PROTECT_UNLOCK_REQUEST;
 #pragma pack(pop)
 
-C_ASSERT(sizeof(PS_PROTECT_TICKET) == 72);
-C_ASSERT(sizeof(PS_PROTECT_UNLOCK_REQUEST) == 332);
+C_ASSERT(sizeof(PS_PROTECT_CHALLENGE_REQUEST) == 24);
+C_ASSERT(sizeof(PS_PROTECT_TICKET) == 88);
+C_ASSERT(sizeof(PS_PROTECT_UNLOCK_REQUEST) == 348);
 
 typedef struct _PS_PROTECT_LIST {
     ULONG Enabled;
@@ -237,7 +252,7 @@ typedef struct _PS_PROTECT_STATUS {
 #define PS_MAX_BLOCK_PROC   16
 #define PS_MAX_ALLOW_PROC   16
 #define PS_MAX_BLOCK_PORT   32
-#define PS_MAX_BLOCK_DOMAIN 8
+#define PS_MAX_BLOCK_DOMAIN 64
 #define PS_MAX_BLOCK_URL    4
 #define PS_MAX_BLOCK_FTP_CMD 8
 #define PS_MAX_BLOCK_FTP_PATH 8
@@ -267,6 +282,14 @@ typedef struct _PS_PROTECT_STATUS {
 #define PS_MAX_CLOUD_PROCESS 8
 #define PS_MAX_SYNC_DIRECTORY 4
 #define PS_SYNC_DIRECTORY_LEN 128
+#define PS_MAX_BLOCK_IP_PREFIX 128
+
+typedef struct _PS_IP_PREFIX {
+    UCHAR AddressFamily;
+    UCHAR PrefixLength;
+    USHORT Reserved;
+    UCHAR Address[16];
+} PS_IP_PREFIX, *PPS_IP_PREFIX;
 
 typedef struct _PS_POLICY_DATA {
     ULONG  FileFilterEnabled;
@@ -335,6 +358,18 @@ typedef struct _PS_POLICY_DATA {
     ULONG  CloudNetworkFallbackBlock;
     ULONG  ContentFailureImAction;
     ULONG  ContentFailureCloudDriveAction;
+    ULONG  EdrMemoryInjectionAction;
+    ULONG  EdrCredentialProcessAction;
+    ULONG  EdrCredentialStoreAction;
+    ULONG  EdrPersistenceServiceAction;
+    ULONG  EdrPersistenceLogonAction;
+    ULONG  EdrPersistenceHijackAction;
+    ULONG  EdrTamperAction;
+    ULONG  EdrDriverLoadAction;
+    ULONG  EdrRecoveryInhibitionAction;
+    ULONG  BlockedIpPrefixCount;
+    PS_IP_PREFIX BlockedIpPrefixes[PS_MAX_BLOCK_IP_PREFIX];
+    ULONG  QuicFallbackBlock;
 } PS_POLICY_DATA, *PPS_POLICY_DATA;
 
 C_ASSERT(sizeof(PS_POLICY_DATA) <= PS_POLICY_DATA_CAPACITY);

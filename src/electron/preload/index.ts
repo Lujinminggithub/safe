@@ -1,83 +1,47 @@
 import { contextBridge, ipcRenderer } from 'electron'
 
-function toIpcDto<T>(value: T): T {
-  return JSON.parse(JSON.stringify(value)) as T
+interface UserSecurityAlert {
+  title: string
+  message: string
+  details?: string
+  severity: 'info' | 'warning' | 'high' | 'critical'
 }
 
 const api = {
-  monitor: {
-    getCpu: () => ipcRenderer.invoke('monitor:get-cpu'),
-    getMemory: () => ipcRenderer.invoke('monitor:get-memory'),
-    getNetwork: () => ipcRenderer.invoke('monitor:get-network'),
-    getDisk: () => ipcRenderer.invoke('monitor:get-disk'),
-    getRegistryEvents: (limit?: number) => ipcRenderer.invoke('monitor:get-registry-events', limit),
-    onStart: (moduleName: string) => ipcRenderer.send('monitor:start', moduleName),
-    onStop: (moduleName: string) => ipcRenderer.send('monitor:stop', moduleName),
-    onEvent: (callback: (data: any) => void) => {
-      ipcRenderer.on('monitor:event', (_event, data) => callback(data))
-    },
+  agent: {
+    getSummary: () => ipcRenderer.invoke('agent:get-summary'),
+    getEvents: (limit?: number) => ipcRenderer.invoke('agent:get-events', limit),
+    getComputerInfo: () => ipcRenderer.invoke('agent:get-computer-info'),
+    getScans: () => ipcRenderer.invoke('agent:get-scans'),
+    startScan: (type: 'quick' | 'full') => ipcRenderer.invoke('agent:start-scan', type),
+    pauseScan: (taskId: string) => ipcRenderer.invoke('agent:pause-scan', taskId),
+    resumeScan: (taskId: string) => ipcRenderer.invoke('agent:resume-scan', taskId),
+    cancelScan: (taskId: string) => ipcRenderer.invoke('agent:cancel-scan', taskId),
+    getScanFindings: (query?: unknown) => ipcRenderer.invoke('agent:get-scan-findings', query),
+    reviewFinding: (findingId: string) => ipcRenderer.invoke('agent:review-finding', findingId),
+    restoreFinding: (findingId: string) => ipcRenderer.invoke('agent:restore-finding', findingId),
+    deleteFinding: (findingId: string) => ipcRenderer.invoke('agent:delete-finding', findingId),
+    scanCleanup: (request: { ruleIds: string[]; operationId: string }) => ipcRenderer.invoke('cleanup:scan', request),
+    executeCleanup: (request: { planId: string; digest: string; operationId: string }) => ipcRenderer.invoke('cleanup:execute', request),
+    cancelCleanup: (operationId: string) => ipcRenderer.invoke('cleanup:cancel', operationId),
   },
 
-  dlp: {
-    getStatus: () => ipcRenderer.invoke('dlp:get-status'),
-    loadDriver: () => ipcRenderer.invoke('dlp:load-driver'),
-    unloadDriver: () => ipcRenderer.invoke('dlp:unload-driver'),
-    getPolicy: () => ipcRenderer.invoke('dlp:get-policy'),
-    setPolicy: (policy: any) => ipcRenderer.invoke('dlp:set-policy', toIpcDto(policy)),
-    getPolicySourceStatus: () => ipcRenderer.invoke('dlp:get-policy-source-status'),
-    getEndpointControlStatus: () => ipcRenderer.invoke('dlp:get-endpoint-control-status'),
-    refreshPolicySource: () => ipcRenderer.invoke('dlp:refresh-policy-source'),
-    getQuarantineConfig: () => ipcRenderer.invoke('dlp:get-quarantine-config'),
-    setQuarantineConfig: (config: any) => ipcRenderer.invoke('dlp:set-quarantine-config', config),
-    getQuarantineCatalog: (query?: any) => ipcRenderer.invoke('dlp:get-quarantine-catalog', query),
-    getQuarantineCatalogInfo: () => ipcRenderer.invoke('dlp:get-quarantine-catalog-info'),
-    restoreQuarantineEntry: (id: number) => ipcRenderer.invoke('dlp:restore-quarantine-entry', id),
-    purgeQuarantineEntry: (id: number) => ipcRenderer.invoke('dlp:purge-quarantine-entry', id),
-    onAlert: (callback: (alert: any) => void) => {
-      const listener = (_event: Electron.IpcRendererEvent, data: any) => callback(data)
-      ipcRenderer.on('dlp:alert', listener)
-      return () => ipcRenderer.removeListener('dlp:alert', listener)
-    },
-  },
-
-  proxy: {
-    getStatus: () => ipcRenderer.invoke('proxy:get-status'),
-    start: (config?: any) => ipcRenderer.invoke('proxy:start', config),
-    stop: () => ipcRenderer.invoke('proxy:stop'),
-    getCertificateStatus: () => ipcRenderer.invoke('proxy:get-certificate-status'),
-    rotateCertificateAuthority: () => ipcRenderer.invoke('proxy:rotate-certificate-authority'),
-    repairCertificateAuthority: () => ipcRenderer.invoke('proxy:repair-certificate-authority'),
-    uninstallCertificateAuthority: () => ipcRenderer.invoke('proxy:uninstall-certificate-authority'),
-  },
-
-  audit: {
-    getLogs: (filters?: any) => ipcRenderer.invoke('audit:get-logs', filters),
-    getStats: () => ipcRenderer.invoke('audit:get-stats'),
-    clearLogs: () => ipcRenderer.invoke('audit:clear-logs'),
-    getDeliveryStatus: () => ipcRenderer.invoke('audit:get-delivery-status'),
-    getDeliverySinkConfig: () => ipcRenderer.invoke('audit:get-delivery-sink-config'),
-    setDeliverySinkConfig: (config: any) => ipcRenderer.invoke('audit:set-delivery-sink-config', config),
-    startDeliveryWorker: (intervalMs?: number, batchSize?: number) => ipcRenderer.invoke('audit:start-delivery-worker', intervalMs, batchSize),
-    stopDeliveryWorker: () => ipcRenderer.invoke('audit:stop-delivery-worker'),
-    clearDeliveryBackpressure: (sinkId?: string) => ipcRenderer.invoke('audit:clear-delivery-backpressure', sinkId),
-    getDeadLetterQueue: (limit?: number) => ipcRenderer.invoke('audit:get-dead-letter-queue', limit),
-    getDeadLetterRecords: (limit?: number) => ipcRenderer.invoke('audit:get-dead-letter-records', limit),
-    getDeliveredQueue: (limit?: number) => ipcRenderer.invoke('audit:get-delivered-queue', limit),
-    getDeliveredRecords: (limit?: number) => ipcRenderer.invoke('audit:get-delivered-records', limit),
-    getDeliveryCheckpoints: (limit?: number) => ipcRenderer.invoke('audit:get-delivery-checkpoints', limit),
-    getArchivedCheckpoints: (limit?: number) => ipcRenderer.invoke('audit:get-archived-checkpoints', limit),
-    getDeliveryPipelineHistory: (limit?: number) => ipcRenderer.invoke('audit:get-delivery-pipeline-history', limit),
-    requeueAbandonedEvents: (limit?: number) => ipcRenderer.invoke('audit:requeue-abandoned-events', limit),
-    clearCompletedCheckpoints: () => ipcRenderer.invoke('audit:clear-completed-checkpoints'),
-    exportDeliveryReport: (reason?: string) => ipcRenderer.invoke('audit:export-delivery-report', reason),
-    onEvent: (callback: (event: any) => void) => {
-      ipcRenderer.on('audit:event', (_event, data) => callback(data))
+  security: {
+    onAlert: (callback: (alert: UserSecurityAlert) => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, data: UserSecurityAlert) => callback(data)
+      ipcRenderer.on('security:alert', listener)
+      return () => ipcRenderer.removeListener('security:alert', listener)
     },
   },
 
   app: {
     getInfo: () => ipcRenderer.invoke('app:get-info'),
     closeWindow: () => ipcRenderer.send('app:close-window'),
+    onNavigate: (callback: (view: 'device') => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, view: 'device') => callback(view)
+      ipcRenderer.on('app:navigate', listener)
+      return () => ipcRenderer.removeListener('app:navigate', listener)
+    },
   },
 }
 

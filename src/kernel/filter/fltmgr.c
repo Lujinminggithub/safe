@@ -10,11 +10,14 @@
 #include "../policy/policy_engine.h"
 #include "../core/protect.h"
 #include "../common/shared_events.h"
+#include "../edr/image_sensor.h"
+#include "../edr/edr_response.h"
 
 #undef DLP_LOG
 #define DLP_LOG(level, fmt, ...) DLP_LOG_MODULE(level, "fltmgr", fmt, ##__VA_ARGS__)
 
 #define PS_COPY_CHUNK_SIZE (64 * 1024)
+#define MAX_INTERACTIVE_VERDICT_WAIT_MS 500u
 
 typedef struct _PS_QUARANTINE_MAP_ENTRY {
     LIST_ENTRY ListEntry;
@@ -86,6 +89,33 @@ ShouldBypassFileOperation(_Inout_ PFLT_CALLBACK_DATA Data)
 
     ProcessTrackerTrackProcess(process);
     return ProtectShouldBypassDlp(processId);
+}
+
+static
+FLT_PREOP_CALLBACK_STATUS
+BlockProtectedProductMutation(_Inout_ PFLT_CALLBACK_DATA Data)
+{
+    PFLT_FILE_NAME_INFORMATION nameInfo = NULL;
+    PEPROCESS process = FltGetRequestorProcess(Data);
+    ULONG processId = process == NULL
+        ? HandleToULong(PsGetCurrentProcessId())
+        : HandleToULong(PsGetProcessId(process));
+    NTSTATUS status;
+
+    if (ProtectIsMaintenanceProcess(processId)) return FLT_PREOP_SUCCESS_NO_CALLBACK;
+    status = FltGetFileNameInformation(
+        Data, FLT_FILE_NAME_NORMALIZED | FLT_FILE_NAME_QUERY_DEFAULT, &nameInfo);
+    if (!NT_SUCCESS(status) || nameInfo == NULL) return FLT_PREOP_SUCCESS_NO_CALLBACK;
+    if (!ProtectIsUnicodePathProtected(&nameInfo->Name, processId)) {
+        FltReleaseFileNameInformation(nameInfo);
+        return FLT_PREOP_SUCCESS_NO_CALLBACK;
+    }
+    DLP_LOG(DLP_DEBUG_WARN, "product mutation blocked: pid=%lu path=%wZ",
+        processId, &nameInfo->Name);
+    FltReleaseFileNameInformation(nameInfo);
+    Data->IoStatus.Status = STATUS_ACCESS_DENIED;
+    Data->IoStatus.Information = 0;
+    return FLT_PREOP_COMPLETE;
 }
 
 VOID
@@ -412,6 +442,85 @@ IsOperatingSystemReadPath(
 
 static
 BOOLEAN
+IsUserWritableDriverPath(
+    _In_ PCUNICODE_STRING FileName
+    )
+{
+    USHORT characters;
+    PCWSTR suffix;
+    PCWSTR cursor;
+
+    if (FileName == NULL || FileName->Buffer == NULL || FileName->Length < 4 * sizeof(WCHAR)) return FALSE;
+    characters = FileName->Length / sizeof(WCHAR);
+    suffix = FileName->Buffer + characters - 4;
+    if (_wcsnicmp(suffix, L".sys", 4) != 0) return FALSE;
+    for (cursor = FileName->Buffer; cursor < FileName->Buffer + characters; cursor++) {
+        SIZE_T remaining;
+        if (*cursor != L'\\') continue;
+        remaining = (SIZE_T)((FileName->Buffer + characters) - cursor);
+        if ((remaining >= 7 && _wcsnicmp(cursor, L"\\Users\\", 7) == 0) ||
+            (remaining >= 13 && _wcsnicmp(cursor, L"\\ProgramData\\", 13) == 0) ||
+            (remaining >= 14 && _wcsnicmp(cursor, L"\\Windows\\Temp\\", 14) == 0)) return TRUE;
+    }
+    return FALSE;
+}
+
+FLT_PREOP_CALLBACK_STATUS
+PreAcquireForSectionSynchronization(
+    _Inout_ PFLT_CALLBACK_DATA Data,
+    _In_ PCFLT_RELATED_OBJECTS FltObjects,
+    _Flt_CompletionContext_Outptr_ PVOID* CompletionContext
+    )
+{
+    PFLT_FILE_NAME_INFORMATION nameInfo = NULL;
+    ULONG protection;
+    HANDLE processId;
+    NTSTATUS status;
+
+    UNREFERENCED_PARAMETER(FltObjects);
+    UNREFERENCED_PARAMETER(CompletionContext);
+    PAGED_CODE();
+
+    if (Data->Iopb->Parameters.AcquireForSectionSynchronization.SyncType == SyncTypeCreateSection) {
+        protection = Data->Iopb->Parameters.AcquireForSectionSynchronization.PageProtection & 0xff;
+        if (protection == PAGE_READWRITE || protection == PAGE_WRITECOPY ||
+            protection == PAGE_EXECUTE_READWRITE || protection == PAGE_EXECUTE_WRITECOPY) {
+            FLT_PREOP_CALLBACK_STATUS productStatus = BlockProtectedProductMutation(Data);
+            if (productStatus == FLT_PREOP_COMPLETE) return productStatus;
+        }
+    }
+    if (Data->Iopb->Parameters.AcquireForSectionSynchronization.SyncType != SyncTypeCreateSection ||
+        PolicyEngineQueryEdrRuleAction(PS_EDR_KERNEL_RULE_DRIVER_LOAD) != FileActionBlock) {
+        return FLT_PREOP_SUCCESS_NO_CALLBACK;
+    }
+    protection = Data->Iopb->Parameters.AcquireForSectionSynchronization.PageProtection & 0xff;
+    if (protection < PAGE_EXECUTE || protection > PAGE_EXECUTE_WRITECOPY) {
+        return FLT_PREOP_SUCCESS_NO_CALLBACK;
+    }
+    processId = PsGetCurrentProcessId();
+    if (ProtectIsMaintenanceProcess(HandleToULong(processId))) return FLT_PREOP_SUCCESS_NO_CALLBACK;
+
+    status = FltGetFileNameInformation(
+        Data,
+        FLT_FILE_NAME_NORMALIZED | FLT_FILE_NAME_QUERY_DEFAULT,
+        &nameInfo);
+    if (!NT_SUCCESS(status) || nameInfo == NULL) return FLT_PREOP_SUCCESS_NO_CALLBACK;
+    if (!IsUserWritableDriverPath(&nameInfo->Name)) {
+        FltReleaseFileNameInformation(nameInfo);
+        return FLT_PREOP_SUCCESS_NO_CALLBACK;
+    }
+
+    ImageSensorEmitBlockedLoad(&nameInfo->Name, processId);
+    DLP_LOG(DLP_DEBUG_WARN, "EDR driver mapping blocked: pid=%lu path=%wZ",
+        HandleToULong(processId), &nameInfo->Name);
+    FltReleaseFileNameInformation(nameInfo);
+    Data->IoStatus.Status = STATUS_ACCESS_DENIED;
+    Data->IoStatus.Information = 0;
+    return FLT_PREOP_COMPLETE;
+}
+
+static
+BOOLEAN
 IsVmwareInboundStagingPath(
     _In_ PCWSTR FileName
     )
@@ -477,6 +586,42 @@ IsCreateMutationIntent(
     return disposition == FILE_CREATE || disposition == FILE_OPEN_IF ||
         disposition == FILE_OVERWRITE || disposition == FILE_OVERWRITE_IF ||
         disposition == FILE_SUPERSEDE;
+}
+
+static
+BOOLEAN
+PathContainsCredentialStoreLeaf(_In_z_ PCWSTR Path, _In_z_ PCWSTR Marker)
+{
+    SIZE_T pathLength;
+    SIZE_T markerLength;
+    SIZE_T offset;
+
+    if (Path == NULL || Marker == NULL) return FALSE;
+    pathLength = wcslen(Path);
+    markerLength = wcslen(Marker);
+    if (markerLength == 0 || pathLength < markerLength) return FALSE;
+    for (offset = 0; offset + markerLength <= pathLength; ++offset) {
+        PCWSTR suffix;
+        if (_wcsnicmp(Path + offset, Marker, markerLength) != 0) continue;
+        suffix = Path + offset + markerLength;
+        if (*suffix == L'\0' || *suffix == L':' ||
+            _wcsicmp(suffix, L".LOG") == 0 ||
+            _wcsicmp(suffix, L".LOG1") == 0 ||
+            _wcsicmp(suffix, L".LOG2") == 0 ||
+            _wcsicmp(suffix, L".blf") == 0 ||
+            _wcsicmp(suffix, L".regtrans-ms") == 0) return TRUE;
+    }
+    return FALSE;
+}
+
+static
+BOOLEAN
+IsCredentialStoreFilePath(_In_z_ PCWSTR Path)
+{
+    return PathContainsCredentialStoreLeaf(Path, L"\\Windows\\System32\\config\\SAM") ||
+        PathContainsCredentialStoreLeaf(Path, L"\\Windows\\System32\\config\\SECURITY") ||
+        PathContainsCredentialStoreLeaf(Path, L"\\Windows\\System32\\config\\SYSTEM") ||
+        PathContainsCredentialStoreLeaf(Path, L"\\NTDS\\ntds.dit");
 }
 
 static
@@ -2050,12 +2195,36 @@ HandleClassifiedFileOperation(
         return FLT_PREOP_SUCCESS_NO_CALLBACK;
     }
 
-    if (ProtectIsPathProtected(event->FileName) &&
+    if (ProtectIsPathProtected(event->FileName, event->ProcessId) &&
         (EventType != EventFileCreate ||
          (Data->Iopb->Parameters.Create.SecurityContext != NULL &&
           FlagOn(Data->Iopb->Parameters.Create.SecurityContext->DesiredAccess,
               DELETE | FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_ATTRIBUTES |
               WRITE_DAC | WRITE_OWNER)))) {
+        event->ActionResult = ActionBlocked;
+        FileEventEnqueue(event);
+        FltReleaseFileNameInformation(nameInfo);
+        FileEventFree(event);
+        Data->IoStatus.Status = STATUS_ACCESS_DENIED;
+        Data->IoStatus.Information = 0;
+        return FLT_PREOP_COMPLETE;
+    }
+
+    if (PolicyEngineQueryEdrCredentialStoreAction() == FileActionBlock &&
+        IsCredentialStoreFilePath(event->FileName) &&
+        !ProtectShouldBypassDlp(event->ProcessId)) {
+        event->ActionResult = ActionBlocked;
+        FileEventEnqueue(event);
+        FltReleaseFileNameInformation(nameInfo);
+        FileEventFree(event);
+        Data->IoStatus.Status = STATUS_ACCESS_DENIED;
+        Data->IoStatus.Information = 0;
+        return FLT_PREOP_COMPLETE;
+    }
+
+    if (EventType != EventFileRead &&
+        EdrContainmentShouldBlockFileMutation(event->ProcessId) &&
+        !ProtectIsMaintenanceProcess(event->ProcessId)) {
         event->ActionResult = ActionBlocked;
         FileEventEnqueue(event);
         FltReleaseFileNameInformation(nameInfo);
@@ -2343,7 +2512,7 @@ PreRead(
                     event->FileSizeHigh,
                     event->LastWriteTimeLow,
                     event->LastWriteTimeHigh,
-                    30000);
+                    MAX_INTERACTIVE_VERDICT_WAIT_MS);
             } else {
                 action = ActionBlocked;
             }
@@ -2408,6 +2577,11 @@ PreCreate(
     )
 {
     PAGED_CODE();
+
+    if (IsCreateMutationIntent(Data)) {
+        FLT_PREOP_CALLBACK_STATUS productStatus = BlockProtectedProductMutation(Data);
+        if (productStatus == FLT_PREOP_COMPLETE) return productStatus;
+    }
 
     if (Data->RequestorMode != UserMode ||
         FlagOn(Data->Iopb->IrpFlags, IRP_PAGING_IO)) {
@@ -2534,6 +2708,11 @@ PreWrite(
        Never query names, issue nested file I/O, or wait for policy on this path. */
     if (FlagOn(Data->Iopb->IrpFlags, IRP_PAGING_IO)) {
         return FLT_PREOP_SUCCESS_NO_CALLBACK;
+    }
+
+    {
+        FLT_PREOP_CALLBACK_STATUS productStatus = BlockProtectedProductMutation(Data);
+        if (productStatus == FLT_PREOP_COMPLETE) return productStatus;
     }
 
     if (Data->RequestorMode != UserMode) {
@@ -2707,12 +2886,24 @@ PreSetInformation(
     UNREFERENCED_PARAMETER(CompletionContext);
     PAGED_CODE();
 
+    infoClass = Data->Iopb->Parameters.SetFileInformation.FileInformationClass;
+    if (infoClass == FileDispositionInformation ||
+        infoClass == FileDispositionInformationEx ||
+        infoClass == FileRenameInformation ||
+        infoClass == FileRenameInformationEx ||
+        infoClass == FileLinkInformation ||
+        infoClass == FileLinkInformationEx ||
+        infoClass == FileEndOfFileInformation ||
+        infoClass == FileAllocationInformation) {
+        FLT_PREOP_CALLBACK_STATUS productStatus = BlockProtectedProductMutation(Data);
+        if (productStatus == FLT_PREOP_COMPLETE) return productStatus;
+    }
+
     if (Data->RequestorMode != UserMode) {
         return FLT_PREOP_SUCCESS_NO_CALLBACK;
     }
     if (ShouldBypassFileOperation(Data)) return FLT_PREOP_SUCCESS_NO_CALLBACK;
 
-    infoClass = Data->Iopb->Parameters.SetFileInformation.FileInformationClass;
     if (infoClass == FileDispositionInformation ||
         infoClass == FileDispositionInformationEx) {
         eventType = EventFileDelete;
@@ -2724,4 +2915,17 @@ PreSetInformation(
     }
 
     return HandleClassifiedFileOperation(Data, FltObjects, eventType, FALSE, NULL);
+}
+
+FLT_PREOP_CALLBACK_STATUS
+PreSetSecurity(
+    _Inout_ PFLT_CALLBACK_DATA Data,
+    _In_ PCFLT_RELATED_OBJECTS FltObjects,
+    _Flt_CompletionContext_Outptr_ PVOID* CompletionContext
+    )
+{
+    UNREFERENCED_PARAMETER(FltObjects);
+    UNREFERENCED_PARAMETER(CompletionContext);
+    PAGED_CODE();
+    return BlockProtectedProductMutation(Data);
 }

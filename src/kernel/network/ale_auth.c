@@ -9,6 +9,7 @@
 #include "../filter/process_tracker.h"
 #include "../policy/policy_engine.h"
 #include "../common/shared_events.h"
+#include "../edr/edr_response.h"
 #include <ntstrsafe.h>
 
 static
@@ -213,6 +214,7 @@ ClassifyConnectionV4(
     ULONG processId = 0;
     PDLP_NET_EVENT event;
     ACTION_RESULT action;
+    BOOLEAN reputationBlocked;
 
     if (ClassifyOut == NULL || (ClassifyOut->rights & FWPS_RIGHT_ACTION_WRITE) == 0) {
         return;
@@ -231,18 +233,33 @@ ClassifyConnectionV4(
         processId = (ULONG)InMetaValues->processId;
     }
 
-    if (TryClassifyFtpDataChannelV4(InFixedValues, InMetaValues, ClassifyOut, EventType)) {
+    if (EdrIsolationShouldBlockV4(protocol, remotePort, remoteAddr, processId)) {
+        EdrIsolationPublishBlockedV4(processId, protocol, remotePort, remoteAddr);
+        ClassifyOut->actionType = FWP_ACTION_BLOCK;
+        ClassifyOut->rights &= ~FWPS_RIGHT_ACTION_WRITE;
+        ClassifyOut->flags |= FWPS_CLASSIFY_OUT_FLAG_ABSORB;
+        return;
+    }
+
+    reputationBlocked = PolicyEngineShouldBlockRemoteAddressV4(processId, remoteAddr);
+
+    if (!reputationBlocked && TryClassifyFtpDataChannelV4(InFixedValues, InMetaValues, ClassifyOut, EventType)) {
         return;
     }
 
     event = NetEventAllocate();
     if (event == NULL) {
-        ClassifyOut->actionType = FWP_ACTION_PERMIT;
+        ClassifyOut->actionType = reputationBlocked ? FWP_ACTION_BLOCK : FWP_ACTION_PERMIT;
+        if (reputationBlocked) {
+            ClassifyOut->rights &= ~FWPS_RIGHT_ACTION_WRITE;
+            ClassifyOut->flags |= FWPS_CLASSIFY_OUT_FLAG_ABSORB;
+        }
         return;
     }
     event->RemoteAddressLength = FormatIpv4(remoteAddr, event->RemoteAddress, sizeof(event->RemoteAddress));
     event->LocalAddressLength = FormatIpv4(localAddr, event->LocalAddress, sizeof(event->LocalAddress));
     FinalizeNetEvent(event, processId, EventType, protocol, remotePort, localPort);
+    if (reputationBlocked) event->ActionResult = ActionBlocked;
     action = event->ActionResult;
     NetEventEnqueue(event);
     NetEventFree(event);
@@ -278,6 +295,7 @@ ClassifyConnectionV6(
     ULONG processId = 0;
     PDLP_NET_EVENT event;
     ACTION_RESULT action;
+    BOOLEAN reputationBlocked;
 
     if (ClassifyOut == NULL || (ClassifyOut->rights & FWPS_RIGHT_ACTION_WRITE) == 0) {
         return;
@@ -296,18 +314,34 @@ ClassifyConnectionV6(
         processId = (ULONG)InMetaValues->processId;
     }
 
-    if (TryClassifyFtpDataChannelV6(InFixedValues, InMetaValues, ClassifyOut, EventType)) {
+    if (EdrIsolationShouldBlockV6(protocol, remotePort, remoteAddr != NULL ? remoteAddr->byteArray16 : NULL, processId)) {
+        EdrIsolationPublishBlockedV6(processId, protocol, remotePort, remoteAddr != NULL ? remoteAddr->byteArray16 : NULL);
+        ClassifyOut->actionType = FWP_ACTION_BLOCK;
+        ClassifyOut->rights &= ~FWPS_RIGHT_ACTION_WRITE;
+        ClassifyOut->flags |= FWPS_CLASSIFY_OUT_FLAG_ABSORB;
+        return;
+    }
+
+    reputationBlocked = PolicyEngineShouldBlockRemoteAddressV6(
+        processId, remoteAddr != NULL ? remoteAddr->byteArray16 : NULL);
+
+    if (!reputationBlocked && TryClassifyFtpDataChannelV6(InFixedValues, InMetaValues, ClassifyOut, EventType)) {
         return;
     }
 
     event = NetEventAllocate();
     if (event == NULL) {
-        ClassifyOut->actionType = FWP_ACTION_PERMIT;
+        ClassifyOut->actionType = reputationBlocked ? FWP_ACTION_BLOCK : FWP_ACTION_PERMIT;
+        if (reputationBlocked) {
+            ClassifyOut->rights &= ~FWPS_RIGHT_ACTION_WRITE;
+            ClassifyOut->flags |= FWPS_CLASSIFY_OUT_FLAG_ABSORB;
+        }
         return;
     }
     event->RemoteAddressLength = FormatIpv6(remoteAddr, event->RemoteAddress, sizeof(event->RemoteAddress));
     event->LocalAddressLength = FormatIpv6(localAddr, event->LocalAddress, sizeof(event->LocalAddress));
     FinalizeNetEvent(event, processId, EventType, protocol, remotePort, localPort);
+    if (reputationBlocked) event->ActionResult = ActionBlocked;
     action = event->ActionResult;
     NetEventEnqueue(event);
     NetEventFree(event);

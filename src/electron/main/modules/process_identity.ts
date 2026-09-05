@@ -9,6 +9,7 @@ export interface ProcessIdentity {
   processId: number
   processName: string
   imagePath?: string
+  createTimeMs?: number
   sessionId?: number
   userSid?: string
   userName?: string
@@ -22,9 +23,18 @@ export interface ProcessIdentity {
   errorCode?: number
 }
 
+export interface FileIdentity {
+  available: boolean
+  path: string
+  signatureTrusted?: boolean
+  publisher?: string
+  sha256?: string
+  errorCode?: number
+}
+
 const CACHE_TTL_MS = 5 * 60_000
 const unavailableCacheTtlMs = 5_000
-const cache = new Map<number, { expiresAt: number; identity: ProcessIdentity }>()
+const cache = new Map<number, { expiresAt: number; createTimeMs?: number; identity: ProcessIdentity }>()
 const SID_CACHE_TTL_MS = 24 * 60 * 60_000
 type SidCacheEntry = { name: string; resolvedAt: number }
 let sidCache: Record<string, SidCacheEntry> | null = null
@@ -76,25 +86,27 @@ function normalizedName(value: unknown): string {
   return String(value || '').trim().toLowerCase()
 }
 
-export function resolveProcessIdentity(processId: number, expectedProcessName = ''): ProcessIdentity {
+export function resolveProcessIdentity(processId: number, expectedProcessName = '', expectedCreateTimeMs?: number): ProcessIdentity {
   const pid = Number(processId) >>> 0
   const expected = normalizedName(expectedProcessName)
   const cached = cache.get(pid)
   if (cached && cached.expiresAt > Date.now()) {
     const cachedName = normalizedName(cached.identity.processName)
-    if (!expected || !cachedName || cachedName === expected) return cached.identity
+    const sameCreation = expectedCreateTimeMs === undefined || cached.createTimeMs === expectedCreateTimeMs
+    if (sameCreation && (!expected || !cachedName || cachedName === expected)) return cached.identity
     cache.delete(pid)
   }
 
   let identity: ProcessIdentity
   try {
-    const raw = getAddon()?.dlp?.identity_resolver?.resolveProcess?.(pid)
+    const raw = getAddon()?.dlp?.identity_resolver?.resolveProcess?.(pid, expectedCreateTimeMs)
     const imagePath = typeof raw?.imagePath === 'string' ? raw.imagePath : ''
     identity = {
       available: raw?.available === true,
       processId: pid,
       processName: imagePath ? basename(imagePath) : String(expectedProcessName || ''),
       imagePath: imagePath || undefined,
+      createTimeMs: Number.isFinite(raw?.createTimeMs) && raw.createTimeMs > 0 ? Number(raw.createTimeMs) : undefined,
       sessionId: Number.isInteger(raw?.sessionId) ? Number(raw.sessionId) : undefined,
       userSid: typeof raw?.userSid === 'string' && raw.userSid ? raw.userSid : undefined,
       userName: typeof raw?.userSid === 'string' ? resolveSidName(raw.userSid) : undefined,
@@ -112,6 +124,14 @@ export function resolveProcessIdentity(processId: number, expectedProcessName = 
       stage: typeof raw?.stage === 'string' ? raw.stage : undefined,
       errorCode: Number.isInteger(raw?.errorCode) ? Number(raw.errorCode) : undefined,
     }
+    if (expectedCreateTimeMs !== undefined && expectedCreateTimeMs > 0 && identity.createTimeMs !== expectedCreateTimeMs) {
+      identity = {
+        ...identity,
+        available: false,
+        stage: 'process-reused',
+        errorCode: 1168,
+      }
+    }
   } catch (error: any) {
     identity = {
       available: false,
@@ -125,12 +145,47 @@ export function resolveProcessIdentity(processId: number, expectedProcessName = 
   }
   cache.set(pid, {
     identity,
+    createTimeMs: identity.createTimeMs,
     expiresAt: Date.now() + (identity.available ? CACHE_TTL_MS : unavailableCacheTtlMs),
   })
   return identity
 }
 
+export function resolveProcessIdentityForProcessKey(processId: number, expectedProcessName: string, processKey: string | undefined): ProcessIdentity {
+  const pid = Number(processId) >>> 0
+  const match = /^(\d+):(\d+)$/.exec(String(processKey || ''))
+  if (!match || Number(match[1]) !== pid || !Number.isSafeInteger(Number(match[2])) || Number(match[2]) <= 0) {
+    return {
+      available: false,
+      processId: pid,
+      processName: String(expectedProcessName || ''),
+      groupSids: [],
+      groupNames: [],
+      stage: 'invalid-process-key',
+      errorCode: 87,
+    }
+  }
+  return resolveProcessIdentity(pid, expectedProcessName, Number(match[2]))
+}
+
 export function invalidateProcessIdentity(processId?: number): void {
   if (processId === undefined) cache.clear()
   else cache.delete(Number(processId) >>> 0)
+}
+
+export function resolveFileIdentity(path: string): FileIdentity {
+  const value = String(path || '')
+  try {
+    const raw = getAddon()?.dlp?.identity_resolver?.resolveFile?.(value)
+    return {
+      available: raw?.available === true,
+      path: typeof raw?.path === 'string' ? raw.path : value,
+      signatureTrusted: typeof raw?.signatureTrusted === 'boolean' ? raw.signatureTrusted : undefined,
+      publisher: typeof raw?.publisher === 'string' && raw.publisher ? raw.publisher : undefined,
+      sha256: typeof raw?.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(raw.sha256) ? raw.sha256.toLowerCase() : undefined,
+      errorCode: Number.isInteger(raw?.errorCode) ? Number(raw.errorCode) : undefined,
+    }
+  } catch (error: any) {
+    return { available: false, path: value, errorCode: Number(error?.code) || undefined }
+  }
 }

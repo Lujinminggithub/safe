@@ -7,6 +7,9 @@
 #include "ioctls.h"
 #include "common/shared_types.h"
 #include "common/shared_events.h"
+#include "edr/edr_event_queue.h"
+#include "edr/image_sensor.h"
+#include "edr/edr_response.h"
 #include "filter/fltmgr.h"
 #include "filter/process_tracker.h"
 #include "filter/file_event.h"
@@ -57,11 +60,13 @@ CONST FLT_CONTEXT_REGISTRATION gContextRegistration[] = {
 
 CONST FLT_OPERATION_REGISTRATION gCallbacks[] = {
     { IRP_MJ_CREATE,             0, PreCreate,            PostCreate },
+    { IRP_MJ_ACQUIRE_FOR_SECTION_SYNCHRONIZATION, 0, PreAcquireForSectionSynchronization, NULL },
     { IRP_MJ_READ,               0, PreRead,              NULL },
     { IRP_MJ_WRITE,              0, PreWrite,             NULL },
     { IRP_MJ_QUERY_INFORMATION,  0, PreQueryInformation,  NULL },
     { IRP_MJ_DIRECTORY_CONTROL,  0, PreDirectoryControl,  PostDirectoryControl },
     { IRP_MJ_SET_INFORMATION,    0, PreSetInformation,    NULL },
+    { IRP_MJ_SET_SECURITY,       0, PreSetSecurity,       NULL },
     { IRP_MJ_CLEANUP,            0, PreCleanup,           NULL },
     { IRP_MJ_OPERATION_END }
 };
@@ -69,7 +74,7 @@ CONST FLT_OPERATION_REGISTRATION gCallbacks[] = {
 CONST FLT_REGISTRATION gFilterRegistration = {
     sizeof(FLT_REGISTRATION),
     FLT_REGISTRATION_VERSION,
-    0,
+    FLTFL_REGISTRATION_DO_NOT_SUPPORT_SERVICE_STOP,
     gContextRegistration,
     gCallbacks,
     PsFilterUnload,
@@ -100,9 +105,25 @@ DriverEntry(
         return status;
     }
 
+    status = EdrEventQueueInitialize();
+    if (!NT_SUCCESS(status)) {
+        DLP_LOG(DLP_DEBUG_ERROR, "EdrEventQueueInitialize failed: 0x%x", status);
+        DeviceCleanup();
+        return status;
+    }
+
+    status = EdrResponseInitialize();
+    if (!NT_SUCCESS(status)) {
+        EdrEventQueueCleanup();
+        DeviceCleanup();
+        return status;
+    }
+
     status = ProtectInitialize(DriverObject);
     if (!NT_SUCCESS(status)) {
         DLP_LOG(DLP_DEBUG_ERROR, "ProtectInitialize failed: 0x%x", status);
+        EdrResponseCleanup();
+        EdrEventQueueCleanup();
         DeviceCleanup();
         return status;
     }
@@ -111,6 +132,7 @@ DriverEntry(
     if (!NT_SUCCESS(status)) {
         DLP_LOG(DLP_DEBUG_ERROR, "ProcessTrackerInitialize failed: 0x%x", status);
         ProtectCleanup();
+        EdrEventQueueCleanup();
         DeviceCleanup();
         return status;
     }
@@ -120,6 +142,7 @@ DriverEntry(
         DLP_LOG(DLP_DEBUG_ERROR, "FileEventInitialize failed: 0x%x", status);
         ProcessTrackerCleanup();
         ProtectCleanup();
+        EdrEventQueueCleanup();
         DeviceCleanup();
         return status;
     }
@@ -130,6 +153,7 @@ DriverEntry(
         FileEventCleanup();
         ProcessTrackerCleanup();
         ProtectCleanup();
+        EdrEventQueueCleanup();
         DeviceCleanup();
         return status;
     }
@@ -141,6 +165,7 @@ DriverEntry(
         FileEventCleanup();
         ProcessTrackerCleanup();
         ProtectCleanup();
+        EdrEventQueueCleanup();
         DeviceCleanup();
         return status;
     }
@@ -153,6 +178,7 @@ DriverEntry(
         FileEventCleanup();
         ProcessTrackerCleanup();
         ProtectCleanup();
+        EdrEventQueueCleanup();
         DeviceCleanup();
         return status;
     }
@@ -166,6 +192,22 @@ DriverEntry(
         NetEventCleanup();
         FileEventCleanup();
         ProcessTrackerCleanup();
+        EdrEventQueueCleanup();
+        DeviceCleanup();
+        return status;
+    }
+
+    status = ImageSensorInitialize();
+    if (!NT_SUCCESS(status)) {
+        DLP_LOG(DLP_DEBUG_ERROR, "ImageSensorInitialize failed: 0x%x", status);
+        WfpCalloutCleanup();
+        ProtectCleanup();
+        ClassificationCleanup();
+        PolicyEngineCleanup();
+        NetEventCleanup();
+        FileEventCleanup();
+        ProcessTrackerCleanup();
+        EdrEventQueueCleanup();
         DeviceCleanup();
         return status;
     }
@@ -187,6 +229,7 @@ DriverEntry(
 
     if (!NT_SUCCESS(status)) {
         DLP_LOG(DLP_DEBUG_ERROR, "MiniFilter registration failed: 0x%x", status);
+        ImageSensorCleanup();
         WfpCalloutCleanup();
         ProtectCleanup();
         ClassificationCleanup();
@@ -194,6 +237,7 @@ DriverEntry(
         NetEventCleanup();
         FileEventCleanup();
         ProcessTrackerCleanup();
+        EdrEventQueueCleanup();
         DeviceCleanup();
         return status;
     }
@@ -225,6 +269,7 @@ PsFilterUnload(
 
     gDriverStarted = FALSE;
 
+    ImageSensorCleanup();
     WfpCalloutCleanup();
     ProtectCleanup();
     ClassificationCleanup();
@@ -233,6 +278,8 @@ PsFilterUnload(
     NetEventCleanup();
     FileEventCleanup();
     ProcessTrackerCleanup();
+    EdrResponseCleanup();
+    EdrEventQueueCleanup();
     DeviceCleanup();
 
     DLP_LOG(DLP_DEBUG_INFO, "Driver unloaded");

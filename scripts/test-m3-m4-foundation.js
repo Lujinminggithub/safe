@@ -3,6 +3,8 @@ const { generateKeyPairSync, sign } = require('crypto')
 const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = require('fs')
 const { tmpdir } = require('os')
 const { join, resolve } = require('path')
+const { spawnSync } = require('child_process')
+const { createCompiledModuleResolver } = require('./lib/compiled-module-path')
 
 function assert(condition, message) {
   if (!condition) throw new Error(message)
@@ -10,11 +12,20 @@ function assert(condition, message) {
 
 async function main() {
   const root = resolve(__dirname, '..')
-  const compiledRoot = join(root, 'src', 'dist-electron', 'main', 'main', 'modules')
+  const electronRoot = join(root, 'src', 'electron')
+  const compiledRoot = join(electronRoot, '.m3-m4-test-build')
+  const compiledModule = createCompiledModuleResolver(compiledRoot, electronRoot)
+  const compiler = join(electronRoot, 'node_modules', 'typescript', 'bin', 'tsc')
+  rmSync(compiledRoot, { recursive: true, force: true })
+  const sources = ['policy_matrix.ts', 'policy_store.ts', 'policy_source.ts', 'edr_types.ts', 'edr_engine.ts']
+    .map((name) => join(electronRoot, 'main', 'modules', name))
+  const compilation = spawnSync(process.execPath, [compiler, '--target', 'ES2022', '--module', 'commonjs', '--moduleResolution', 'node',
+    '--strict', '--skipLibCheck', '--outDir', compiledRoot, ...sources], { cwd: electronRoot, encoding: 'utf8' })
+  if (compilation.status !== 0) throw new Error(`M3/M4 test compilation failed:\n${compilation.stdout}${compilation.stderr}`)
   const temporaryRoot = mkdtempSync(join(tmpdir(), 'personalsafer-m3-m4-'))
   process.env.PS_USER_DATA_PATH = temporaryRoot
 
-  const matrix = require(join(compiledRoot, 'policy_matrix.js'))
+  const matrix = require(compiledModule('main/modules/policy_matrix.ts'))
   const identity = {
     available: true,
     processId: 42,
@@ -70,15 +81,19 @@ async function main() {
     publicKeyPath: keyPath,
   }))
 
-  const store = require(join(compiledRoot, 'policy_store.js'))
-  const source = require(join(compiledRoot, 'policy_source.js'))
+  const store = require(compiledModule('main/modules/policy_store.ts'))
+  const source = require(compiledModule('main/modules/policy_source.ts'))
+  const { createDefaultEdrPolicy } = require(compiledModule('main/modules/edr_engine.ts'))
   store.initializePolicyStore()
-  const makeEnvelope = (generation, signatureOverride) => {
+  const makeEnvelope = (generation, signatureOverride, edrGeneration = generation) => {
+    const edrPolicy = createDefaultEdrPolicy()
+    edrPolicy.policyGeneration = edrGeneration
     const envelope = {
       version: 1,
       policyGeneration: generation,
       issuedAt: new Date().toISOString(),
       policy: { policyGeneration: generation, unifiedRules: rules },
+      edrPolicy,
       signature: '',
     }
     envelope.signature = signatureOverride || sign(null,
@@ -90,6 +105,8 @@ async function main() {
   let status = await source.refreshPolicySource()
   assert(status.lastError === null && status.lastGeneration === 2, 'signed center policy was not accepted')
   assert(store.getPersistedPolicy().policyGeneration === 2, 'center policy generation was not persisted')
+  const restored = source.restoreCachedPolicyFromSource()
+  assert(restored.edrPolicy?.policyGeneration === 2, 'signed EDR policy was not restored from the verified cache')
 
   responseEnvelope = makeEnvelope(1)
   status = await source.refreshPolicySource()
@@ -101,8 +118,13 @@ async function main() {
   assert(status.lastError === 'POLICY_SOURCE_SIGNATURE_INVALID', 'tampered policy signature was not rejected')
   assert(store.getPersistedPolicy().policyGeneration === 2, 'tampered policy changed the active policy')
 
+  responseEnvelope = makeEnvelope(4, undefined, 5)
+  status = await source.refreshPolicySource()
+  assert(status.lastError === 'POLICY_SOURCE_EDR_GENERATION_MISMATCH', 'mismatched EDR policy generation was accepted')
+
   await new Promise((resolveClose) => server.close(resolveClose))
   rmSync(temporaryRoot, { recursive: true, force: true })
+  rmSync(compiledRoot, { recursive: true, force: true })
   process.stdout.write('M3/M4 identity matrix and signed policy source gates passed.\n')
 }
 

@@ -8,7 +8,7 @@ export default defineConfig({
   root: 'renderer',
   plugins: [
     vue(),
-    electron([
+    ...(process.env.PS_RENDERER_PREVIEW === '1' ? [] : [electron([
       {
         entry: {
           index: '../main/index.ts',
@@ -33,7 +33,7 @@ export default defineConfig({
           }
         }
       }
-    ]),
+    ])]),
     renderer()
   ],
   resolve: {

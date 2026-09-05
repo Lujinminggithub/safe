@@ -7,6 +7,7 @@ import {
   type BrokerRequest,
   type BrokerResponse,
 } from './broker_protocol'
+import { createBrokerRequestAuth, loadBrokerAuthToken } from './broker_authorization'
 
 let nextRequestId = 1
 
@@ -18,6 +19,8 @@ export function requestBroker(
   return new Promise((resolve, reject) => {
     const id = `${process.pid}-${Date.now()}-${nextRequestId++}`
     const request: BrokerRequest = { version: BROKER_PROTOCOL_VERSION, id, method, params }
+    const authToken = loadBrokerAuthToken()
+    if (authToken) request.auth = createBrokerRequestAuth(request, authToken)
     const totalTimeoutMs = Math.max(500, timeoutMs)
     const deadline = Date.now() + totalTimeoutMs
     let activeSocket: Socket | null = null

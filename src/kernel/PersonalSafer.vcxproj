@@ -21,7 +21,7 @@
     <CharacterSet>Unicode</CharacterSet>
     <DriverType>KMDF</DriverType>
     <DriverTargetPlatform>Universal</DriverTargetPlatform>
-    <WindowsTargetPlatformVersion>10.0.28000.0</WindowsTargetPlatformVersion>
+    <WindowsTargetPlatformVersion>10.0.26100.0</WindowsTargetPlatformVersion>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
     <UseDebugLibraries>true</UseDebugLibraries>
@@ -46,7 +46,7 @@
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
   <ItemDefinitionGroup>
     <ClCompile>
-      <AdditionalIncludeDirectories>$(IntDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(IntDir);..\shared;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <!-- WFP/NDIS headers (fwpsk.h -> ndis.h) gate NET_BUFFER_LIST etc. behind
            NDIS_SUPPORT_NDIS6, which is only auto-derived for NDIS miniport
            drivers. A plain WFP callout driver must define these explicitly. -->
@@ -75,6 +75,10 @@
   <ItemGroup>
     <ClCompile Include="device.c" />
     <ClCompile Include="driver.c" />
+    <ClCompile Include="edr\edr_event_queue.c" />
+    <ClCompile Include="edr\edr_record_builder.c" />
+    <ClCompile Include="edr\edr_response.c" />
+    <ClCompile Include="edr\image_sensor.c" />
     <ClCompile Include="core\protect.c" />
     <ClCompile Include="filter\fltmgr.c" />
     <ClCompile Include="filter\process_tracker.c" />
@@ -92,6 +96,10 @@
     <ClInclude Include="device.h" />
     <ClInclude Include="driver.h" />
     <ClInclude Include="ioctls.h" />
+    <ClInclude Include="edr\edr_event_queue.h" />
+    <ClInclude Include="edr\edr_record_builder.h" />
+    <ClInclude Include="edr\edr_response.h" />
+    <ClInclude Include="edr\image_sensor.h" />
     <ClInclude Include="core\protect.h" />
     <ClInclude Include="filter\fltmgr.h" />
     <ClInclude Include="filter\process_tracker.h" />
@@ -106,6 +114,7 @@
     <ClInclude Include="policy\verdict_cache.h" />
     <ClInclude Include="common\shared_types.h" />
     <ClInclude Include="common\shared_events.h" />
+    <ClInclude Include="..\shared\edr_protocol.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

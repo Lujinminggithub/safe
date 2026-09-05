@@ -96,6 +96,33 @@ export function getDefaultPolicy() {
       cloudNetworkFallbackBlock: false,
     },
     httpsInspection: { compatibilityMode: 'strict', bypassDomains: [], bypassProcessNames: [] },
+    malwareProtection: {
+      enabled: true,
+      realTime: { enabled: true, failureMode: 'closed', timeoutMs: 5000, maxFileBytes: 128 * 1024 * 1024 },
+      quickScan: { enabled: true, paths: [] },
+      fullScan: { enabled: true },
+      incrementalScan: { enabled: true },
+      engine: {
+        providers: ['clamav', 'yara_x'],
+        oemProviderId: '',
+        oemRequired: false,
+        yaraX: { executablePath: '', executableSha256: '', maxFileBytes: 128 * 1024 * 1024 },
+        clamAv: {
+          scannerPath: '', scannerSha256: '', updaterPath: '', updaterSha256: '', signaturesVersion: '',
+          maxFileBytes: 128 * 1024 * 1024,
+        },
+      },
+      schedules: [],
+      resourceBudget: { maxCpuPercent: 30, maxIoMiBPerSecond: 40, maxConcurrency: 2, pauseOnBattery: true },
+    },
+    webProtection: {
+      enabled: true,
+      blockedDomains: [],
+      blockedIpPrefixes: [],
+      reputationVersion: '',
+      reputationExpiresAtMs: 0,
+      quicMode: 'block_when_inspection_required',
+    },
     fileActions: {
       create: 'log',
       write: 'log',

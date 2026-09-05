@@ -147,6 +147,12 @@ export function registerHandlers(): void {
     console.log(`[Monitor] stop: ${moduleName}`)
   })
 
+  ipcMain.handle('edr:get-status', () => requestBroker('edr.status'))
+  ipcMain.handle('edr:get-findings', (_event, limit?: number) => requestBroker('edr.findings', {
+    limit: Math.max(1, Math.min(1000, Number(limit) || 200)),
+  }))
+  ipcMain.handle('edr:get-policy', () => requestBroker('edr.policy.get'))
+
   ipcMain.handle('dlp:get-status', async () => {
     let brokerError: string | null = null
     let brokerHealth: any = null
@@ -704,7 +710,7 @@ export function registerHandlers(): void {
   })
 
   ipcMain.handle('app:get-info', () => ({
-    version: '1.0.0.1',
+    version: '1.0.0.14',
     platform: process.platform,
     arch: process.arch,
     isPackaged: app.isPackaged,

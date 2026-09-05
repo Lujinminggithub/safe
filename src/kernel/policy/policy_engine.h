@@ -45,6 +45,25 @@ BOOLEAN
 PolicyEngineIsAuditEnabled(VOID);
 
 ULONG
+PolicyEngineGetPolicyGeneration(VOID);
+
+ULONG
+PolicyEngineQueryEdrCredentialProcessAction(VOID);
+
+ULONG
+PolicyEngineQueryEdrCredentialStoreAction(VOID);
+
+#define PS_EDR_KERNEL_RULE_PERSIST_SERVICE 1
+#define PS_EDR_KERNEL_RULE_PERSIST_LOGON 2
+#define PS_EDR_KERNEL_RULE_PERSIST_HIJACK 3
+#define PS_EDR_KERNEL_RULE_TAMPER 4
+#define PS_EDR_KERNEL_RULE_DRIVER_LOAD 5
+#define PS_EDR_KERNEL_RULE_RECOVERY_INHIBIT 6
+
+ULONG
+PolicyEngineQueryEdrRuleAction(_In_ ULONG RuleId);
+
+ULONG
 PolicyEngineQueryRegistryAction(
     _In_ PCUNICODE_STRING KeyPath,
     _In_opt_ PCUNICODE_STRING ValueName
@@ -152,3 +171,6 @@ PolicyEngineQueryNetAction(
     _In_ PCWSTR Url,
     _In_ DLP_EVENT_TYPE EventType
 );
+
+BOOLEAN PolicyEngineShouldBlockRemoteAddressV4(_In_ ULONG ProcessId, _In_ UINT32 RemoteAddress);
+BOOLEAN PolicyEngineShouldBlockRemoteAddressV6(_In_ ULONG ProcessId, _In_reads_(16) const UCHAR* RemoteAddress);

@@ -1,102 +1,91 @@
-/**
- * logger.ts - 文件日志
- *
- * 将主进程的 console.log/warn/error 同时写入日志文件。
- * 日志目录：
- *   - 打包应用：ProgramData/PersonalSafer/log（避开安装目录自保护和 DLP 扫描）
- *   - 开发模式：userData/log/（避免写入项目目录/系统目录）
- */
-import { join } from 'path'
-import { mkdirSync, createWriteStream, openSync, WriteStream } from 'fs'
+import { closeSync, mkdirSync, openSync } from 'node:fs'
+import { join } from 'node:path'
+import { appendBoundedFile, enforceDirectoryBudget } from './bounded_storage'
 import { isPackagedRuntime, runtimePath } from './runtime'
 
-let stream: WriteStream | null = null
-let activeLogDir = ''
+const MAX_LOG_FILE_BYTES = 16 * 1024 * 1024
+const MAX_LOG_ARCHIVES = 3
+const MAX_LOG_DIRECTORY_BYTES = 128 * 1024 * 1024
 
-/** 候选日志目录（按优先级）：ProgramData/log → userData/log → temp/log */
+let loggingReady = false
+let activeLogDir = ''
+let writesSinceRetention = 0
+
 function candidateDirs(): string[] {
   const dirs: string[] = []
   try {
-    if (isPackagedRuntime()) {
-      dirs.push(join(process.env.ProgramData || 'C:\\ProgramData', 'PersonalSafer', 'log'))
-    }
-  } catch { /* ignore */ }
-  try { dirs.push(join(runtimePath('userData'), 'log')) } catch { /* ignore */ }
-  try { dirs.push(join(runtimePath('temp'), 'PersonalSafer', 'log')) } catch { /* ignore */ }
+    if (isPackagedRuntime()) dirs.push(join(process.env.ProgramData || 'C:\\ProgramData', 'PersonalSafer', 'log'))
+  } catch {}
+  try { dirs.push(join(runtimePath('userData'), 'log')) } catch {}
+  try { dirs.push(join(runtimePath('temp'), 'PersonalSafer', 'log')) } catch {}
   return dirs
 }
 
-/** 实际生效的日志目录（初始化后才有值） */
 export function getLogDir(): string {
   return activeLogDir
 }
 
-function pad(n: number): string {
-  return n < 10 ? '0' + n : String(n)
+function pad(value: number): string {
+  return value < 10 ? `0${value}` : String(value)
 }
 
 function timestamp(): string {
-  const d = new Date()
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ` +
-         `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+  const value = new Date()
+  return `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())} ` +
+    `${pad(value.getHours())}:${pad(value.getMinutes())}:${pad(value.getSeconds())}`
 }
 
 function dateStamp(): string {
-  const d = new Date()
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+  const value = new Date()
+  return `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`
 }
 
 function writeLine(level: string, args: any[]): void {
-  if (!stream) return
-  const text = args
-    .map((a) => (typeof a === 'string' ? a : (() => { try { return JSON.stringify(a) } catch { return String(a) } })()))
-    .join(' ')
+  if (!loggingReady) return
+  const text = args.map((value) => {
+    if (typeof value === 'string') return value
+    try { return JSON.stringify(value) } catch { return String(value) }
+  }).join(' ')
   try {
-    stream.write(`[${timestamp()}] [${level}] ${text}\n`)
-  } catch {
-    /* 忽略写日志失败，不影响主功能 */
-  }
+    appendBoundedFile(join(activeLogDir, `personalsafer-${dateStamp()}.log`),
+      `[${timestamp()}] [${level}] ${text}\n`, {
+        maxFileBytes: MAX_LOG_FILE_BYTES,
+        maxArchives: MAX_LOG_ARCHIVES,
+      })
+    writesSinceRetention++
+    if (writesSinceRetention >= 1024) {
+      enforceDirectoryBudget(activeLogDir, /^personalsafer-.*\.log(?:\.\d+)?$/, MAX_LOG_DIRECTORY_BYTES)
+      writesSinceRetention = 0
+    }
+  } catch {}
 }
 
-/**
- * 初始化文件日志，并把 console.log/warn/error 接到日志文件（同时保留控制台输出）。
- * 依次尝试多个候选目录，选第一个能创建/可写的；全部失败则仅保留控制台输出。
- */
 export function initLogger(): void {
-  const origLog = console.log.bind(console)
-  const origWarn = console.warn.bind(console)
-  const origError = console.error.bind(console)
+  const originalLog = console.log.bind(console)
+  const originalWarn = console.warn.bind(console)
+  const originalError = console.error.bind(console)
+  let lastError: any = null
 
-  let lastErr: any = null
-  for (const dir of candidateDirs()) {
+  for (const directory of candidateDirs()) {
     try {
-      mkdirSync(dir, { recursive: true })
-      const file = join(dir, `personalsafer-${dateStamp()}.log`)
-      // 关键：用 openSync 同步探测可写性——EPERM/EACCES 会在此被 try/catch 捕获，
-      // 从而回退到下一个候选目录。若直接用 createWriteStream，它是异步打开，
-      // 失败只会触发 'error' 事件，try/catch 抓不到，会变成未捕获异常导致崩溃。
-      const fd = openSync(file, 'a')
-      stream = createWriteStream(file, { fd })
-      // 兜底：即便打开成功，运行期写入错误也不得让应用崩溃
-      stream.on('error', (err: any) => {
-        origWarn('[Logger] 写日志出错（已忽略）:', err?.message || err)
-      })
-      activeLogDir = dir
+      mkdirSync(directory, { recursive: true })
+      const file = join(directory, `personalsafer-${dateStamp()}.log`)
+      const handle = openSync(file, 'a')
+      closeSync(handle)
+      activeLogDir = directory
+      enforceDirectoryBudget(directory, /^personalsafer-.*\.log(?:\.\d+)?$/, MAX_LOG_DIRECTORY_BYTES)
+      loggingReady = true
       break
-    } catch (e) {
-      lastErr = e
-      stream = null
+    } catch (error) {
+      lastError = error
+      loggingReady = false
     }
   }
 
-  console.log = (...a: any[]) => { writeLine('INFO', a); origLog(...a) }
-  console.warn = (...a: any[]) => { writeLine('WARN', a); origWarn(...a) }
-  console.error = (...a: any[]) => { writeLine('ERROR', a); origError(...a) }
+  console.log = (...args: any[]) => { writeLine('INFO', args); originalLog(...args) }
+  console.warn = (...args: any[]) => { writeLine('WARN', args); originalWarn(...args) }
+  console.error = (...args: any[]) => { writeLine('ERROR', args); originalError(...args) }
 
-  if (stream) {
-    console.log(`[Logger] 日志目录: ${activeLogDir}`)
-  } else {
-    // 所有候选目录都写不了：只保留控制台，并把原因打出来（便于排查）
-    origWarn('[Logger] 无法创建日志文件（所有候选目录均不可写）:', lastErr && (lastErr.message || lastErr))
-  }
+  if (loggingReady) console.log(`[Logger] log directory: ${activeLogDir}`)
+  else originalWarn('[Logger] unable to create log file:', lastError?.message || lastError)
 }

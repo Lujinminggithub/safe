@@ -1,0 +1,12 @@
+{
+  "name": "@personalsafer/offline-uninstall-tool",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "bin": {
+    "create-offline-uninstall-token": "./offline-tool-src/create_offline_uninstall_token.js"
+  }
+}

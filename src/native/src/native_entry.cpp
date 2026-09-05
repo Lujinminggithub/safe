@@ -8,6 +8,11 @@
 #include <vector>
 #include <string>
 
+#include "broker/client_autostart.h"
+#include "broker/cleanup_roots.h"
+#include "broker/device_identity.h"
+#include "broker/management_transport.h"
+
 static Napi::Value DebugLog(const Napi::CallbackInfo& info) {
     Napi::Env env = info.Env();
     if (info.Length() < 2 || !info[0].IsString() || !info[1].IsString()) {
@@ -22,6 +27,66 @@ static Napi::Value DebugLog(const Napi::CallbackInfo& info) {
     output.push_back(L'\n');
     OutputDebugStringW(output.c_str());
     return env.Undefined();
+}
+
+static std::wstring WideString(const Napi::Value& value) {
+    const std::u16string text = value.As<Napi::String>().Utf16Value();
+    return std::wstring(text.begin(), text.end());
+}
+
+static Napi::String NativeUtf16String(Napi::Env env, const std::wstring& value) {
+    return Napi::String::New(env, std::u16string(value.begin(), value.end()));
+}
+
+static Napi::Value RegisterClientAutostartBinding(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    if (info.Length() < 1 || !info[0].IsObject()) {
+        Napi::TypeError::New(env, "CLIENT_AUTOSTART_SPEC_INVALID").ThrowAsJavaScriptException();
+        return env.Undefined();
+    }
+    Napi::Object input = info[0].As<Napi::Object>();
+    if (!input.Get("executablePath").IsString() || !input.Get("arguments").IsString()) {
+        Napi::TypeError::New(env, "CLIENT_AUTOSTART_SPEC_INVALID").ThrowAsJavaScriptException();
+        return env.Undefined();
+    }
+    std::wstring userSid;
+    DWORD status = ResolveActiveConsoleUserSid(userSid);
+    if (status == ERROR_SUCCESS) {
+        status = RegisterClientAutostart({
+            L"PersonalSafer Client",
+            WideString(input.Get("executablePath")),
+            WideString(input.Get("arguments")),
+            userSid,
+        });
+    }
+    Napi::Object result = Napi::Object::New(env);
+    result.Set("success", Napi::Boolean::New(env, status == ERROR_SUCCESS));
+    result.Set("win32Error", Napi::Number::New(env, status));
+    return result;
+}
+
+static Napi::Value RemoveClientAutostartBinding(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    const DWORD status = RemoveClientAutostart(L"PersonalSafer Client");
+    Napi::Object result = Napi::Object::New(env);
+    result.Set("success", Napi::Boolean::New(env, status == ERROR_SUCCESS));
+    result.Set("win32Error", Napi::Number::New(env, status));
+    return result;
+}
+
+static Napi::Value ResolveActiveUserRootsBinding(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    CleanupRoots roots;
+    const DWORD status = ResolveActiveUserCleanupRoots(roots);
+    if (status != ERROR_SUCCESS) {
+        Napi::Error::New(env, "CLEANUP_ACTIVE_USER_ROOTS_UNAVAILABLE").ThrowAsJavaScriptException();
+        return env.Undefined();
+    }
+    Napi::Object result = Napi::Object::New(env);
+    result.Set("localAppData", NativeUtf16String(env, roots.localAppData));
+    result.Set("roamingAppData", NativeUtf16String(env, roots.roamingAppData));
+    result.Set("windowsDirectory", NativeUtf16String(env, roots.windowsDirectory));
+    return result;
 }
 
 // Forward declarations for monitor sub-module initializers.
@@ -44,6 +109,13 @@ Napi::Object InitNetFilterHandlerAddon(Napi::Env env, Napi::Object exports);
 Napi::Object InitPolicyManagerAddon(Napi::Env env, Napi::Object exports);
 Napi::Object InitIdentityResolverAddon(Napi::Env env, Napi::Object exports);
 Napi::Object InitEndpointControlAddon(Napi::Env env, Napi::Object exports);
+Napi::Object InitEdrProcessSensorAddon(Napi::Env env, Napi::Object exports);
+Napi::Object InitEdrEventReaderAddon(Napi::Env env, Napi::Object exports);
+Napi::Object InitEdrLocalSensorAddon(Napi::Env env, Napi::Object exports);
+Napi::Object InitEdrResponseExecutorAddon(Napi::Env env, Napi::Object exports);
+Napi::Object InitEdrResponseChannelAddon(Napi::Env env, Napi::Object exports);
+Napi::Object InitEdrMalwareEngineAddon(Napi::Env env, Napi::Object exports);
+Napi::Object InitEdrUsnJournalAddon(Napi::Env env, Napi::Object exports);
 
 // Forward declarations for audit sub-module initializers.
 // "audit" is also a nested namespace (audit.file_audit, audit.net_audit).
@@ -118,6 +190,32 @@ Napi::Object InitAuditAddon(Napi::Env env, Napi::Object exports) {
     return exports;
 }
 
+Napi::Object InitEdrAddon(Napi::Env env, Napi::Object exports) {
+    Napi::Object processSensor = Napi::Object::New(env);
+    InitEdrProcessSensorAddon(env, processSensor);
+    exports.Set("process_sensor", processSensor);
+
+    Napi::Object eventReader = Napi::Object::New(env);
+    InitEdrEventReaderAddon(env, eventReader);
+    exports.Set("event_reader", eventReader);
+    Napi::Object localSensor = Napi::Object::New(env);
+    InitEdrLocalSensorAddon(env, localSensor);
+    exports.Set("local_sensor", localSensor);
+    Napi::Object responseExecutor = Napi::Object::New(env);
+    InitEdrResponseExecutorAddon(env, responseExecutor);
+    exports.Set("response_executor", responseExecutor);
+    Napi::Object responseChannel = Napi::Object::New(env);
+    InitEdrResponseChannelAddon(env, responseChannel);
+    exports.Set("response_channel", responseChannel);
+    Napi::Object malwareEngine = Napi::Object::New(env);
+    InitEdrMalwareEngineAddon(env, malwareEngine);
+    exports.Set("malware_engine", malwareEngine);
+    Napi::Object usnJournal = Napi::Object::New(env);
+    InitEdrUsnJournalAddon(env, usnJournal);
+    exports.Set("usn_journal", usnJournal);
+    return exports;
+}
+
 // Addon registry
 struct AddonRegistry {
     const char* name;
@@ -127,6 +225,7 @@ struct AddonRegistry {
 static const std::vector<AddonRegistry> addons = {
     {"monitor", InitMonitorAddon},
     {"dlp", InitDlpAddon},
+    {"edr", InitEdrAddon},
     {"audit", InitAuditAddon}
 };
 
@@ -140,6 +239,19 @@ Napi::Object Init(Napi::Env env, Napi::Object exports) {
         exports.Set(addon.name, addonExports);
     }
     exports.Set("debugLog", Napi::Function::New(env, DebugLog));
+    Napi::Object clientAutostart = Napi::Object::New(env);
+    clientAutostart.Set("register", Napi::Function::New(env, RegisterClientAutostartBinding));
+    clientAutostart.Set("remove", Napi::Function::New(env, RemoveClientAutostartBinding));
+    exports.Set("client_autostart", clientAutostart);
+    Napi::Object diskCleanup = Napi::Object::New(env);
+    diskCleanup.Set("resolveActiveUserRoots", Napi::Function::New(env, ResolveActiveUserRootsBinding));
+    exports.Set("disk_cleanup", diskCleanup);
+    Napi::Object deviceIdentity = Napi::Object::New(env);
+    InitDeviceIdentityAddon(env, deviceIdentity);
+    exports.Set("device_identity", deviceIdentity);
+    Napi::Object managementTransport = Napi::Object::New(env);
+    InitManagementTransportAddon(env, managementTransport);
+    exports.Set("management_transport", managementTransport);
 
     return exports;
 }

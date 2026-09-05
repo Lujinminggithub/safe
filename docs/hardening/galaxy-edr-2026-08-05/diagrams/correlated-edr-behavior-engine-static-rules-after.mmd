@@ -1,0 +1,14 @@
+flowchart LR
+    U["Untrusted process or content"]
+    K["Kernel callbacks plus local EDR checks"]
+    P["Expanded static policy tables"]
+    B["SYSTEM broker"]
+    A["DLP and EDR audit UI"]
+    S["Privileged resources"]
+
+    U --> K
+    K --> P
+    P --> K
+    K -->|"allow or block"| S
+    K --> B
+    B --> A

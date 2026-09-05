@@ -4,6 +4,9 @@
 
 #include "file_event.h"
 #include "../common/shared_events.h"
+#include "../edr/edr_event_queue.h"
+#include "../edr/edr_record_builder.h"
+#include "process_tracker.h"
 
 #undef DLP_LOG
 #define DLP_LOG(level, fmt, ...) DLP_LOG_MODULE(level, "fltmgr", fmt, ##__VA_ARGS__)
@@ -13,10 +16,93 @@
 static FILE_EVENT_BUFFER gEventBuffer;
 static NPAGED_LOOKASIDE_LIST gFileEventLookaside;
 static BOOLEAN gFileEventLookasideInitialized;
+static NPAGED_LOOKASIDE_LIST gFileEdrPayloadLookaside;
+static BOOLEAN gFileEdrPayloadLookasideInitialized;
 
 #define FILE_EVENT_SLOT_SIZE (sizeof(DLP_FILE_EVENT))
 #define FILE_EVENT_POOL_TAG 'EvtF'
 #define FILE_EVENT_OUTBOUND_RESERVE_SLOTS 32UL
+
+static
+VOID
+FileEventEmitEdr(
+    _In_ const DLP_FILE_EVENT* Event
+    )
+{
+    PUCHAR payload;
+    EDR_RECORD_BUILDER builder;
+    PS_EDR_ACTOR_RECORD actor;
+    PS_EDR_FILE_OPERATION_RECORD operation;
+    PS_EDR_FILE_IDENTITY_RECORD identity;
+    PS_EDR_EVENT_CONTEXT context;
+    UNICODE_STRING path;
+    LONGLONG createTime = 0;
+    ULONG parentProcessId = 0;
+    NTSTATUS status;
+
+    if (!gFileEdrPayloadLookasideInitialized) return;
+    payload = (PUCHAR)ExAllocateFromNPagedLookasideList(&gFileEdrPayloadLookaside);
+    if (payload == NULL) return;
+    status = EdrRecordBuilderInitialize(&builder, payload, PS_EDR_MAX_PAYLOAD_SIZE);
+    if (!NT_SUCCESS(status)) goto Exit;
+
+    (VOID)ProcessTrackerGetInstanceById(
+        (HANDLE)(ULONG_PTR)Event->ProcessId, &createTime, &parentProcessId);
+    RtlZeroMemory(&actor, sizeof(actor));
+    actor.ProcessId = Event->ProcessId;
+    actor.ParentProcessId = parentProcessId;
+    actor.ProcessCreateTime100ns = (ULONGLONG)createTime;
+    if (!NT_SUCCESS(EdrRecordBuilderAppend(
+            &builder, PsEdrRecordActor, 0, &actor, sizeof(actor)))) goto Exit;
+
+    RtlZeroMemory(&operation, sizeof(operation));
+    operation.Operation = (USHORT)Event->EventType;
+    operation.Direction = (UCHAR)Event->Direction;
+    operation.Channel = (UCHAR)Event->Channel;
+    operation.Action = (UCHAR)Event->ActionResult;
+    if (!NT_SUCCESS(EdrRecordBuilderAppend(
+            &builder, PsEdrRecordFileOperation, 0, &operation, sizeof(operation)))) goto Exit;
+
+    RtlZeroMemory(&identity, sizeof(identity));
+    identity.FileSize = ((ULONGLONG)Event->FileSizeHigh << 32) | Event->FileSize;
+    identity.LastWriteTime100ns =
+        ((ULONGLONG)Event->LastWriteTimeHigh << 32) | Event->LastWriteTimeLow;
+    if (!NT_SUCCESS(EdrRecordBuilderAppend(
+            &builder, PsEdrRecordFileIdentity, 0, &identity, sizeof(identity)))) goto Exit;
+
+    RtlZeroMemory(&context, sizeof(context));
+    context.MonotonicTime100ns = KeQueryInterruptTime();
+    context.WallClockTime100ns = (ULONGLONG)Event->Timestamp.QuadPart;
+    context.ProcessCreateTime100ns = (ULONGLONG)createTime;
+    context.ProcessId = Event->ProcessId;
+    context.ParentProcessId = parentProcessId;
+    context.Outcome = Event->ActionResult == ActionBlocked
+        ? PsEdrOutcomeBlocked
+        : PsEdrOutcomeObserved;
+
+    if (Event->FileNameLength <= RTL_NUMBER_OF(Event->FileName)) {
+        path.Buffer = (PWCHAR)Event->FileName;
+        path.Length = (USHORT)(Event->FileNameLength * sizeof(WCHAR));
+        path.MaximumLength = sizeof(Event->FileName);
+        status = EdrRecordBuilderAppendUtf16(
+            &builder, PsEdrRecordTargetPath, 0, &path, PS_EDR_MAX_STRING_BYTES);
+        if (!NT_SUCCESS(status)) context.Flags |= PS_EDR_EVENT_FLAG_OPTIONAL_DATA_MISSING;
+    } else {
+        context.Flags |= PS_EDR_EVENT_FLAG_OPTIONAL_DATA_MISSING;
+    }
+
+    (VOID)EdrEventQueueEnqueue(
+        Event->ActionResult == ActionBlocked || Event->ActionResult == ActionQuarantined
+            ? PsEdrPriorityCritical
+            : PsEdrPriorityNormal,
+        PsEdrEventFile,
+        payload,
+        EdrRecordBuilderLength(&builder),
+        &context);
+
+Exit:
+    ExFreeToNPagedLookasideList(&gFileEdrPayloadLookaside, payload);
+}
 
 static
 ULONG
@@ -47,6 +133,10 @@ FileEventInitialize(VOID)
         FILE_EVENT_POOL_TAG,
         0);
     gFileEventLookasideInitialized = TRUE;
+    ExInitializeNPagedLookasideList(
+        &gFileEdrPayloadLookaside, NULL, NULL, POOL_NX_ALLOCATION,
+        PS_EDR_MAX_PAYLOAD_SIZE, 'fEdP', 0);
+    gFileEdrPayloadLookasideInitialized = TRUE;
 
     DLP_LOG(DLP_DEBUG_INFO, "File event buffer initialized (size=%lu)", gEventBuffer.BufferSize);
     return STATUS_SUCCESS;
@@ -55,6 +145,10 @@ FileEventInitialize(VOID)
 VOID
 FileEventCleanup(VOID)
 {
+    if (gFileEdrPayloadLookasideInitialized) {
+        gFileEdrPayloadLookasideInitialized = FALSE;
+        ExDeleteNPagedLookasideList(&gFileEdrPayloadLookaside);
+    }
     if (gFileEventLookasideInitialized) {
         gFileEventLookasideInitialized = FALSE;
         ExDeleteNPagedLookasideList(&gFileEventLookaside);
@@ -106,10 +200,11 @@ FileEventEnqueue(
         Event->EventType == EventFileInboundReady ||
         (Event->EventType == EventFileRead &&
          Event->Channel == FileChannelVmware);
+    if (ProtectShouldBypassDlp(Event->ProcessId)) return STATUS_SUCCESS;
+    FileEventEmitEdr(Event);
     if (!PolicyEngineIsAuditEnabled() && !isRequiredEvent) {
         return STATUS_SUCCESS;
     }
-    if (ProtectShouldBypassDlp(Event->ProcessId)) return STATUS_SUCCESS;
 
     KeAcquireSpinLock(&gEventBuffer.BufferLock, &oldIrql);
     if (FileEventIsBufferFull() ||

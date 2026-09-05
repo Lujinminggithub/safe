@@ -4,6 +4,9 @@
 
 #include "net_event.h"
 #include "../common/shared_events.h"
+#include "../edr/edr_event_queue.h"
+#include "../edr/edr_record_builder.h"
+#include "../filter/process_tracker.h"
 
 #undef DLP_LOG
 #define DLP_LOG(level, fmt, ...) DLP_LOG_MODULE(level, "netmgr", fmt, ##__VA_ARGS__)
@@ -13,9 +16,85 @@
 static NET_EVENT_BUFFER gNetEventBuffer;
 static NPAGED_LOOKASIDE_LIST gNetEventLookaside;
 static BOOLEAN gNetEventLookasideInitialized;
+static NPAGED_LOOKASIDE_LIST gNetEdrPayloadLookaside;
+static BOOLEAN gNetEdrPayloadLookasideInitialized;
 
 #define NET_EVENT_SLOT_SIZE (sizeof(DLP_NET_EVENT))
 #define NET_EVENT_POOL_TAG 'EvtN'
+
+static
+VOID
+NetEventEmitEdr(
+    _In_ const DLP_NET_EVENT* Event
+    )
+{
+    PUCHAR payload;
+    EDR_RECORD_BUILDER builder;
+    PS_EDR_ACTOR_RECORD actor;
+    PS_EDR_NETWORK_ENDPOINT_RECORD endpoint;
+    PS_EDR_EVENT_CONTEXT context;
+    LONGLONG createTime = 0;
+    ULONG parentProcessId = 0;
+    NTSTATUS status;
+
+    if (!gNetEdrPayloadLookasideInitialized) return;
+    payload = (PUCHAR)ExAllocateFromNPagedLookasideList(&gNetEdrPayloadLookaside);
+    if (payload == NULL) return;
+    status = EdrRecordBuilderInitialize(&builder, payload, PS_EDR_MAX_PAYLOAD_SIZE);
+    if (!NT_SUCCESS(status)) goto Exit;
+
+    (VOID)ProcessTrackerGetInstanceById(
+        (HANDLE)(ULONG_PTR)Event->ProcessId, &createTime, &parentProcessId);
+    RtlZeroMemory(&actor, sizeof(actor));
+    actor.ProcessId = Event->ProcessId;
+    actor.ParentProcessId = parentProcessId;
+    actor.ProcessCreateTime100ns = (ULONGLONG)createTime;
+    if (!NT_SUCCESS(EdrRecordBuilderAppend(
+            &builder, PsEdrRecordActor, 0, &actor, sizeof(actor)))) goto Exit;
+
+    RtlZeroMemory(&endpoint, sizeof(endpoint));
+    endpoint.Operation = Event->ActionResult == ActionBlocked
+        ? PsEdrNetworkBlock
+        : PsEdrNetworkConnect;
+    endpoint.Protocol = Event->Protocol;
+    endpoint.LocalPort = Event->LocalPort;
+    endpoint.RemotePort = Event->RemotePort;
+    if (Event->LocalAddressLength <= sizeof(endpoint.LocalAddress)) {
+        endpoint.LocalAddressLength = Event->LocalAddressLength;
+        RtlCopyMemory(endpoint.LocalAddress, Event->LocalAddress, Event->LocalAddressLength);
+    }
+    if (Event->RemoteAddressLength <= sizeof(endpoint.RemoteAddress)) {
+        endpoint.RemoteAddressLength = Event->RemoteAddressLength;
+        RtlCopyMemory(endpoint.RemoteAddress, Event->RemoteAddress, Event->RemoteAddressLength);
+    }
+    if (!NT_SUCCESS(EdrRecordBuilderAppend(
+            &builder, PsEdrRecordNetworkEndpoint, 0, &endpoint, sizeof(endpoint)))) goto Exit;
+
+    RtlZeroMemory(&context, sizeof(context));
+    context.MonotonicTime100ns = KeQueryInterruptTime();
+    context.WallClockTime100ns = (ULONGLONG)Event->Timestamp.QuadPart;
+    context.ProcessCreateTime100ns = (ULONGLONG)createTime;
+    context.ProcessId = Event->ProcessId;
+    context.ParentProcessId = parentProcessId;
+    context.Outcome = Event->ActionResult == ActionBlocked
+        ? PsEdrOutcomeBlocked
+        : PsEdrOutcomeObserved;
+    if (endpoint.LocalAddressLength != Event->LocalAddressLength ||
+        endpoint.RemoteAddressLength != Event->RemoteAddressLength) {
+        context.Flags |= PS_EDR_EVENT_FLAG_OPTIONAL_DATA_MISSING;
+    }
+    (VOID)EdrEventQueueEnqueue(
+        Event->ActionResult == ActionBlocked
+            ? PsEdrPriorityCritical
+            : PsEdrPriorityNormal,
+        PsEdrEventNetwork,
+        payload,
+        EdrRecordBuilderLength(&builder),
+        &context);
+
+Exit:
+    ExFreeToNPagedLookasideList(&gNetEdrPayloadLookaside, payload);
+}
 
 NTSTATUS
 NetEventInitialize(VOID)
@@ -34,6 +113,10 @@ NetEventInitialize(VOID)
         NET_EVENT_POOL_TAG,
         0);
     gNetEventLookasideInitialized = TRUE;
+    ExInitializeNPagedLookasideList(
+        &gNetEdrPayloadLookaside, NULL, NULL, POOL_NX_ALLOCATION,
+        PS_EDR_MAX_PAYLOAD_SIZE, 'nEdP', 0);
+    gNetEdrPayloadLookasideInitialized = TRUE;
 
     DLP_LOG(DLP_DEBUG_INFO, "Net event buffer initialized");
     return STATUS_SUCCESS;
@@ -42,6 +125,10 @@ NetEventInitialize(VOID)
 VOID
 NetEventCleanup(VOID)
 {
+    if (gNetEdrPayloadLookasideInitialized) {
+        gNetEdrPayloadLookasideInitialized = FALSE;
+        ExDeleteNPagedLookasideList(&gNetEdrPayloadLookaside);
+    }
     if (gNetEventLookasideInitialized) {
         gNetEventLookasideInitialized = FALSE;
         ExDeleteNPagedLookasideList(&gNetEventLookaside);
@@ -89,8 +176,9 @@ NetEventEnqueue(
     if (Event == NULL) {
         return STATUS_INVALID_PARAMETER;
     }
-    if (!PolicyEngineIsAuditEnabled()) return STATUS_SUCCESS;
     if (ProtectShouldBypassDlp(Event->ProcessId)) return STATUS_SUCCESS;
+    NetEventEmitEdr(Event);
+    if (!PolicyEngineIsAuditEnabled()) return STATUS_SUCCESS;
 
     KeAcquireSpinLock(&gNetEventBuffer.BufferLock, &oldIrql);
 

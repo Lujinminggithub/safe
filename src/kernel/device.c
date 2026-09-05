@@ -7,6 +7,8 @@
 #include "ioctls.h"
 #include "common/shared_types.h"
 #include "common/shared_events.h"
+#include "edr/edr_event_queue.h"
+#include "edr/edr_response.h"
 
 #undef DLP_LOG
 #define DLP_LOG(level, fmt, ...) DLP_LOG_MODULE(level, "device", fmt, ##__VA_ARGS__)
@@ -286,6 +288,30 @@ DeviceDispatchDeviceControl(
 
         case IOCTL_PS_CONTENT_HEARTBEAT:
             status = HandleContentHeartbeatIrp(Irp);
+            break;
+
+        case IOCTL_PS_EDR_EVENT_BATCH:
+            status = HandleEdrEventBatchIrp(Irp);
+            break;
+
+        case IOCTL_PS_EDR_QUEUE_STATS:
+            status = HandleEdrQueueStatsIrp(Irp);
+            break;
+
+        case IOCTL_PS_EDR_SET_ISOLATION:
+            status = HandleEdrSetIsolationIrp(Irp);
+            break;
+
+        case IOCTL_PS_EDR_QUERY_ISOLATION:
+            status = HandleEdrQueryIsolationIrp(Irp);
+            break;
+
+        case IOCTL_PS_EDR_SET_PROCESS_CONTAINMENT:
+            status = HandleEdrSetProcessContainmentIrp(Irp);
+            break;
+
+        case IOCTL_PS_EDR_QUERY_PROCESS_CONTAINMENT:
+            status = HandleEdrQueryProcessContainmentIrp(Irp);
             break;
 
         case IOCTL_PS_HEARTBEAT:
@@ -778,6 +804,55 @@ HandleWaitEventsIrp(
 }
 
 NTSTATUS
+HandleEdrEventBatchIrp(
+    _In_ PIRP Irp
+    )
+{
+    PIO_STACK_LOCATION stack = IoGetCurrentIrpStackLocation(Irp);
+    PPS_EDR_EVENT_BATCH batch;
+    NTSTATUS status;
+
+    Irp->IoStatus.Information = 0;
+    if (stack->Parameters.DeviceIoControl.InputBufferLength != 0) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (stack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(PS_EDR_EVENT_BATCH)) {
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+
+    batch = (PPS_EDR_EVENT_BATCH)Irp->AssociatedIrp.SystemBuffer;
+    status = EdrEventQueueDequeueBatch(
+        batch,
+        stack->Parameters.DeviceIoControl.OutputBufferLength);
+    if (NT_SUCCESS(status)) {
+        Irp->IoStatus.Information = batch->BytesUsed;
+    }
+    return status;
+}
+
+NTSTATUS
+HandleEdrQueueStatsIrp(
+    _In_ PIRP Irp
+    )
+{
+    PIO_STACK_LOCATION stack = IoGetCurrentIrpStackLocation(Irp);
+    PPS_EDR_QUEUE_STATS stats;
+
+    Irp->IoStatus.Information = 0;
+    if (stack->Parameters.DeviceIoControl.InputBufferLength != 0) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (stack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(PS_EDR_QUEUE_STATS)) {
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+
+    stats = (PPS_EDR_QUEUE_STATS)Irp->AssociatedIrp.SystemBuffer;
+    EdrEventQueueGetStats(stats);
+    Irp->IoStatus.Information = sizeof(*stats);
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS
 HandleSetProtectListIrp(_In_ PIRP Irp)
 {
     PIO_STACK_LOCATION stack = IoGetCurrentIrpStackLocation(Irp);
@@ -793,13 +868,18 @@ NTSTATUS
 HandleGetProtectChallengeIrp(_In_ PIRP Irp)
 {
     PIO_STACK_LOCATION stack = IoGetCurrentIrpStackLocation(Irp);
+    PS_PROTECT_CHALLENGE_REQUEST request;
     NTSTATUS status;
 
     Irp->IoStatus.Information = 0;
+    if (stack->Parameters.DeviceIoControl.InputBufferLength != sizeof(request)) {
+        return STATUS_INFO_LENGTH_MISMATCH;
+    }
     if (stack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(PS_PROTECT_TICKET)) {
         return STATUS_BUFFER_TOO_SMALL;
     }
-    status = ProtectGetChallenge((PPS_PROTECT_TICKET)Irp->AssociatedIrp.SystemBuffer);
+    RtlCopyMemory(&request, Irp->AssociatedIrp.SystemBuffer, sizeof(request));
+    status = ProtectGetChallenge(&request, (PPS_PROTECT_TICKET)Irp->AssociatedIrp.SystemBuffer);
     if (NT_SUCCESS(status)) Irp->IoStatus.Information = sizeof(PS_PROTECT_TICKET);
     return status;
 }

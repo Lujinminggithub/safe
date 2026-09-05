@@ -1,0 +1,25 @@
+const { strict: assert } = require('node:assert')
+const { readFileSync } = require('node:fs')
+const { join, resolve } = require('node:path')
+
+const root = resolve(__dirname, '..')
+const native = readFileSync(join(root, 'src', 'native', 'src', 'broker', 'device_identity.cpp'), 'utf8')
+const identity = readFileSync(join(root, 'src', 'electron', 'main', 'modules', 'device_identity.ts'), 'utf8')
+const enrollment = readFileSync(join(root, 'src', 'electron', 'main', 'modules', 'agent_enrollment.ts'), 'utf8')
+const bootstrap = readFileSync(join(root, 'src', 'electron', 'main', 'modules', 'enrollment_bootstrap.ts'), 'utf8')
+for (const marker of [
+  'NCRYPT_MACHINE_KEY_FLAG', 'NCRYPT_EXPORT_POLICY_PROPERTY', 'NCryptSignHash',
+  'CERT_KEY_PROV_INFO_PROP_ID', 'CERT_SYSTEM_STORE_LOCAL_MACHINE',
+]) assert(native.includes(marker), `native device identity omits ${marker}`)
+assert(identity.includes('nonExportable: true'), 'device identity is not marked non-exportable')
+assert(identity.includes('createPkcs10Csr'), 'device identity cannot create a CSR')
+assert(!enrollment.includes('enrollmentToken'), 'retired enrollment token remains in client enrollment')
+assert(enrollment.includes('atomicWrite'), 'registration state is not atomic')
+assert(bootstrap.includes("usage: 'policy' | 'task' | 'uninstall'"), 'uninstall signing keys are rejected by enrollment')
+assert(enrollment.includes('tenantId: string'), 'trusted tenant identity is not persisted in registration')
+assert(enrollment.includes('parseEnrollmentBootstrap'), 'enrollment does not reuse the strict bootstrap parser')
+assert(enrollment.includes('parseEnrollmentHttpError'), 'enrollment HTTP errors are not classified')
+assert(enrollment.includes('loadOrCreateDeviceManagementId'), 'deterministic device management ID is not persisted')
+assert(enrollment.includes('publicKeySha256'), 'enrollment does not bind the installation public key')
+assert(!enrollment.includes('privateKeyPem'), 'registration persists an exported private key')
+process.stdout.write('Agent enrollment contract passed.\n')

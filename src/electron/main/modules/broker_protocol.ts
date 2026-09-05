@@ -1,9 +1,24 @@
-export const BROKER_PIPE_PATH = '\\\\.\\pipe\\PersonalSafer\\Control'
+export const BROKER_PIPE_PATH = process.env.PS_BROKER_PIPE_PATH || '\\\\.\\pipe\\PersonalSafer\\Control'
 export const BROKER_PROTOCOL_VERSION = 1
 export const BROKER_REQUEST_TIMEOUT_MS = 10_000
 
+export type BrokerRole = 'ui_readonly' | 'service_internal' | 'maintenance_host'
+
+export interface BrokerRequestAuth {
+  role: 'service_internal' | 'maintenance_host'
+  timestampMs: number
+  nonce: string
+  signature: string
+}
+
 export type BrokerMethod =
   | 'health'
+  | 'agent.summary'
+  | 'agent.events'
+  | 'agent.computerInfo'
+  | 'cleanup.scan'
+  | 'cleanup.execute'
+  | 'cleanup.cancel'
   | 'driver.load'
   | 'driver.unload'
   | 'driver.status'
@@ -18,6 +33,30 @@ export type BrokerMethod =
   | 'protection.relock'
   | 'events.read'
   | 'file.submitVerdict'
+  | 'edr.status'
+  | 'edr.findings'
+  | 'edr.policy.get'
+  | 'malware.status'
+  | 'malware.scan.tasks'
+  | 'malware.scan.start'
+  | 'malware.scan.pause'
+  | 'malware.scan.resume'
+  | 'malware.scan.cancel'
+  | 'malware.scan.findings'
+  | 'malware.finding.review'
+  | 'malware.quarantine.list'
+  | 'malware.quarantine.restore'
+  | 'malware.quarantine.purge'
+  | 'malware.signatures.update'
+  | 'web.reputation.status'
+  | 'web.reputation.update'
+  | 'community.rules.status'
+  | 'community.rules.activate'
+  | 'maintenance.uninstall.redeem'
+  | 'maintenance.uninstall.verifyOffline'
+  | 'maintenance.uninstall.consume'
+  | 'maintenance.upgrade.verify'
+  | 'maintenance.upgrade.consume'
   | 'service.shutdown'
 
 export interface BrokerRequest {
@@ -25,6 +64,7 @@ export interface BrokerRequest {
   id: string
   method: BrokerMethod
   params?: any
+  auth?: BrokerRequestAuth
 }
 
 export interface BrokerResponse {

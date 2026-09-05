@@ -1,6 +1,6 @@
 {
   "name": "personalsafer",
-  "version": "1.0.0-1",
+  "version": "1.0.0-14",
   "description": "个人PC安全管理客户端",
   "main": "dist-electron/main/index.js",
   "author": "PersonalSafer Team",
@@ -8,7 +8,10 @@
   "scripts": {
     "dev": "vite",
     "copy-native": "node scripts/copy-native.js",
-    "build": "npm run copy-native && node scripts/verify-driver-signature.js && node scripts/clean-package-output.js && vite build && electron-builder && node scripts/verify-packaged-driver.js",
+    "verify-native-broker": "node scripts/verify-native-broker.js",
+    "verify-upgrade-signing-environment": "node scripts/verify-upgrade-signing-environment.js",
+    "prepare-upgrade-payload": "node scripts/prepare-upgrade-payload.js",
+    "build": "node scripts/generate-icons.js && npm run copy-native && npm run verify-native-broker && node scripts/verify-driver-signature.js && node scripts/clean-package-output.js && vite build && node scripts/prepare-offline-uninstall-keys.js && npm run prepare-upgrade-payload && electron-builder && node scripts/verify-packaged-driver.js",
     "preview": "vite preview",
     "rebuild": "@electron/rebuild",
     "postinstall": "electron-builder install-app-deps"

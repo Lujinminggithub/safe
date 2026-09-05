@@ -19,10 +19,7 @@ assert.match(source, /direction=\$\{direction\}/,
   'clipboard audit must record the detected direction')
 
 const main = readFileSync(resolve(__dirname, '..', 'src/electron/main/index.ts'), 'utf8')
-const windowIndex = main.indexOf('const mainWindow = createMainWindow()')
-const endpointIndex = main.indexOf('startEndpointControls()', windowIndex)
-const loadedIndex = main.indexOf("webContents.once('did-finish-load'", windowIndex)
-assert.ok(windowIndex >= 0 && loadedIndex > windowIndex && endpointIndex > loadedIndex,
-  'endpoint controls must start only after the main window has rendered')
+assert.doesNotMatch(main, /startEndpointControls\s*\(/,
+  'EDR interactive startup must not start DLP endpoint controls')
 
 console.log('clipboard direction tests passed')

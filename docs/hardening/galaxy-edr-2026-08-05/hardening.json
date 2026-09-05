@@ -1,0 +1,174 @@
+{
+  "documentType": "codex-security.hardening-analysis",
+  "schemaVersion": "1.0",
+  "analysisId": "hardening_20260805_galaxy_edr",
+  "sourceEvidence": {
+    "kind": "document_collection",
+    "label": "360 Galaxy local HIPS behavior artifacts and PersonalSafer source inspection",
+    "collectionSha256": "7ABA9BF458D0355C60D73AC94ED3827A6E37670D597536C085991CE3CCA87971",
+    "artifactCount": 2,
+    "targetRevision": "92b8a19e73c3a59066731f14acd43bf6b8f81401",
+    "sourceDrift": "present"
+  },
+  "assessment": {
+    "outcome": "opportunities_identified",
+    "summary": "The evidence supports one high-leverage opportunity: add a stable process/object identity and correlated EDR decision layer over the existing MiniFilter, WFP, process, registry and broker boundaries."
+  },
+  "constraints": {
+    "profile": "balanced",
+    "changeHorizons": ["incremental", "medium_term", "foundational"],
+    "nonNegotiables": [
+      "Kernel callbacks remain bounded and never depend on synchronous network access.",
+      "High-confidence prevention remains available when user-mode correlation is unavailable.",
+      "Every response and exception is attributable and auditable."
+    ],
+    "assumptions": [
+      "No measured latency, memory, disk, retention or false-positive budget was supplied.",
+      "Offline protection and compatibility with common signed software are required."
+    ]
+  },
+  "opportunities": [
+    {
+      "opportunityId": "correlated-edr-behavior-engine",
+      "title": "Correlated endpoint behavior engine",
+      "summary": "Create a stable process/object graph and separate bounded inline guards from user-mode sequence and rate correlation.",
+      "diagnosis": "Current enforcement points are capable but DLP-specific and independently owned; cross-stage infection behavior has no stable identity or correlation owner.",
+      "evidence": [
+        {
+          "claimType": "observed",
+          "sourceKind": "document",
+          "evidenceId": "GALAXY-001",
+          "path": "context.md",
+          "claim": "The Galaxy journal exposes actor-target relationships across registry, application and file behavior."
+        },
+        {
+          "claimType": "observed",
+          "sourceKind": "source",
+          "path": "src/kernel/filter/process_tracker.c",
+          "claim": "Process creation updates an attribution cache but does not emit command line, parent, token, signer or hash evidence."
+        },
+        {
+          "claimType": "observed",
+          "sourceKind": "source",
+          "path": "src/kernel/core/protect.c",
+          "claim": "Process-handle and registry callbacks are currently centered on product self-protection and exact DLP registry targets."
+        },
+        {
+          "claimType": "inferred",
+          "sourceKind": "source",
+          "path": "src/kernel/common/shared_types.h",
+          "claim": "The DLP event contract cannot represent the process graph and response evidence needed for multi-event EDR rules."
+        }
+      ],
+      "desiredInvariants": [
+        "Every event references an immutable process instance key rather than PID alone.",
+        "Inline kernel work is bounded and only high-confidence local invariants fail closed.",
+        "Sequence and rate rules share one correlation owner and a versioned policy generation.",
+        "Exceptions are scoped by identity, operation and context and are always audited.",
+        "Event loss and engine failure produce explicit health and degradation states."
+      ],
+      "proposalPath": "proposals/correlated-edr-behavior-engine.md",
+      "options": [
+        {
+          "optionId": "static-rules",
+          "title": "Static local guards",
+          "kind": "baseline",
+          "summary": "Add deterministic rules to current callbacks and expand fixed policy tables.",
+          "diagramPaths": {
+            "before": "diagrams/correlated-edr-behavior-engine-before.mmd",
+            "after": "diagrams/correlated-edr-behavior-engine-static-rules-after.mmd"
+          },
+          "evidenceCoverage": [
+            {"evidenceId": "GALAXY-001", "effect": "mitigates", "tacticalFixRequired": true, "rationale": "Selected single-event behaviors can be blocked, but actor-target sequences remain weak."},
+            {"evidenceId": "PS-SRC-001", "effect": "mitigates", "tacticalFixRequired": true, "rationale": "More process fields can be added, but no durable correlation owner is created."}
+          ],
+          "tradeoffs": [
+            {"dimension": "security", "direction": "improves", "confidence": "high", "basis": "source-derived", "assessment": "Deterministic credential, driver, tamper and persistence operations can be denied locally, while multi-stage chains remain exposed.", "validationPlan": "Run isolated atomic simulations and multi-stage chain tests."},
+            {"dimension": "performance", "direction": "neutral", "confidence": "medium", "basis": "source-derived", "assessment": "Small fixed predicates are cheap, but policy growth can extend callback duration.", "validationPlan": "Measure callback p50/p95/p99 under process, registry and file storms."},
+            {"dimension": "memory", "direction": "neutral", "confidence": "medium", "basis": "source-derived", "assessment": "Fixed policy tables add bounded nonpaged memory.", "validationPlan": "Record nonpaged pool before and after maximum policy load."},
+            {"dimension": "reliability", "direction": "regresses", "confidence": "medium", "basis": "source-derived", "assessment": "More callback-owned policy and exceptions increase kernel failure and drift risk.", "validationPlan": "Run Driver Verifier and malformed/maximum policy tests."},
+            {"dimension": "operability", "direction": "regresses", "confidence": "medium", "basis": "source-derived", "assessment": "Rules and exceptions remain distributed across modules.", "validationPlan": "Audit whether one event explains the rule, predicate and exception path."},
+            {"dimension": "migration", "direction": "improves", "confidence": "high", "basis": "source-derived", "assessment": "It requires the fewest new components.", "validationPlan": "Verify additive ABI compatibility and policy rollback."}
+          ],
+          "residualRisks": ["Multi-event attacks", "PID identity races", "Kernel policy drift"],
+          "implementationReadiness": {
+            "affectedComponents": ["src/kernel/core/protect.c", "src/kernel/filter/process_tracker.c", "src/kernel/policy/policy_engine.c"],
+            "workPackages": ["Add narrow P0 inline guards and evidence fields."],
+            "acceptanceCriteria": ["High-confidence P0 operations are denied with deterministic audit evidence."],
+            "migrationNotes": ["Start every new rule in audit unless its local invariant is deterministic."],
+            "rollback": "Disable individual signed rule flags and retain telemetry."
+          }
+        },
+        {
+          "optionId": "correlated-sensor",
+          "title": "Correlated sensor and response engine",
+          "kind": "structural",
+          "summary": "Publish bounded kernel telemetry and evaluate stable-identity sequence/rate rules in the SYSTEM broker.",
+          "diagramPaths": {
+            "before": "diagrams/correlated-edr-behavior-engine-before.mmd",
+            "after": "diagrams/correlated-edr-behavior-engine-correlated-sensor-after.mmd"
+          },
+          "evidenceCoverage": [
+            {"evidenceId": "GALAXY-001", "effect": "addresses", "tacticalFixRequired": true, "rationale": "The design owns actor-target relationships and named behavior sequences without copying private subtype codes."},
+            {"evidenceId": "PS-SRC-001", "effect": "addresses", "tacticalFixRequired": true, "rationale": "Stable process keys and enrichment close PID-only attribution gaps."},
+            {"evidenceId": "PS-SRC-003", "effect": "addresses", "tacticalFixRequired": true, "rationale": "A versioned EDR schema represents process, object, decision and response evidence."}
+          ],
+          "tradeoffs": [
+            {"dimension": "security", "direction": "improves", "confidence": "high", "basis": "source-derived", "assessment": "Stable identity and a common graph support multi-stage prevention while keeping deterministic guards local.", "validationPlan": "Replay atomic and multi-stage simulations and verify exact graph joins."},
+            {"dimension": "performance", "direction": "regresses", "confidence": "medium", "basis": "hypothetical", "assessment": "Event publication, enrichment and correlation add CPU and serialization outside the hot callback.", "validationPlan": "Measure callback latency, broker CPU and events/second against the current build."},
+            {"dimension": "memory", "direction": "regresses", "confidence": "medium", "basis": "hypothetical", "assessment": "Priority queues and process/object graph state add bounded kernel and user-mode memory.", "validationPlan": "Measure nonpaged pool and graph bytes per 10,000 process instances."},
+            {"dimension": "reliability", "direction": "improves", "confidence": "medium", "basis": "source-derived", "assessment": "Explicit loss, degradation and restart state is better than implicit DLP-only gaps, but broker lifecycle remains trusted.", "validationPlan": "Crash/restart the broker under load and verify local guards plus graph recovery."},
+            {"dimension": "operability", "direction": "improves", "confidence": "high", "basis": "source-derived", "assessment": "One rule owner can explain predicates, exceptions, response and health.", "validationPlan": "Require complete incident evidence and rule-health dashboards in acceptance tests."},
+            {"dimension": "migration", "direction": "regresses", "confidence": "medium", "basis": "source-derived", "assessment": "The event protocol, graph and response coordinator are new, but can be additive to DLP.", "validationPlan": "Run old/new protocol compatibility and signed rollback tests."}
+          ],
+          "residualRisks": ["Broker compromise or outage", "Pre-boot attacks", "Signed malicious software"],
+          "implementationReadiness": {
+            "affectedComponents": ["src/kernel/common/shared_types.h", "src/kernel/filter/process_tracker.c", "src/kernel/core/protect.c", "src/kernel/filter/fltmgr.c", "src/kernel/network", "src/native/src/broker", "src/electron/main/modules"],
+            "workPackages": ["Version event protocol", "Build stable process graph", "Add P0 rule pack", "Add response coordinator", "Add audit and compatibility matrices"],
+            "acceptanceCriteria": ["No PID-only decision", "Zero critical-event loss in stress tests", "Every P0 rule has audit, block, exception and rollback coverage"],
+            "migrationNotes": ["Keep existing DLP events and introduce EDR events additively."],
+            "rollback": "Disable response policy, preserve telemetry, then revert sensor registrations in a compatible driver update."
+          }
+        },
+        {
+          "optionId": "isolated-edr-service",
+          "title": "Isolated full EDR service",
+          "kind": "isolation",
+          "summary": "Move correlation, durable graph, rules and response into a dedicated protected Windows service.",
+          "diagramPaths": {
+            "before": "diagrams/correlated-edr-behavior-engine-before.mmd",
+            "after": "diagrams/correlated-edr-behavior-engine-isolated-service-after.mmd"
+          },
+          "evidenceCoverage": [
+            {"evidenceId": "GALAXY-001", "effect": "addresses", "tacticalFixRequired": true, "rationale": "A dedicated service can own broad behavior correlation and retention."},
+            {"evidenceId": "PS-SRC-006", "effect": "addresses", "tacticalFixRequired": true, "rationale": "EDR durability no longer depends on the Electron application lifecycle."}
+          ],
+          "tradeoffs": [
+            {"dimension": "security", "direction": "improves", "confidence": "high", "basis": "source-derived", "assessment": "A protected service gives the strongest availability and privilege boundary.", "validationPlan": "Threat-model and penetration-test the driver/service command protocol and service ACLs."},
+            {"dimension": "performance", "direction": "regresses", "confidence": "medium", "basis": "hypothetical", "assessment": "IPC, indexing and durable storage add work beyond the sensor cost.", "validationPlan": "Benchmark event throughput, IPC latency and disk write amplification."},
+            {"dimension": "memory", "direction": "regresses", "confidence": "high", "basis": "source-derived", "assessment": "A separate process, indexes and longer retention necessarily add memory.", "validationPlan": "Measure idle and peak private bytes across defined retention windows."},
+            {"dimension": "reliability", "direction": "improves", "confidence": "medium", "basis": "hypothetical", "assessment": "Isolation removes renderer/user-session dependency after service recovery is mature.", "validationPlan": "Run upgrade, crash, disk-full, logoff and reboot fault matrices."},
+            {"dimension": "operability", "direction": "regresses", "confidence": "high", "basis": "source-derived", "assessment": "A new privileged service needs independent deployment, health, upgrade and incident operations.", "validationPlan": "Validate service repair, version skew and remote response runbooks."},
+            {"dimension": "migration", "direction": "regresses", "confidence": "high", "basis": "source-derived", "assessment": "This is the largest product and protocol migration.", "validationPlan": "Prove dual-consumer compatibility and staged rollback across two product versions."}
+          ],
+          "residualRisks": ["New privileged service attack surface", "Protocol authorization defects", "Storage corruption or privacy exposure"],
+          "implementationReadiness": {
+            "affectedComponents": ["src/kernel", "src/native", "src/electron", "installer"],
+            "workPackages": ["Define service boundary", "Build authenticated protocol", "Build durable graph store", "Separate UI management plane"],
+            "acceptanceCriteria": ["EDR remains operational through user logoff and renderer failure", "Protocol rejects unauthorized and stale commands"],
+            "migrationNotes": ["Preserve Option 2 protocol compatibility to support staged service adoption."],
+            "rollback": "Disable the dedicated service and return basic telemetry consumption to the compatible broker."
+          }
+        }
+      ],
+      "recommendedOptionId": "correlated-sensor",
+      "recommendation": "Use the correlated sensor design now, with only deterministic P0 guards evaluated synchronously in kernel callbacks; retain a protocol path to a dedicated EDR service."
+    }
+  ],
+  "openQuestions": [
+    "What local retention and resource budgets apply?",
+    "May the first release suspend and terminate processes?",
+    "Which management endpoints must remain reachable during network isolation?",
+    "Which enterprise administration, backup and developer tools require scoped exceptions?"
+  ]
+}

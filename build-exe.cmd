@@ -37,7 +37,12 @@ if not exist "%SZA_PATH%" (
 set "PATH=%SZA_DIR%;%PATH%"
 
 echo.
-echo ==================== STEP 1/6: Sign kernel driver ====================
+echo ==================== STEP 1/7: Generate branded icons ====================
+call node.exe scripts\generate-icons.js
+if errorlevel 1 ( echo [ERROR] icon generation failed & goto :end )
+
+echo.
+echo ==================== STEP 2/7: Sign kernel driver ====================
 REM Sign build\kernel\x64\Release\PersonalSafer.sys with the test cert so the
 REM packaged driver passes signature checks. Requires elevation (cert lives in
 REM LocalMachine store). Never package an unsigned kernel driver.
@@ -45,28 +50,28 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%ROOT_DIR%sign-driver.p
 if errorlevel 1 ( echo [ERROR] driver signing failed & goto :end )
 
 echo.
-echo ==================== STEP 2/6: Copy runtime artifacts ====================
+echo ==================== STEP 3/7: Copy runtime artifacts ====================
 call npm.cmd run copy-native
 if errorlevel 1 ( echo [ERROR] copy-native failed & goto :end )
 
 echo.
-echo ==================== STEP 3/6: Verify staged driver ====================
+echo ==================== STEP 4/7: Verify staged driver ====================
 call node.exe scripts\verify-driver-signature.js
 if errorlevel 1 ( echo [ERROR] staged driver verification failed & goto :end )
 
 echo.
-echo ==================== STEP 4/6: Vite production build ====================
+echo ==================== STEP 5/7: Vite production build ====================
 call npx.cmd vite build
 if errorlevel 1 ( echo [ERROR] vite build failed & goto :end )
 
 echo.
-echo ==================== STEP 5/6: electron-builder (NSIS) ====================
+echo ==================== STEP 6/7: electron-builder (NSIS) ====================
 if exist "%OUTDIR%" rmdir /s /q "%OUTDIR%"
 call npx.cmd electron-builder --win nsis --x64 --config electron-builder.yml -c.directories.output="%OUTDIR%"
 if errorlevel 1 ( echo [ERROR] electron-builder failed & goto :end )
 
 echo.
-echo ==================== STEP 6/6: Verify packaged driver ====================
+echo ==================== STEP 7/7: Verify packaged driver ====================
 call node.exe scripts\verify-packaged-driver.js
 if errorlevel 1 ( echo [ERROR] packaged driver verification failed & goto :end )
 

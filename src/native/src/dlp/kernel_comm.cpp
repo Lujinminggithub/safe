@@ -17,6 +17,10 @@
 
 static KernelCommState g_commState;
 
+HANDLE GetKernelDeviceHandle() {
+    return g_commState.isConnected ? g_commState.deviceHandle : INVALID_HANDLE_VALUE;
+}
+
 // 设备符号链接路径：\\.\PersonalSafer
 static const wchar_t* kDevicePath = L"\\\\.\\PersonalSafer";
 static const wchar_t* kPipePath = L"\\\\.\\pipe\\PersonalSafer\\Control";
@@ -684,16 +688,29 @@ Napi::Value GetDriverStatus(const Napi::CallbackInfo& info) {
 
 Napi::Value GetProtectionChallenge(const Napi::CallbackInfo& info) {
     Napi::Env env = info.Env();
+    PS_PROTECT_CHALLENGE_REQUEST request = {};
     PS_PROTECT_TICKET ticket = {};
     DWORD bytesReturned = 0;
-    ULONG ttlSeconds = PS_PROTECT_MAX_TTL_SECONDS;
 
-    if (!g_commState.isConnected) return env.Null();
-    if (info.Length() >= 1 && info[0].IsNumber()) {
-        ttlSeconds = info[0].As<Napi::Number>().Uint32Value();
+    if (!g_commState.isConnected || info.Length() < 1 || !info[0].IsObject()) return env.Null();
+    Napi::Object input = info[0].As<Napi::Object>();
+    request.Version = PS_PROTECT_VERSION;
+    request.TtlSeconds = input.Has("ttlSeconds") ? input.Get("ttlSeconds").ToNumber().Uint32Value() : 0;
+    request.PolicyGeneration = input.Has("policyGeneration")
+        ? input.Get("policyGeneration").ToNumber().Uint32Value() : 0;
+    std::string operation = input.Has("operation") ? input.Get("operation").ToString().Utf8Value() : "";
+    request.Operation = operation == "driver_unload" ? PS_PROTECT_OPERATION_DRIVER_UNLOAD :
+        operation == "product_uninstall" ? PS_PROTECT_OPERATION_PRODUCT_UNINSTALL :
+        operation == "product_repair" ? PS_PROTECT_OPERATION_PRODUCT_REPAIR : 0;
+    std::string target = input.Has("target") ? input.Get("target").ToString().Utf8Value() : "";
+    request.TargetDigest = 1469598103934665603ULL;
+    for (char ch : target) {
+        UCHAR folded = static_cast<UCHAR>(ch >= 'A' && ch <= 'Z' ? ch + ('a' - 'A') : ch);
+        request.TargetDigest = (request.TargetDigest ^ folded) * 1099511628211ULL;
     }
-    if (ttlSeconds == 0 || ttlSeconds > PS_PROTECT_MAX_TTL_SECONDS) {
-        Napi::RangeError::New(env, "protection TTL must be between 1 and 300 seconds")
+    if (request.TtlSeconds == 0 || request.TtlSeconds > PS_PROTECT_MAX_TTL_SECONDS ||
+        request.Operation == 0 || request.PolicyGeneration == 0 || target.empty()) {
+        Napi::RangeError::New(env, "scoped protection challenge is invalid")
             .ThrowAsJavaScriptException();
         return env.Null();
     }
@@ -701,21 +718,23 @@ Napi::Value GetProtectionChallenge(const Napi::CallbackInfo& info) {
     BOOL ok = DeviceIoControl(
         g_commState.deviceHandle,
         IOCTL_PS_GET_PROTECT_CHALLENGE,
-        nullptr,
-        0,
+        &request,
+        sizeof(request),
         &ticket,
         sizeof(ticket),
         &bytesReturned,
         nullptr);
     if (!ok || bytesReturned != sizeof(ticket)) return env.Null();
 
-    ticket.TtlSeconds = ttlSeconds;
     Napi::Object result = Napi::Object::New(env);
     result.Set("ticket", Napi::Buffer<UCHAR>::Copy(
         env, reinterpret_cast<const UCHAR*>(&ticket), sizeof(ticket)));
     result.Set("version", Napi::Number::New(env, ticket.Version));
     result.Set("ttlSeconds", Napi::Number::New(env, ticket.TtlSeconds));
     result.Set("requestorPid", Napi::Number::New(env, ticket.RequestorPid));
+    result.Set("operation", Napi::Number::New(env, ticket.Operation));
+    result.Set("policyGeneration", Napi::Number::New(env, ticket.PolicyGeneration));
+    result.Set("targetDigest", Napi::String::New(env, std::to_string(ticket.TargetDigest)));
     result.Set("challengeIssued", Napi::String::New(env, std::to_string(ticket.ChallengeIssued)));
     result.Set("bootId", Napi::Buffer<UCHAR>::Copy(env, ticket.BootId, sizeof(ticket.BootId)));
     result.Set("nonce", Napi::Buffer<UCHAR>::Copy(env, ticket.Nonce, sizeof(ticket.Nonce)));
