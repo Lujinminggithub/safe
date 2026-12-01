@@ -37,6 +37,16 @@ export interface NativeAddon {
       rejectUnauthorized: true
     }) => Promise<{ statusCode: number; headers: Record<string, string>; body: Buffer }>
   }
+  im_text?: {
+    cache: {
+      create: (input: { sessionId: number; userSid: string; capacity: number }) => {
+        mappingName: string; nonce: string
+      }
+      publish: (verdict: import('./im_text_protocol').ImTextVerdict) => boolean
+      remove: (processId: number, processCreateTimeMs: number) => boolean
+      close: () => void
+    }
+  }
   monitor: {
     getCpuUsage: () => any
     getMemoryInfo: () => any
