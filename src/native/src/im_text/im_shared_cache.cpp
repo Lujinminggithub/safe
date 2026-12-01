@@ -1,6 +1,7 @@
 #include "im_shared_cache.h"
 #include "im_hook_protocol.h"
 #include "im_hook_host.h"
+#include "im_uia_provider.h"
 
 #include <windows.h>
 #include <sddl.h>
@@ -180,4 +181,4 @@ Napi::Value Security(const Napi::CallbackInfo& info){
 }
 }
 
-Napi::Object InitImTextAddon(Napi::Env env,Napi::Object exports){auto cache=Napi::Object::New(env);cache.Set("create",Napi::Function::New(env,Create));cache.Set("publish",Napi::Function::New(env,Publish));cache.Set("lookupForContract",Napi::Function::New(env,LookupContract));cache.Set("remove",Napi::Function::New(env,Remove));cache.Set("close",Napi::Function::New(env,Close));cache.Set("securityForContract",Napi::Function::New(env,Security));exports.Set("cache",cache);auto hook=Napi::Object::New(env);InitImTextHookAddon(env,hook);exports.Set("hook",hook);return exports;}
+Napi::Object InitImTextAddon(Napi::Env env,Napi::Object exports){auto cache=Napi::Object::New(env);cache.Set("create",Napi::Function::New(env,Create));cache.Set("publish",Napi::Function::New(env,Publish));cache.Set("lookupForContract",Napi::Function::New(env,LookupContract));cache.Set("remove",Napi::Function::New(env,Remove));cache.Set("close",Napi::Function::New(env,Close));cache.Set("securityForContract",Napi::Function::New(env,Security));exports.Set("cache",cache);auto hook=Napi::Object::New(env);InitImTextHookAddon(env,hook);exports.Set("hook",hook);auto uia=Napi::Object::New(env);InitImTextUiaAddon(env,uia);exports.Set("uia",uia);return exports;}

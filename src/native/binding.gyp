@@ -34,6 +34,7 @@
         "src/broker/management_transport.cpp",
         "src/im_text/im_shared_cache.cpp",
         "src/im_text/im_hook_host.cpp",
+        "src/im_text/im_uia_provider.cpp",
         "src/audit/file_audit.cpp",
         "src/audit/net_audit.cpp",
         "src/common/event_buffer.cpp",
@@ -76,6 +77,7 @@
             ,"-lnetapi32.lib"
             ,"-lole32.lib"
             ,"-loleaut32.lib"
+            ,"-luiautomationcore.lib"
             ,"-lwevtapi.lib"
           ],
           "msvs_settings": {

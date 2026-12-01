@@ -52,6 +52,9 @@ async function startImTestChat({ executable, addon }) {
     async pressEnter() { await command('enter'); await delay(80) },
     async pressCtrlEnter() { await command('ctrl-enter'); revision += 1; await delay(80) },
     async clickSend() { await command('send'); await delay(80) },
+    async hangTextReads() { await command('hang') },
+    async unhangTextReads() { await command('unhang') },
+    async destroyEditor() { await command('destroy-editor') },
     delivered: () => existsSync(contractFile) ? readContract().delivered : [],
     async waitDelivered(count) { return waitFor(readContract, value => value.delivered.length === count) },
     async close() {

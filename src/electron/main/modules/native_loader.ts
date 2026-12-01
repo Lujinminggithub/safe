@@ -60,6 +60,15 @@ export interface NativeAddon {
         uiThreadId: number; active: boolean
       }>
     }
+    uia: {
+      discover: (input: {
+        processId: number; processCreateTimeMs: number
+        descriptor: { topLevelWindow: string; editorWindow: string; sendWindow: string }
+      }) => any
+      snapshot: (editor: any) => { state: 'active' | 'unsupported'; text?: string; runtimeId?: string; errorCode?: string }
+      watch: (editor: any, callback: (event: { event: 'valueChanged' }) => void) => string | null
+      unwatch: (watchId: string) => boolean
+    }
   }
   monitor: {
     getCpuUsage: () => any
