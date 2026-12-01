@@ -236,13 +236,15 @@ Napi::Value SetContext(const Napi::CallbackInfo& info) {
     if (info.Length() != 2 || !info[0].IsString() || !info[1].IsObject()) return Napi::Boolean::New(env, false);
     const auto found = gHooks.find(info[0].As<Napi::String>().Utf8Value());
     if (found == gHooks.end()) return Napi::Boolean::New(env, false);
-    auto input = info[1].As<Napi::Object>(); uint64_t revision = 0;
+    auto input = info[1].As<Napi::Object>(); uint64_t revision = 0; uint32_t policyGeneration = 0;
     std::array<uint8_t, PS_IM_CONTENT_SHA256_BYTES> digest{};
     if (!ReadU64(input, "contentRevision", revision, true) || !input.Get("contentSha256").IsString() ||
-        !DecodeHex(input.Get("contentSha256").As<Napi::String>().Utf8Value(), digest.data(), digest.size())) return Napi::Boolean::New(env, false);
+        !DecodeHex(input.Get("contentSha256").As<Napi::String>().Utf8Value(), digest.data(), digest.size()) ||
+        (input.Has("policyGeneration") && !ReadU32(input, "policyGeneration", policyGeneration))) return Napi::Boolean::New(env, false);
     auto context = found->second->context;
     InterlockedIncrement64(&context->contentSequence);
     context->contentRevision = revision;
+    if (policyGeneration) context->policyGeneration = policyGeneration;
     memcpy(context->contentSha256, digest.data(), digest.size());
     MemoryBarrier();
     InterlockedIncrement64(&context->contentSequence);

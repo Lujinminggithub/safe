@@ -85,7 +85,9 @@ async function main() {
         policyGeneration: 10, action, ruleIds: action === 'block' ? ['keyword:secret'] : [],
         createdAtMonotonicMs: now, expiresAtMonotonicMs: now + ttlMs,
       }), true)
-      assert.equal(addon.im_text.hook.setContext(hookId, { contentRevision: chat.revision(), contentSha256 }), true)
+      assert.equal(addon.im_text.hook.setContext(hookId, {
+        contentRevision: chat.revision(), contentSha256, policyGeneration: 10,
+      }), true)
     }
 
     await chat.setText('public')
