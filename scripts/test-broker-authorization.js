@@ -265,8 +265,9 @@ async function main() {
   const nsisInstaller = readFileSync(join(root, 'src', 'electron', 'build', 'installer.nsh'), 'utf8')
   assert(!nsisInstaller.includes('--authorize-upgrade'),
     'simple replacement install still invokes the retired trusted-upgrade protocol')
-  assert(nsisInstaller.includes("ExecWait '$R1 _?=$R0' $R5"),
-    'replacement install does not use the interactive authorized uninstaller')
+  assert(nsisInstaller.includes(
+    "ExecWait '\"$PLUGINSDIR\\PersonalSaferCurrentUninstaller.exe\" _?=$R0' $R5"),
+  'replacement install does not use the packaged interactive authorized uninstaller')
   assert(!nsisInstaller.includes('--maintenance-stop'),
     'legacy unauthenticated maintenance-stop path remains in the installer')
 
