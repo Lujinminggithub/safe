@@ -1,5 +1,6 @@
 #include "im_shared_cache.h"
 #include "im_hook_protocol.h"
+#include "im_hook_host.h"
 
 #include <windows.h>
 #include <sddl.h>
@@ -151,7 +152,7 @@ bool ParseQuery(const Napi::Object& input,PS_IM_CACHE_QUERY& query){
 PS_IM_CACHE_LOOKUP_RESULT Lookup(const PS_IM_CACHE_QUERY& query){
     if(!gCache||!gCache->IsOpen())return{PsImLookupClosed,0,0};
     if(memcmp(query.nonce,gCache->Header()->nonce,sizeof(query.nonce))||query.sessionId!=gCache->Header()->sessionId)return{PsImLookupInvalid,0,0};
-    bool same=false;for(uint32_t i=0;i<gCache->Header()->capacity;i++){auto source=&gCache->Slots()[i];PS_IM_CACHE_SLOT copy{};bool stable=false;
+    bool same=false;const uint32_t published=static_cast<uint32_t>(gCache->Header()->nextSlot);for(uint32_t offset=0;offset<gCache->Header()->capacity;offset++){const uint32_t i=(published-1-offset)%gCache->Header()->capacity;auto source=&gCache->Slots()[i];PS_IM_CACHE_SLOT copy{};bool stable=false;
       for(int n=0;n<4;n++){LONG64 before=source->sequence;if(before&1)continue;MemoryBarrier();memcpy(&copy,source,sizeof(copy));MemoryBarrier();if(before==source->sequence&&!(source->sequence&1)){stable=true;break;}}
       if(!stable||!copy.occupied||copy.processId!=query.processId||copy.processCreateTimeMs!=query.processCreateTimeMs)continue;
       if(wcscmp(copy.topLevelWindow,query.topLevelWindow)||wcscmp(copy.editorRuntimeId,query.editorRuntimeId))continue;same=true;
@@ -179,4 +180,4 @@ Napi::Value Security(const Napi::CallbackInfo& info){
 }
 }
 
-Napi::Object InitImTextAddon(Napi::Env env,Napi::Object exports){auto cache=Napi::Object::New(env);cache.Set("create",Napi::Function::New(env,Create));cache.Set("publish",Napi::Function::New(env,Publish));cache.Set("lookupForContract",Napi::Function::New(env,LookupContract));cache.Set("remove",Napi::Function::New(env,Remove));cache.Set("close",Napi::Function::New(env,Close));cache.Set("securityForContract",Napi::Function::New(env,Security));exports.Set("cache",cache);return exports;}
+Napi::Object InitImTextAddon(Napi::Env env,Napi::Object exports){auto cache=Napi::Object::New(env);cache.Set("create",Napi::Function::New(env,Create));cache.Set("publish",Napi::Function::New(env,Publish));cache.Set("lookupForContract",Napi::Function::New(env,LookupContract));cache.Set("remove",Napi::Function::New(env,Remove));cache.Set("close",Napi::Function::New(env,Close));cache.Set("securityForContract",Napi::Function::New(env,Security));exports.Set("cache",cache);auto hook=Napi::Object::New(env);InitImTextHookAddon(env,hook);exports.Set("hook",hook);return exports;}

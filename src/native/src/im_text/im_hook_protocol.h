@@ -9,6 +9,11 @@ constexpr size_t PS_IM_TOP_LEVEL_WINDOW_CHARS = 32;
 constexpr size_t PS_IM_EDITOR_RUNTIME_ID_CHARS = 256;
 constexpr size_t PS_IM_CONTENT_SHA256_BYTES = 32;
 constexpr size_t PS_IM_NONCE_BYTES = 16;
+constexpr size_t PS_IM_MAPPING_NAME_CHARS = 260;
+constexpr uint32_t PS_IM_HOOK_MAGIC = 0x4B485350;
+constexpr uint16_t PS_IM_HOOK_VERSION = 1;
+constexpr UINT PS_IM_MSG_CONTENT_CHANGED = WM_APP + 0x511;
+constexpr LPARAM PS_IM_CTRL_ENTER_MARKER = 0x40000000;
 
 enum PS_IM_VERDICT_ACTION : uint32_t { PsImActionAllow = 1, PsImActionAudit = 2, PsImActionBlock = 3 };
 enum PS_IM_LOOKUP_STATE : uint32_t {
@@ -42,5 +47,19 @@ struct PS_IM_CACHE_QUERY {
     uint8_t nonce[PS_IM_NONCE_BYTES];
 };
 struct PS_IM_CACHE_LOOKUP_RESULT { uint32_t state, action, ruleCount; };
+struct PS_IM_HOOK_CONTEXT {
+    uint32_t magic;
+    uint16_t version, structSize;
+    uint32_t sessionId, processId, uiThreadId, policyGeneration;
+    uint64_t processCreateTimeMs, topLevelWindow, editorWindow, sendWindow;
+    uint32_t sendCommandId, reserved;
+    wchar_t verdictMappingName[PS_IM_MAPPING_NAME_CHARS];
+    wchar_t topLevelWindowText[PS_IM_TOP_LEVEL_WINDOW_CHARS];
+    wchar_t editorRuntimeId[PS_IM_EDITOR_RUNTIME_ID_CHARS];
+    uint8_t nonce[PS_IM_NONCE_BYTES];
+    volatile LONG64 contentSequence;
+    uint64_t contentRevision;
+    uint8_t contentSha256[PS_IM_CONTENT_SHA256_BYTES];
+};
 #pragma pack(pop)
 

@@ -46,6 +46,20 @@ export interface NativeAddon {
       remove: (processId: number, processCreateTimeMs: number) => boolean
       close: () => void
     }
+    hook: {
+      install: (input: {
+        hookDllPath: string; mappingName: string; nonce: string; sessionId: number
+        processId: number; processCreateTimeMs: number; uiThreadId: number
+        topLevelWindow: string; editorWindow: string; sendWindow: string
+        editorRuntimeId: string; policyGeneration: number; sendCommandId: number
+      }) => { success: boolean; win32Error: number; hookId?: string }
+      setContext: (hookId: string, input: { contentRevision: number; contentSha256: string }) => boolean
+      remove: (hookId: string) => { success: boolean; win32Error: number }
+      status: () => Array<{
+        hookId: string; processId: number; processCreateTimeMs: number
+        uiThreadId: number; active: boolean
+      }>
+    }
   }
   monitor: {
     getCpuUsage: () => any

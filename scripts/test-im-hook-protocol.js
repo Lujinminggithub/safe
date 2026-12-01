@@ -47,6 +47,9 @@ const query = {
   nowMonotonicMs: 200,
 }
 assert.deepEqual(cache.lookupForContract(query), { state: 'match', action: 'block', ruleCount: 1 })
+assert.equal(cache.publish({ ...verdict, action: 'allow', ruleIds: [], createdAtMonotonicMs: 101 }), true)
+assert.deepEqual(cache.lookupForContract(query), { state: 'match', action: 'allow', ruleCount: 0 })
+assert.equal(cache.publish(verdict), true)
 assert.equal(cache.lookupForContract({ ...query, contentRevision: 2 }).state, 'stale')
 assert.equal(cache.lookupForContract({ ...query, nonce: 'b'.repeat(32) }).state, 'invalid')
 assert.equal(cache.lookupForContract({ ...query, processId: 101 }).state, 'missing')
