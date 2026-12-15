@@ -9,11 +9,12 @@ const output = mkdtempSync(join(tmpdir(), 'ps-im-policy-'))
 
 function identity(revision = 1) {
   return {
-    sessionId: 1,
+    platform: 'windows',
     processId: 100,
-    processCreateTimeMs: 123456,
-    topLevelWindow: '0x1001',
-    editorRuntimeId: 'uia:1.2.3',
+    processInstanceId: 'created:123456',
+    targetId: 'target:100',
+    surfaceId: 'surface:1001',
+    editorId: 'editor:1002',
     contentRevision: revision,
   }
 }
