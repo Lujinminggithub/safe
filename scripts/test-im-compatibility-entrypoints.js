@@ -20,6 +20,10 @@ try {
   assert.equal(typeof policy.evaluateImText, 'function')
   assert.equal(typeof agent.ImTextAgent, 'function')
   assert.equal(typeof agent.evaluateImText, 'function')
+  assert.equal(protocol.parseImTextVerdict({ schemaVersion: 1, platform: 'windows', processId: 1,
+    processInstanceId: 'created:1', targetId: 'target:1', surfaceId: 'surface:1', editorId: 'editor:1',
+    contentRevision: 1, contentSha256: 'a'.repeat(64), policyGeneration: 1, action: 'block',
+    ruleIds: ['regex:1'], createdAtMonotonicMs: 1, expiresAtMonotonicMs: 1001 }).targetId, 'target:1')
   const result = policy.evaluateImText({ text: 'secret', policyGeneration: 1,
     policy: { schemaVersion: 1, enabled: true, failureMode: 'audit', keywords: ['secret'], regexPatterns: [],
       dictionaries: [], labels: [], maximumCharacters: 100, verdictTtlMs: 1000 },

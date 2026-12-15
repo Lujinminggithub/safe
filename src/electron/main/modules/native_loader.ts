@@ -9,6 +9,7 @@ import { join } from 'path'
 import { existsSync } from 'fs'
 import { isPackagedRuntime, runtimeResourcesPath } from './runtime'
 import type { EdrLocalSensorSnapshot } from './edr_local_sensors'
+import type { WindowsImTextNativeApi } from '../im_text/platform/windows/native_contract'
 
 // 原生插件的导出接口
 export interface NativeAddon {
@@ -37,41 +38,7 @@ export interface NativeAddon {
       rejectUnauthorized: true
     }) => Promise<{ statusCode: number; headers: Record<string, string>; body: Buffer }>
   }
-  im_text?: {
-    cache: {
-      create: (input: { sessionId: number; userSid: string; capacity: number }) => {
-        mappingName: string; nonce: string
-      }
-      publish: (verdict: import('./im_text_protocol').ImTextVerdict) => boolean
-      remove: (processId: number, processCreateTimeMs: number) => boolean
-      close: () => void
-    }
-    hook: {
-      install: (input: {
-        hookDllPath: string; mappingName: string; nonce: string; sessionId: number
-        processId: number; processCreateTimeMs: number; uiThreadId: number
-        topLevelWindow: string; editorWindow: string; sendWindow: string
-        editorRuntimeId: string; policyGeneration: number; sendCommandId: number
-      }) => { success: boolean; win32Error: number; hookId?: string }
-      setContext: (hookId: string, input: {
-        contentRevision: number; contentSha256: string; policyGeneration?: number
-      }) => boolean
-      remove: (hookId: string) => { success: boolean; win32Error: number }
-      status: () => Array<{
-        hookId: string; processId: number; processCreateTimeMs: number
-        uiThreadId: number; active: boolean
-      }>
-    }
-    uia: {
-      discover: (input: {
-        processId: number; processCreateTimeMs: number
-        descriptor: { topLevelWindow: string; editorWindow: string; sendWindow: string }
-      }) => any
-      snapshot: (editor: any) => { state: 'active' | 'unsupported'; text?: string; runtimeId?: string; errorCode?: string }
-      watch: (editor: any, callback: (event: { event: 'valueChanged' }) => void) => string | null
-      unwatch: (watchId: string) => boolean
-    }
-  }
+  im_text?: WindowsImTextNativeApi
   monitor: {
     getCpuUsage: () => any
     getMemoryInfo: () => any
