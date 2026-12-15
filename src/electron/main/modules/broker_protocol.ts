@@ -59,6 +59,7 @@ export type BrokerMethod =
   | 'im.text.audit'
   | 'im.text.health'
   | 'im.text.shutdown'
+  | 'im.text.status'
   | 'maintenance.uninstall.redeem'
   | 'maintenance.uninstall.verifyOffline'
   | 'maintenance.uninstall.consume'

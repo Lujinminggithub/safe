@@ -887,6 +887,7 @@ async function dispatch(request: BrokerRequest): Promise<any> {
   if (brokerRuntimeInitializationState !== 'ready' &&
       !['agent.summary', 'agent.events', 'malware.scan.tasks', 'malware.scan.findings', 'service.shutdown',
         'im.text.bootstrap', 'im.text.policy', 'im.text.audit', 'im.text.health', 'im.text.shutdown',
+        'im.text.status',
         'maintenance.uninstall.redeem', 'maintenance.uninstall.verifyOffline',
         'maintenance.uninstall.consume', 'maintenance.upgrade.verify', 'maintenance.upgrade.consume'].includes(request.method)) {
     throw new Error(brokerRuntimeInitializationState === 'degraded'
@@ -900,6 +901,10 @@ async function dispatch(request: BrokerRequest): Promise<any> {
     case 'im.text.health':
     case 'im.text.shutdown':
       return handleImTextBrokerRequest(request, getPersistedPolicy().policyGeneration, getPersistedPolicy())
+    case 'im.text.status':
+      return { ...getImTextBrokerStatus(), supervisor: imSessionSupervisor?.snapshot() || {
+        state: 'unsupported', sessionId: 0, processId: 0, restartCount: 0, errorCode: 'IM_AGENT_NOT_STARTED',
+      } }
     case 'maintenance.uninstall.redeem': {
       if (!request.params || Object.keys(request.params).some((key) => key !== 'code') ||
           typeof request.params.code !== 'string' || !/^\d{8}$/u.test(request.params.code)) {

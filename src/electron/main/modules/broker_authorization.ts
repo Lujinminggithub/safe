@@ -11,6 +11,7 @@ const READONLY_METHODS = new Set([
   'agent.summary', 'agent.events', 'agent.computerInfo', 'malware.status', 'malware.scan.tasks',
   'malware.scan.findings', 'malware.quarantine.list', 'web.reputation.status',
   'community.rules.status',
+  'im.text.status',
   'cleanup.scan',
 ]);
 const USER_SCAN_METHODS = new Set([

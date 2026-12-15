@@ -26,6 +26,10 @@ const api = {
     cancelCleanup: (operationId: string) => ipcRenderer.invoke('cleanup:cancel', operationId),
   },
 
+  dlp: {
+    getImTextStatus: () => ipcRenderer.invoke('dlp:get-im-text-status'),
+  },
+
   security: {
     onAlert: (callback: (alert: UserSecurityAlert) => void) => {
       const listener = (_event: Electron.IpcRendererEvent, data: UserSecurityAlert) => callback(data)
