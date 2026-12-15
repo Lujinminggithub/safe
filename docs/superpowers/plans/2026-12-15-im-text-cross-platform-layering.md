@@ -38,8 +38,10 @@
 **Interfaces:**
 - Produces `ImPlatform = 'windows' | 'linux' | 'macos'`.
 - Produces `ImArchitecture = 'x86' | 'x64' | 'arm64'`.
-- Produces opaque `ImTargetIdentity`, `ImEditorIdentity`, `ImTextVerdict`, `ImAdapterHealth`, and policy types.
-- Preserves `parseImApplicationDescriptor`, `parseImTextPolicy`, `parseImTextVerdict`, `parseImAdapterHealth`, `normalizeImText`, `sha256ImText`, `compileImTextPolicy`, and `evaluateImText` through compatibility re-exports.
+- Produces opaque `ImTargetIdentity`, `ImEditorIdentity`, `ImTextVerdict`, `ImAdapterHealth`, `ImApplicationProfile`, and policy types.
+- Produces the platform-neutral `parseImApplicationProfile` parser.
+- Preserves the legacy Windows-shaped `parseImApplicationDescriptor` temporarily in `modules/im_text_protocol.ts` so Task 1 remains independently compilable. Task 3 moves that parser into the Windows adapter and removes it from the compatibility module.
+- Preserves `parseImTextPolicy`, `parseImTextVerdict`, `parseImAdapterHealth`, `normalizeImText`, `sha256ImText`, `compileImTextPolicy`, and `evaluateImText` through compatibility re-exports.
 
 - [ ] **Step 1: Write the failing domain-boundary test**
 
@@ -50,7 +52,7 @@ const types = bundle('src/electron/main/im_text/domain/types.ts')
 const protocol = bundle('src/electron/main/im_text/domain/protocol.ts')
 const policy = bundle('src/electron/main/im_text/domain/policy.ts')
 
-assert.equal(protocol.parseImApplicationDescriptor({
+assert.equal(protocol.parseImApplicationProfile({
   schemaVersion: 1,
   adapterId: 'test-chat',
   platforms: ['windows', 'linux', 'macos'],
@@ -89,19 +91,13 @@ export interface ImTargetIdentity {
 }
 ```
 
-Move validation and evaluation code without changing matching behavior. Replace old module bodies with:
-
-```ts
-export * from '../im_text/domain/protocol'
-```
-
-and:
+Move platform-neutral validation and evaluation code without changing matching behavior. Keep only the legacy Windows application-descriptor type/parser in `modules/im_text_protocol.ts`; make it import and re-export the new domain types. Replace `modules/im_text_policy.ts` with:
 
 ```ts
 export * from '../im_text/domain/policy'
 ```
 
-Keep platform-specific selector details out of the common descriptor. Common descriptors contain platform, process, architecture, and required capabilities; the Windows selector extension is introduced in Task 3.
+Keep platform-specific selector details out of `ImApplicationProfile`. Common profiles contain platform, process, architecture, and required capabilities; the Windows selector extension and final compatibility re-export are introduced in Task 3.
 
 - [ ] **Step 4: Run domain and compatibility tests**
 
