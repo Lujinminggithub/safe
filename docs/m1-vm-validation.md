@@ -34,3 +34,17 @@
 ```
 
 任何蓝屏必须保存完整 dump、测试步骤、策略 generation、broker 日志和驱动哈希。
+# Windows IM Text DLP Validation
+
+1. Build the native addon, Broker, x86/x64 Hook DLLs, and Electron application from the same commit.
+2. Provide the approved offline-uninstall public-key bundle and signed driver inputs; run the full Electron build.
+3. Verify `resources/im-hook/x86/PersonalSaferImHook.dll`, `resources/im-hook/x64/PersonalSaferImHook.dll`, and `resources/im-runtime/manifest.json` exist and match the manifest SHA-256 values.
+4. Configure managed policy `applicationControl.imProcessNames` and `imTrustedPublishers` for the test application, with `fileContentInspection.enabled=true` and a unique sensitive test expression.
+5. Confirm Broker health reports one active IM supervisor for the interactive session and no raw token, mapping name, window handle, or compose text.
+6. Validate public text sends once; sensitive text via Enter and Send button remains in the editor and is not delivered; Ctrl+Enter inserts a newline.
+7. Validate Chinese IME committed sensitive text is blocked after composition commit.
+8. Change policy generation and confirm the Agent applies it without duplicate Hooks or restart.
+9. Terminate the Agent and verify bounded 1/2/5/10/30-second restart behavior and degraded health during backoff.
+10. Enter maintenance, upgrade, uninstall, and logout flows; require zero active Hooks, revoked session authentication, deleted bootstrap file, and no restart during maintenance.
+11. Recursively scan logs, audit exports, crash reports, and validation evidence for the sensitive test literal; require zero matches.
+
