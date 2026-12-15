@@ -58,6 +58,7 @@ import {
 import { UninstallReplayStore } from './uninstall_replay_store'
 import { loadTrustedUpgradeKeys, UpgradeAuthorizationVerifier } from './upgrade_authorization'
 import type { ManagedPolicyRuntimeProjection } from './managed_policy_runtime'
+import { handleImTextBrokerRequest } from './im_text_broker'
 import {
   getPolicySourceStatus,
   refreshPolicySource,
@@ -881,6 +882,7 @@ async function dispatch(request: BrokerRequest): Promise<any> {
   if (request.version !== BROKER_PROTOCOL_VERSION) throw new Error('BROKER_PROTOCOL_MISMATCH')
   if (brokerRuntimeInitializationState !== 'ready' &&
       !['agent.summary', 'agent.events', 'malware.scan.tasks', 'malware.scan.findings', 'service.shutdown',
+        'im.text.bootstrap', 'im.text.policy', 'im.text.audit', 'im.text.health', 'im.text.shutdown',
         'maintenance.uninstall.redeem', 'maintenance.uninstall.verifyOffline',
         'maintenance.uninstall.consume', 'maintenance.upgrade.verify', 'maintenance.upgrade.consume'].includes(request.method)) {
     throw new Error(brokerRuntimeInitializationState === 'degraded'
@@ -888,6 +890,12 @@ async function dispatch(request: BrokerRequest): Promise<any> {
       : 'BROKER_RUNTIME_INITIALIZING')
   }
   switch (request.method) {
+    case 'im.text.bootstrap':
+    case 'im.text.policy':
+    case 'im.text.audit':
+    case 'im.text.health':
+    case 'im.text.shutdown':
+      return handleImTextBrokerRequest(request, getPersistedPolicy().policyGeneration)
     case 'maintenance.uninstall.redeem': {
       if (!request.params || Object.keys(request.params).some((key) => key !== 'code') ||
           typeof request.params.code !== 'string' || !/^\d{8}$/u.test(request.params.code)) {

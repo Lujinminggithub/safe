@@ -2,13 +2,15 @@ export const BROKER_PIPE_PATH = process.env.PS_BROKER_PIPE_PATH || '\\\\.\\pipe\
 export const BROKER_PROTOCOL_VERSION = 1
 export const BROKER_REQUEST_TIMEOUT_MS = 10_000
 
-export type BrokerRole = 'ui_readonly' | 'service_internal' | 'maintenance_host'
+export type BrokerRole = 'ui_readonly' | 'service_internal' | 'maintenance_host' | 'im_session_agent'
 
 export interface BrokerRequestAuth {
-  role: 'service_internal' | 'maintenance_host'
+  role: 'service_internal' | 'maintenance_host' | 'im_session_agent'
   timestampMs: number
   nonce: string
   signature: string
+  sessionId?: number
+  userSid?: string
 }
 
 export type BrokerMethod =
@@ -52,6 +54,11 @@ export type BrokerMethod =
   | 'web.reputation.update'
   | 'community.rules.status'
   | 'community.rules.activate'
+  | 'im.text.bootstrap'
+  | 'im.text.policy'
+  | 'im.text.audit'
+  | 'im.text.health'
+  | 'im.text.shutdown'
   | 'maintenance.uninstall.redeem'
   | 'maintenance.uninstall.verifyOffline'
   | 'maintenance.uninstall.consume'
