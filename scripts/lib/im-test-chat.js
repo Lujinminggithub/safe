@@ -18,12 +18,12 @@ async function waitFor(read, predicate, timeoutMs = 5000) {
   throw lastError || new Error('IM_TEST_CHAT_TIMEOUT')
 }
 
-async function startImTestChat({ executable, addon }) {
+async function startImTestChat({ executable, addon, visible = false }) {
   const contractFile = join(tmpdir(), `personal-safer-im-chat-${process.pid}-${Date.now()}.json`)
   const commandFile = `${contractFile}.command`
   rmSync(contractFile, { force: true })
   rmSync(commandFile, { force: true })
-  const child = spawn(executable, [`--contract-file=${contractFile}`, `--command-file=${commandFile}`], { windowsHide: true, stdio: 'ignore' })
+  const child = spawn(executable, [`--contract-file=${contractFile}`, `--command-file=${commandFile}`], { windowsHide: !visible, stdio: 'ignore' })
   const contract = await waitFor(
     () => JSON.parse(readFileSync(contractFile, 'utf8')),
     value => value.schemaVersion === 1 && value.processId === child.pid,

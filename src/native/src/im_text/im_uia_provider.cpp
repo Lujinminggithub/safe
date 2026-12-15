@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -95,6 +96,71 @@ bool ValidateWindow(HWND window, DWORD processId) {
 
 Napi::Object Unsupported(Napi::Env env, const char* errorCode) {
     auto result = Napi::Object::New(env); result.Set("state", "unsupported"); result.Set("errorCode", errorCode); return result;
+}
+
+struct WindowCandidate {
+    DWORD processId = 0;
+    DWORD threadId = 0;
+    HWND top = nullptr;
+    HWND editor = nullptr;
+    HWND send = nullptr;
+    int sendCommandId = 0;
+    std::wstring className;
+    std::wstring title;
+};
+
+BOOL CALLBACK FindCandidateChild(HWND window, LPARAM parameter) {
+    auto candidate = reinterpret_cast<WindowCandidate*>(parameter);
+    wchar_t className[64]{};
+    if (!GetClassNameW(window, className, static_cast<int>(sizeof(className) / sizeof(className[0])))) return TRUE;
+    if (!candidate->editor && _wcsicmp(className, L"Edit") == 0) candidate->editor = window;
+    if (!candidate->send && _wcsicmp(className, L"Button") == 0) {
+        candidate->send = window;
+        candidate->sendCommandId = GetDlgCtrlID(window);
+    }
+    return candidate->editor && candidate->send ? FALSE : TRUE;
+}
+
+BOOL CALLBACK FindCandidates(HWND window, LPARAM parameter) {
+    auto candidates = reinterpret_cast<std::vector<WindowCandidate>*>(parameter);
+    if (!IsWindowVisible(window) || GetWindow(window, GW_OWNER) != nullptr || candidates->size() >= 512) return TRUE;
+    WindowCandidate candidate{};
+    candidate.threadId = GetWindowThreadProcessId(window, &candidate.processId);
+    if (!candidate.processId || !candidate.threadId) return TRUE;
+    candidate.top = window;
+    EnumChildWindows(window, FindCandidateChild, reinterpret_cast<LPARAM>(&candidate));
+    if (!candidate.editor || !candidate.send || candidate.sendCommandId <= 0) return TRUE;
+    wchar_t className[256]{};
+    wchar_t title[512]{};
+    GetClassNameW(window, className, static_cast<int>(sizeof(className) / sizeof(className[0])));
+    GetWindowTextW(window, title, static_cast<int>(sizeof(title) / sizeof(title[0])));
+    candidate.className = className;
+    candidate.title = title;
+    candidates->push_back(std::move(candidate));
+    return TRUE;
+}
+
+Napi::Value EnumerateCandidates(const Napi::CallbackInfo& info) {
+    const auto env = info.Env();
+    std::vector<WindowCandidate> candidates;
+    EnumWindows(FindCandidates, reinterpret_cast<LPARAM>(&candidates));
+    auto result = Napi::Array::New(env, candidates.size());
+    for (uint32_t index = 0; index < candidates.size(); ++index) {
+        const auto& candidate = candidates[index];
+        auto item = Napi::Object::New(env);
+        item.Set("processId", candidate.processId);
+        item.Set("uiThreadId", candidate.threadId);
+        item.Set("topLevelWindow", HandleText(candidate.top));
+        item.Set("editorWindow", HandleText(candidate.editor));
+        item.Set("sendWindow", HandleText(candidate.send));
+        item.Set("sendCommandId", candidate.sendCommandId);
+        item.Set("className", Napi::String::New(env,
+            reinterpret_cast<const char16_t*>(candidate.className.data()), candidate.className.size()));
+        item.Set("title", Napi::String::New(env,
+            reinterpret_cast<const char16_t*>(candidate.title.data()), candidate.title.size()));
+        result.Set(index, item);
+    }
+    return result;
 }
 
 bool InspectEditor(HWND editor, bool& isPassword, bool& hasValuePattern) {
@@ -267,6 +333,7 @@ Napi::Value Unwatch(const Napi::CallbackInfo& info) {
 }
 
 Napi::Object InitImTextUiaAddon(Napi::Env env, Napi::Object exports) {
+    exports.Set("enumerateCandidates", Napi::Function::New(env, EnumerateCandidates));
     exports.Set("discover", Napi::Function::New(env, Discover));
     exports.Set("snapshot", Napi::Function::New(env, Snapshot));
     exports.Set("watch", Napi::Function::New(env, Watch));

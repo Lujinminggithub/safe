@@ -14,6 +14,8 @@ export interface WindowsImTextNativeApi {
     close(): void
   }
   uia: {
+    enumerateCandidates(): Array<{ processId: number; uiThreadId: number; topLevelWindow: string
+      editorWindow: string; sendWindow: string; sendCommandId: number; className: string; title: string }>
     discover(input: { processId: number; processCreateTimeMs: number; descriptor: {
       topLevelWindow: string; editorWindow: string; sendWindow: string
     } }): { state: string; editor?: WindowsNativeEditor; errorCode?: string }

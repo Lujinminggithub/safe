@@ -32,6 +32,24 @@ std::wstring QueryImagePath(HANDLE process) {
     return std::wstring(buffer.data(), length);
 }
 
+std::string ProcessArchitecture(HANDLE process) {
+    using IsWow64Process2Fn = BOOL(WINAPI*)(HANDLE, USHORT*, USHORT*);
+    const HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
+    const auto query = kernel ? reinterpret_cast<IsWow64Process2Fn>(GetProcAddress(kernel, "IsWow64Process2")) : nullptr;
+    if (query) {
+        USHORT processMachine = IMAGE_FILE_MACHINE_UNKNOWN;
+        USHORT nativeMachine = IMAGE_FILE_MACHINE_UNKNOWN;
+        if (query(process, &processMachine, &nativeMachine)) {
+            const USHORT machine = processMachine == IMAGE_FILE_MACHINE_UNKNOWN ? nativeMachine : processMachine;
+            if (machine == IMAGE_FILE_MACHINE_I386) return "x86";
+            if (machine == IMAGE_FILE_MACHINE_AMD64) return "x64";
+            if (machine == IMAGE_FILE_MACHINE_ARM64) return "arm64";
+        }
+    }
+    BOOL wow64 = FALSE;
+    return IsWow64Process(process, &wow64) && wow64 ? "x86" : "x64";
+}
+
 double ProcessCreateTimeMs(HANDLE process) {
     FILETIME createTime = {}, exitTime = {}, kernelTime = {}, userTime = {};
     if (!GetProcessTimes(process, &createTime, &exitTime, &kernelTime, &userTime)) return 0;
@@ -203,6 +221,7 @@ Napi::Value ResolveProcessIdentity(const Napi::CallbackInfo& info) {
 
     output.Set("available", true);
     output.Set("imagePath", WideString(env, imagePath));
+    output.Set("architecture", Napi::String::New(env, ProcessArchitecture(process)));
     DWORD sessionId = 0;
     if (ProcessIdToSessionId(processId, &sessionId)) output.Set("sessionId", sessionId);
 
