@@ -12,6 +12,7 @@
 #include "broker/cleanup_roots.h"
 #include "broker/device_identity.h"
 #include "broker/management_transport.h"
+#include "im_text/im_shared_cache.h"
 
 static Napi::Value DebugLog(const Napi::CallbackInfo& info) {
     Napi::Env env = info.Env();
@@ -252,6 +253,9 @@ Napi::Object Init(Napi::Env env, Napi::Object exports) {
     Napi::Object managementTransport = Napi::Object::New(env);
     InitManagementTransportAddon(env, managementTransport);
     exports.Set("management_transport", managementTransport);
+    Napi::Object imText = Napi::Object::New(env);
+    InitImTextAddon(env, imText);
+    exports.Set("im_text", imText);
 
     return exports;
 }

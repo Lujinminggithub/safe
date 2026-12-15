@@ -13,6 +13,7 @@ export default defineConfig({
         entry: {
           index: '../main/index.ts',
           broker_entry: '../main/broker_entry.ts',
+          im_agent_entry: '../main/im_agent_entry.ts',
           content_scan_worker: '../main/workers/content_scan_worker.ts',
           pdf_worker: '../node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs',
         },
