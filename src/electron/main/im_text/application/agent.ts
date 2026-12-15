@@ -34,6 +34,9 @@ export interface ImTextAgentDependencies {
     error(code: string, fields?: Record<string, string | number | boolean>): void
   }
   nowIso(): string
+  audit?(event: { adapterId: string; processId: number; processInstanceId: string
+    action: 'allow' | 'audit' | 'block'; contentSha256: string; ruleIds: string[]
+    policyGeneration: number; occurredAt: string }): void | Promise<void>
 }
 
 interface ActiveTarget {
@@ -229,6 +232,12 @@ export class ImTextAgent {
       this.dependencies.logger.info('IM_VERDICT_PUBLISHED', { processId: state.target.identity.processId,
         policyGeneration: verdict.policyGeneration, action: verdict.action, ruleCount: verdict.ruleIds.length,
         contentRevision: verdict.contentRevision })
+      try {
+        await this.dependencies.audit?.({ adapterId: state.target.adapterId,
+          processId: verdict.processId, processInstanceId: verdict.processInstanceId, action: verdict.action,
+          contentSha256: verdict.contentSha256, ruleIds: [...verdict.ruleIds],
+          policyGeneration: verdict.policyGeneration, occurredAt: this.dependencies.nowIso() })
+      } catch { this.dependencies.logger.error('IM_AUDIT_DELIVERY_FAILED', { processId: verdict.processId }) }
     } catch {
       this.recordHealth(state.target, 'degraded', 'IM_EVALUATION_FAILED')
       this.dependencies.logger.error('IM_EVALUATION_FAILED', { processId: state.target.identity.processId })

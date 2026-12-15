@@ -35,6 +35,7 @@ export interface ImTextAgentRuntime {
   stop(): Promise<void>
   status(): ReturnType<ImTextAgent['status']>
   platformHealth(): ReturnType<ImPlatformAdapter['health']>
+  updatePolicy(input: { policy: ImTextPolicy; policyGeneration: number }): void
 }
 
 function exact(value: Record<string, unknown>, fields: string[]): boolean {
@@ -73,8 +74,8 @@ export function createImTextAgentRuntime(bootstrap: ImAgentBootstrap, configurat
     policyGeneration: bootstrap.policyGeneration, policy: configuration.policy, profiles: configuration.profiles,
     debounceMs: configuration.debounceMs, maxTargets: configuration.maxTargets }, {
     adapter, monotonicMs: dependencies.monotonicMs, schedule: dependencies.schedule,
-    logger: dependencies.logger, nowIso: dependencies.nowIso,
+    logger: dependencies.logger, nowIso: dependencies.nowIso, audit: dependencies.audit,
   })
   return { start: () => agent.start(), stop: () => agent.stop(), status: () => agent.status(),
-    platformHealth: () => adapter.health() }
+    platformHealth: () => adapter.health(), updatePolicy: input => agent.updatePolicy(input) }
 }

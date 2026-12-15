@@ -85,6 +85,17 @@ interface ProductAppInfo {
   readonly arch: string
 }
 
+interface ImTextStatusView {
+  readonly sessions: ReadonlyArray<{ readonly sessionId: number; readonly adapters: ReadonlyArray<{
+    readonly adapterId: string; readonly state: 'active' | 'audit_only' | 'unsupported' | 'degraded' | 'disabled'
+    readonly architecture: 'x86' | 'x64' | 'arm64'; readonly policyGeneration: number
+    readonly lastProbeAt: string; readonly lastErrorCode: string | null
+  }> }>
+  readonly auditCount: number
+  readonly supervisor: { readonly state: 'active' | 'degraded' | 'unsupported' | 'maintenance'
+    readonly sessionId: number; readonly processId: number; readonly restartCount: number; readonly errorCode: string | null }
+}
+
 type CleanupRuleId = 'user-temp' | 'windows-temp' | 'go-build' | 'npm-cache' | 'vscode-cache'
 
 interface CleanupRuleSummary {
@@ -140,6 +151,7 @@ declare global {
       security: {
         onAlert: (callback: (alert: UserSecurityAlert) => void) => () => void
       }
+      dlp: { getImTextStatus: () => Promise<ImTextStatusView> }
       app: {
         getInfo: () => Promise<ProductAppInfo>
         closeWindow: () => void

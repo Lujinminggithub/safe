@@ -11,9 +11,10 @@ assert.equal(typeof addon.im_text.uia.discover, 'function')
 assert.equal(typeof addon.im_text.uia.snapshot, 'function')
 assert.equal(typeof addon.im_text.uia.watch, 'function')
 assert.equal(typeof addon.im_text.uia.unwatch, 'function')
+assert.equal(typeof addon.im_text.uia.enumerateCandidates, 'function')
 
 async function main() {
-  const chat = await startImTestChat({ executable: chatExe, addon })
+  const chat = await startImTestChat({ executable: chatExe, addon, visible: true })
   let activeWatchId
   try {
     const descriptor = {
@@ -21,6 +22,11 @@ async function main() {
       editorWindow: chat.editorWindow,
       sendWindow: chat.sendWindow,
     }
+    const candidate = addon.im_text.uia.enumerateCandidates().find(item => item.processId === chat.processId)
+    assert(candidate, 'synthetic chat candidate was not enumerated')
+    assert.equal(candidate.topLevelWindow, chat.topLevelWindow)
+    assert.equal(candidate.editorWindow, chat.editorWindow)
+    assert.equal(candidate.sendWindow, chat.sendWindow)
     const probeInput = {
       processId: chat.processId,
       processCreateTimeMs: chat.processCreateTimeMs,

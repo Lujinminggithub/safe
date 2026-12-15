@@ -32,6 +32,18 @@ if (fs.existsSync(brokerSrc)) {
   console.warn('[copy-native] SYSTEM broker service host not found:', brokerSrc)
 }
 
+// ---- IM text interception runtime ----
+const productRoot = path.join(__dirname, '..', '..', '..')
+const imSourceRoot = path.join(productRoot, 'build', 'im-hook')
+const imStageRoot = path.join(__dirname, '..', 'im-package-source', 'im-hook')
+for (const architecture of ['x86', 'x64']) {
+  const source = path.join(imSourceRoot, architecture, 'Release', 'PersonalSaferImHook.dll')
+  if (!fs.existsSync(source)) throw new Error(`[copy-native] IM Hook missing: ${source}`)
+  const destination = path.join(imStageRoot, architecture, 'PersonalSaferImHook.dll')
+  fs.mkdirSync(path.dirname(destination), { recursive: true })
+  fs.copyFileSync(source, destination)
+}
+
 const canonicalDriverDir = path.join(__dirname, '..', '..', '..', 'build', 'kernel', 'x64', 'Release')
 const legacyDriverDir = path.join(__dirname, '..', '..', 'kernel', 'x64', 'Release')
 const driverSrcDir = fs.existsSync(path.join(canonicalDriverDir, 'PersonalSafer.sys'))

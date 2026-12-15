@@ -237,6 +237,7 @@ export function registerHandlers(): void {
       localProxyRunning: !!getLocalProxyStatus().running,
     }
   })
+  ipcMain.handle('dlp:get-im-text-status', () => requestBroker('im.text.status'))
 
   ipcMain.handle('dlp:load-driver', async () => {
     try {

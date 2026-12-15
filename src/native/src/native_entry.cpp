@@ -5,6 +5,7 @@
 
 #include <napi.h>
 #include <windows.h>
+#include <wtsapi32.h>
 #include <vector>
 #include <string>
 
@@ -72,6 +73,42 @@ static Napi::Value RemoveClientAutostartBinding(const Napi::CallbackInfo& info) 
     Napi::Object result = Napi::Object::New(env);
     result.Set("success", Napi::Boolean::New(env, status == ERROR_SUCCESS));
     result.Set("win32Error", Napi::Number::New(env, status));
+    return result;
+}
+
+static Napi::Value ActiveClientSessionBinding(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    std::wstring userSid;
+    const DWORD status = ResolveActiveConsoleUserSid(userSid);
+    Napi::Object result = Napi::Object::New(env);
+    result.Set("success", Napi::Boolean::New(env, status == ERROR_SUCCESS));
+    result.Set("win32Error", Napi::Number::New(env, status));
+    if (status == ERROR_SUCCESS) {
+        result.Set("sessionId", Napi::Number::New(env, WTSGetActiveConsoleSessionId()));
+        result.Set("userSid", NativeUtf16String(env, userSid));
+    }
+    return result;
+}
+
+static Napi::Value LaunchClientSessionBinding(const Napi::CallbackInfo& info) {
+    Napi::Env env = info.Env();
+    if (info.Length() != 1 || !info[0].IsObject()) {
+        Napi::TypeError::New(env, "CLIENT_SESSION_LAUNCH_INVALID").ThrowAsJavaScriptException();
+        return env.Undefined();
+    }
+    Napi::Object input = info[0].As<Napi::Object>();
+    if (!input.Get("executablePath").IsString() || !input.Get("arguments").IsString() ||
+        !input.Get("checkExisting").IsBoolean()) {
+        Napi::TypeError::New(env, "CLIENT_SESSION_LAUNCH_INVALID").ThrowAsJavaScriptException();
+        return env.Undefined();
+    }
+    DWORD processId = 0;
+    const DWORD status = LaunchClientInActiveSession(WideString(input.Get("executablePath")),
+        WideString(input.Get("arguments")), input.Get("checkExisting").As<Napi::Boolean>().Value(), &processId);
+    Napi::Object result = Napi::Object::New(env);
+    result.Set("success", Napi::Boolean::New(env, status == ERROR_SUCCESS || status == ERROR_ALREADY_EXISTS));
+    result.Set("win32Error", Napi::Number::New(env, status));
+    result.Set("processId", Napi::Number::New(env, processId));
     return result;
 }
 
@@ -243,6 +280,8 @@ Napi::Object Init(Napi::Env env, Napi::Object exports) {
     Napi::Object clientAutostart = Napi::Object::New(env);
     clientAutostart.Set("register", Napi::Function::New(env, RegisterClientAutostartBinding));
     clientAutostart.Set("remove", Napi::Function::New(env, RemoveClientAutostartBinding));
+    clientAutostart.Set("activeSession", Napi::Function::New(env, ActiveClientSessionBinding));
+    clientAutostart.Set("launch", Napi::Function::New(env, LaunchClientSessionBinding));
     exports.Set("client_autostart", clientAutostart);
     Napi::Object diskCleanup = Napi::Object::New(env);
     diskCleanup.Set("resolveActiveUserRoots", Napi::Function::New(env, ResolveActiveUserRootsBinding));

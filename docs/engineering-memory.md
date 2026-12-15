@@ -132,6 +132,9 @@ Updated: 2026-07-16
 
 ## Remaining issues
 
+- Windows IM text DLP now has authenticated per-session Broker methods, managed-policy projection, trusted process/window discovery, SYSTEM-supervised active-session Agent launch through an ACL-protected one-time bootstrap file, bounded restart backoff, redacted audit/health reporting, x86/x64 Hook packaging with SHA-256 manifest, and maintenance pause/resume ordering. Real application enablement remains policy-driven: no unverified WeChat/QQ selector is built in. Final installer staging requires the approved offline-uninstall public-key bundle and signed driver environment; the local closeout run stopped at `PS_OFFLINE_UNINSTALL_PUBLIC_KEYS_PATH_REQUIRED` rather than bypassing that release gate.
+  Files: `src/electron/main/im_text`, `src/electron/main/modules/im_session_supervisor.ts`, `src/electron/main/modules/im_text_broker.ts`, `src/native/src/im_text`, `src/electron/scripts/im-packaging.js`
+
 - IM text DLP now has an explicit cross-platform layering contract: pure policy/protocol code lives in `im_text/domain`, lifecycle orchestration consumes platform-neutral ports in `im_text/application`, and Win32/UIA/Hook/cache details are isolated in `im_text/platform/windows`. Linux and macOS intentionally report unsupported until real adapters exist. Windows production discovery, Broker supervision/policy/audit wiring, packaging, self-protection lifecycle, real-IM validation, and status UI remain a separate closeout review after the layering branch is merged.
   Files: `src/electron/main/im_text`, `docs/engineering/im-text-platform-boundaries.md`
 
