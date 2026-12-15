@@ -52,7 +52,8 @@ export class WindowsPollingTargetDiscovery implements WindowsTargetDiscoverySour
         const imageName = win32.basename(identity.imagePath)
         const profile = this.options.profiles.find(item => includesIgnoreCase(item.processNames, imageName) &&
           includesIgnoreCase(item.publishers, identity.publisher || '') && item.architectures.includes(identity.architecture as any) &&
-          includesIgnoreCase(item.topLevelClasses, candidate.className) && titleMatches(item.titlePatterns, candidate.title))
+          (item.topLevelClasses.length === 0 || includesIgnoreCase(item.topLevelClasses, candidate.className)) &&
+          titleMatches(item.titlePatterns, candidate.title))
         if (!profile) continue
         seenProcesses.add(candidate.processId)
         const key = `${candidate.processId}:${identity.createTimeMs}`

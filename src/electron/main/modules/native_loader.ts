@@ -17,6 +17,10 @@ export interface NativeAddon {
   client_autostart?: {
     register: (input: { executablePath: string; arguments: string }) => { success: boolean; win32Error: number }
     remove: () => { success: boolean; win32Error: number }
+    activeSession: () => { success: boolean; win32Error: number; sessionId?: number; userSid?: string }
+    launch: (input: { executablePath: string; arguments: string; checkExisting: boolean }) => {
+      success: boolean; win32Error: number; processId: number
+    }
   }
   disk_cleanup?: {
     resolveActiveUserRoots: () => { localAppData: string; roamingAppData: string; windowsDirectory: string }

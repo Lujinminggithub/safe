@@ -7,20 +7,24 @@ import {
   type BrokerRequest,
   type BrokerResponse,
 } from './broker_protocol'
-import { createBrokerRequestAuth, loadBrokerAuthToken } from './broker_authorization'
+import { createBrokerRequestAuth, createImSessionAgentRequestAuth, loadBrokerAuthToken } from './broker_authorization'
 
 let nextRequestId = 1
 
-export function requestBroker(
+function requestBrokerInternal(
   method: BrokerMethod,
   params?: any,
   timeoutMs = BROKER_REQUEST_TIMEOUT_MS,
+  authFactory?: (request: BrokerRequest) => BrokerRequest['auth'],
 ): Promise<any> {
   return new Promise((resolve, reject) => {
     const id = `${process.pid}-${Date.now()}-${nextRequestId++}`
     const request: BrokerRequest = { version: BROKER_PROTOCOL_VERSION, id, method, params }
-    const authToken = loadBrokerAuthToken()
-    if (authToken) request.auth = createBrokerRequestAuth(request, authToken)
+    if (authFactory) request.auth = authFactory(request)
+    else {
+      const authToken = loadBrokerAuthToken()
+      if (authToken) request.auth = createBrokerRequestAuth(request, authToken)
+    }
     const totalTimeoutMs = Math.max(500, timeoutMs)
     const deadline = Date.now() + totalTimeoutMs
     let activeSocket: Socket | null = null
@@ -86,6 +90,17 @@ export function requestBroker(
 
     connect()
   })
+}
+
+export function requestBroker(method: BrokerMethod, params?: any,
+    timeoutMs = BROKER_REQUEST_TIMEOUT_MS): Promise<any> {
+  return requestBrokerInternal(method, params, timeoutMs)
+}
+
+export function requestImSessionBroker(method: Extract<BrokerMethod, `im.text.${string}`>, params: any,
+    session: { token: Buffer; sessionId: number; userSid: string }, timeoutMs = BROKER_REQUEST_TIMEOUT_MS): Promise<any> {
+  return requestBrokerInternal(method, params, timeoutMs, request => createImSessionAgentRequestAuth(request,
+    session.token, { sessionId: session.sessionId, userSid: session.userSid }))
 }
 
 export async function getBrokerHealth(): Promise<any> {

@@ -108,7 +108,9 @@ bool ProcessImageMatches(DWORD processId, const std::wstring& expected) {
 } // namespace
 
 DWORD LaunchClientInActiveSession(
-    const std::wstring& executablePath, const std::wstring& arguments) {
+    const std::wstring& executablePath, const std::wstring& arguments,
+    bool checkExisting, DWORD* launchedProcessId) {
+    if (launchedProcessId) *launchedProcessId = 0;
     if (executablePath.empty()) return ERROR_INVALID_PARAMETER;
     const DWORD attributes = GetFileAttributesW(executablePath.c_str());
     if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
@@ -118,7 +120,7 @@ DWORD LaunchClientInActiveSession(
     if (activeSession == 0xffffffff) return ERROR_NO_SUCH_LOGON_SESSION;
     std::wstring canonicalExecutable;
     if (!CanonicalImagePath(executablePath, canonicalExecutable)) return ERROR_FILE_NOT_FOUND;
-    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    HANDLE snapshot = checkExisting ? CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) : INVALID_HANDLE_VALUE;
     if (snapshot != INVALID_HANDLE_VALUE) {
         PROCESSENTRY32W entry = {};
         entry.dwSize = sizeof(entry);
@@ -128,6 +130,7 @@ DWORD LaunchClientInActiveSession(
                 if (ProcessIdToSessionId(entry.th32ProcessID, &processSession) &&
                     processSession == activeSession &&
                     ProcessImageMatches(entry.th32ProcessID, canonicalExecutable)) {
+                    if (launchedProcessId) *launchedProcessId = entry.th32ProcessID;
                     CloseHandle(snapshot);
                     return ERROR_ALREADY_EXISTS;
                 }
@@ -168,6 +171,7 @@ DWORD LaunchClientInActiveSession(
         workingDirectory.empty() ? nullptr : workingDirectory.c_str(), &startup, &process);
     const DWORD result = created ? ERROR_SUCCESS : GetLastError();
     if (created) {
+        if (launchedProcessId) *launchedProcessId = process.dwProcessId;
         CloseHandle(process.hThread);
         CloseHandle(process.hProcess);
     }

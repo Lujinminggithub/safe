@@ -59,6 +59,7 @@ import { UninstallReplayStore } from './uninstall_replay_store'
 import { loadTrustedUpgradeKeys, UpgradeAuthorizationVerifier } from './upgrade_authorization'
 import type { ManagedPolicyRuntimeProjection } from './managed_policy_runtime'
 import { getImTextBrokerStatus, handleImTextBrokerRequest } from './im_text_broker'
+import { ImSessionSupervisor, type ImSessionAuth } from './im_session_supervisor'
 import {
   getPolicySourceStatus,
   refreshPolicySource,
@@ -69,6 +70,9 @@ import {
 
 let brokerServer: Server | null = null
 let brokerAuthorizer = new BrokerAuthorizer(null)
+const imSessionAuth: ImSessionAuth[] = []
+let imSessionSupervisor: ImSessionSupervisor | null = null
+let imSessionSupervisorTimer: NodeJS.Timeout | null = null
 let uninstallAuthorizationVerifier: UninstallAuthorizationVerifier | null = null
 let upgradeAuthorizationVerifier: UpgradeAuthorizationVerifier | null = null
 let startedAt = 0
@@ -942,6 +946,7 @@ async function dispatch(request: BrokerRequest): Promise<any> {
         policySource: getPolicySourceStatus(),
         edr: edrRuntime?.getStatus() || null,
         imText: getImTextBrokerStatus(),
+        imTextSupervisor: imSessionSupervisor?.snapshot() || { state: 'unsupported', errorCode: 'IM_AGENT_NOT_STARTED' },
       }
     }
     case 'agent.summary':
@@ -1718,6 +1723,45 @@ function scheduleBrokerRuntimeInitialization(packaged: boolean): void {
   )
 }
 
+function startImSessionSupervisor(): void {
+  if (imSessionSupervisor || !isPackagedRuntime()) return
+  const addon = getAddon()
+  const launcher = addon?.client_autostart
+  const resolver = addon?.dlp?.identity_resolver
+  if (!launcher?.activeSession || !launcher.launch || !resolver?.resolveProcess) return
+  const bootstrapRoot = join(process.env.ProgramData || 'C:\\ProgramData', 'PersonalSafer', 'im-sessions')
+  mkdirSync(bootstrapRoot, { recursive: true })
+  const secureBootstrap = (value: { sessionId: number; userSid: string; token: string; entryPath: string }): string => {
+    const path = join(bootstrapRoot, `session-${value.sessionId}.json`)
+    writeFileSync(path, JSON.stringify({ schemaVersion: 1, ...value }), { encoding: 'utf8', mode: 0o600 })
+    const acl = spawnSync('icacls.exe', [path, '/inheritance:r', '/grant:r', 'SYSTEM:F', `${value.userSid}:R`],
+      { windowsHide: true, timeout: 10_000, encoding: 'utf8' })
+    if (acl.status !== 0) { rmSync(path, { force: true }); throw new Error('IM_BOOTSTRAP_ACL_FAILED') }
+    return path
+  }
+  imSessionSupervisor = new ImSessionSupervisor({ executablePath: runtimeExecutablePath(),
+    entryPath: join(runtimeResourcesPath(), 'im-runtime', 'im_agent_entry.js') }, {
+    now: Date.now,
+    activeSession: () => launcher.activeSession(),
+    processAlive: processId => resolver.resolveProcess(processId)?.available === true,
+    writeBootstrap: secureBootstrap,
+    launch: input => launcher.launch(input),
+    registerAuth: value => {
+      const index = imSessionAuth.findIndex(item => item.sessionId === value.sessionId)
+      if (index >= 0) imSessionAuth.splice(index, 1)
+      imSessionAuth.push(value)
+    },
+    revokeAuth: sessionId => {
+      const index = imSessionAuth.findIndex(item => item.sessionId === sessionId)
+      if (index >= 0) { imSessionAuth[index].token.fill(0); imSessionAuth.splice(index, 1) }
+      rmSync(join(bootstrapRoot, `session-${sessionId}.json`), { force: true })
+    },
+    terminate: processId => { try { process.kill(processId) } catch {} },
+  })
+  imSessionSupervisor.tick()
+  imSessionSupervisorTimer = setInterval(() => imSessionSupervisor?.tick(), 1000)
+}
+
 export async function startSystemBroker(): Promise<void> {
   if (brokerServer) return
   if (isPackagedRuntime() && !isRunningAsLocalSystem()) {
@@ -1727,7 +1771,8 @@ export async function startSystemBroker(): Promise<void> {
   const brokerAuthToken = loadBrokerAuthToken()
   const maintenanceAuthToken = loadMaintenanceHostAuthToken()
   if (packaged && !brokerAuthToken) throw new Error('BROKER_AUTH_TOKEN_UNAVAILABLE')
-  brokerAuthorizer = new BrokerAuthorizer(brokerAuthToken, { maintenanceToken: maintenanceAuthToken })
+  brokerAuthorizer = new BrokerAuthorizer(brokerAuthToken, { maintenanceToken: maintenanceAuthToken,
+    imSessions: imSessionAuth })
   uninstallAuthorizationVerifier = null
   brokerRuntimeInitializationState = 'stopped'
   if (!packaged) await initializeBrokerRuntime(packaged)
@@ -1753,10 +1798,17 @@ export async function startSystemBroker(): Promise<void> {
   }
   console.log(`[broker] listening on ${BROKER_PIPE_PATH}`)
   scheduleBrokerRuntimeInitialization(packaged)
+  startImSessionSupervisor()
 }
 
 export async function stopSystemBroker(): Promise<void> {
   stopManagedAgentRuntime()
+  if (imSessionSupervisorTimer) clearInterval(imSessionSupervisorTimer)
+  imSessionSupervisorTimer = null
+  imSessionSupervisor?.stop()
+  imSessionSupervisor = null
+  for (const session of imSessionAuth) session.token.fill(0)
+  imSessionAuth.splice(0)
   brokerAuthorizer = new BrokerAuthorizer(null)
   uninstallAuthorizationVerifier = null
   if (brokerRuntimeInitializationTimer) clearTimeout(brokerRuntimeInitializationTimer)

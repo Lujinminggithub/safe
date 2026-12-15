@@ -17,13 +17,18 @@ import { showDlpTip } from './modules/dlp_tip'
 import { ProductWindowLifecycle } from './modules/product_window_lifecycle'
 import { createTray } from './tray'
 import { createMainWindow } from './window'
+import { startImSessionAgentFromFile, type ImTextAgentRuntime } from './im_agent_entry'
 
 const selfCheckArgs = parseSelfCheckArgs()
 const deliverySelfCheckArgs = parseDeliverySelfCheckArgs()
 const protectionMaintenanceArgs = parseProtectionMaintenanceArgs()
 const systemBrokerMode = isSystemBrokerMode()
 const uiAutostartMode = process.argv.includes('--ui-autostart')
+const imSessionBootstrapFile = process.argv.find(value => value.startsWith('--im-session-bootstrap-file='))
+  ?.slice('--im-session-bootstrap-file='.length).replace(/^"|"$/gu, '') || ''
+const imSessionAgentMode = imSessionBootstrapFile.length > 0
 let productWindowLifecycle: ProductWindowLifecycle<BrowserWindow> | null = null
+let imSessionRuntime: ImTextAgentRuntime | null = null
 
 function installDriverCert(): void {
   try {
@@ -78,7 +83,8 @@ async function autoLoadDriver(attempt = 1): Promise<void> {
   }
 }
 
-const gotTheLock = (selfCheckArgs.enabled || deliverySelfCheckArgs.enabled || protectionMaintenanceArgs.enabled || systemBrokerMode)
+const gotTheLock = (selfCheckArgs.enabled || deliverySelfCheckArgs.enabled || protectionMaintenanceArgs.enabled ||
+  systemBrokerMode || imSessionAgentMode)
   ? true
   : app.requestSingleInstanceLock()
 if (!gotTheLock) {
@@ -118,6 +124,7 @@ app.on('before-quit', () => {
     // Ignore catalog flush failures during shutdown.
   }
   if (systemBrokerMode) void stopSystemBroker()
+  if (imSessionRuntime) void imSessionRuntime.stop()
 })
 
 if (gotTheLock) {
@@ -139,6 +146,15 @@ if (gotTheLock) {
 
   app.whenReady().then(() => {
     initLogger()
+    if (imSessionAgentMode) {
+      void startImSessionAgentFromFile(imSessionBootstrapFile).then((runtime) => {
+        imSessionRuntime = runtime
+      }).catch((error) => {
+        console.error('[IM] session agent startup failed:', error)
+        app.exit(1)
+      })
+      return
+    }
     if (!uiAutostartMode) {
       initializeQuarantineCatalog()
       initializeEventPersistence()
@@ -228,7 +244,7 @@ if (gotTheLock) {
 }
 
 app.on('window-all-closed', () => {
-  if (systemBrokerMode) return
+  if (systemBrokerMode || imSessionAgentMode) return
   if (process.platform !== 'darwin') {
     app.quit()
   }
