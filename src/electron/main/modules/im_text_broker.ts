@@ -28,7 +28,7 @@ function disabledPolicy(): ImTextPolicy {
     dictionaries: [], labels: [], maximumCharacters: 32768, verdictTtlMs: 3000 }
 }
 
-export function handleImTextBrokerRequest(request: BrokerRequest, policyGeneration: number): unknown {
+export function handleImTextBrokerRequest(request: BrokerRequest, policyGeneration: number, policySource?: unknown): unknown {
   const session = authenticatedSession(request)
   switch (request.method) {
     case 'im.text.bootstrap':
@@ -39,7 +39,7 @@ export function handleImTextBrokerRequest(request: BrokerRequest, policyGenerati
     case 'im.text.policy':
       if (!exact(request.params, ['knownGeneration']) || !Number.isSafeInteger(request.params.knownGeneration) ||
           Number(request.params.knownGeneration) < 0) throw new Error('IM_POLICY_REQUEST_INVALID')
-      return { schemaVersion: 1, policyGeneration, policy: disabledPolicy(), profiles: [] }
+      return projectImTextConfiguration(policySource, policyGeneration)
     case 'im.text.audit': {
       const event = parseImTextAuditParams(request.params)
       auditEvents.push(event)
@@ -62,6 +62,35 @@ export function handleImTextBrokerRequest(request: BrokerRequest, policyGenerati
     default:
       throw new Error('IM_BROKER_METHOD_INVALID')
   }
+}
+
+export function projectImTextConfiguration(source: any, policyGeneration: number): {
+  schemaVersion: 1; policyGeneration: number; policy: ImTextPolicy; profiles: any[]
+} {
+  const application = source?.applicationControl
+  const content = source?.fileContentInspection
+  const names = Array.isArray(application?.imProcessNames)
+    ? application.imProcessNames.filter((item: unknown) => typeof item === 'string' && item.length > 0 && item.length <= 128).slice(0, 16) : []
+  const publishers = Array.isArray(application?.imTrustedPublishers)
+    ? application.imTrustedPublishers.filter((item: unknown) => typeof item === 'string' && item.length > 0 && item.length <= 256).slice(0, 16) : []
+  const enabled = content?.enabled === true && names.length > 0 && publishers.length > 0
+  const policy: ImTextPolicy = enabled ? { schemaVersion: 1, enabled: true,
+    failureMode: content?.failureMode === 'block' ? 'block' : 'audit',
+    keywords: Array.isArray(content?.keywords) ? content.keywords.slice(0, 128) : [],
+    regexPatterns: Array.isArray(content?.regexPatterns) ? content.regexPatterns.slice(0, 64) : [],
+    dictionaries: Array.isArray(content?.dictionaries) ? content.dictionaries.slice(0, 32).map((item: any) => ({
+      id: String(item.id || ''), terms: Array.isArray(item.terms) ? item.terms.slice(0, 256) : [],
+      minMatches: Number(item.minMatches) || 1,
+    })) : [],
+    labels: Array.isArray(content?.labels) ? content.labels.slice(0, 32).map((item: any) => ({
+      id: String(item.id || ''), name: String(item.name || ''), level: Number(item.level) || 1,
+      patterns: Array.isArray(item.patterns) ? item.patterns.slice(0, 128) : [], minMatches: Number(item.minMatches) || 1,
+    })) : [], maximumCharacters: Math.min(32768, Math.max(1, Number(content?.limits?.maxExtractedTextChars) || 32768)),
+    verdictTtlMs: 3000 } : disabledPolicy()
+  return { schemaVersion: 1, policyGeneration, policy, profiles: enabled ? [{ schemaVersion: 1,
+    adapterId: 'managed-im-standard-editor', platforms: ['windows'], process: {
+      names, publishers, architectures: ['x86', 'x64'],
+    }, capabilityProbe: { requireReadableEditor: true, requireCancelableSend: true } }] : [] }
 }
 
 export function getImTextBrokerStatus(): { sessions: Array<{ sessionId: number; adapters: ImAdapterHealth[] }>; auditCount: number } {

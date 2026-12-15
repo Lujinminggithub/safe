@@ -58,7 +58,7 @@ import {
 import { UninstallReplayStore } from './uninstall_replay_store'
 import { loadTrustedUpgradeKeys, UpgradeAuthorizationVerifier } from './upgrade_authorization'
 import type { ManagedPolicyRuntimeProjection } from './managed_policy_runtime'
-import { handleImTextBrokerRequest } from './im_text_broker'
+import { getImTextBrokerStatus, handleImTextBrokerRequest } from './im_text_broker'
 import {
   getPolicySourceStatus,
   refreshPolicySource,
@@ -895,7 +895,7 @@ async function dispatch(request: BrokerRequest): Promise<any> {
     case 'im.text.audit':
     case 'im.text.health':
     case 'im.text.shutdown':
-      return handleImTextBrokerRequest(request, getPersistedPolicy().policyGeneration)
+      return handleImTextBrokerRequest(request, getPersistedPolicy().policyGeneration, getPersistedPolicy())
     case 'maintenance.uninstall.redeem': {
       if (!request.params || Object.keys(request.params).some((key) => key !== 'code') ||
           typeof request.params.code !== 'string' || !/^\d{8}$/u.test(request.params.code)) {
@@ -941,6 +941,7 @@ async function dispatch(request: BrokerRequest): Promise<any> {
         trustedUnlock: getTrustedUnlockInfo(),
         policySource: getPolicySourceStatus(),
         edr: edrRuntime?.getStatus() || null,
+        imText: getImTextBrokerStatus(),
       }
     }
     case 'agent.summary':

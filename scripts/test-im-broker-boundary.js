@@ -52,6 +52,13 @@ try {
     params: { knownGeneration: 0 }, auth }, 7)
   assert.equal(projected.policy.enabled, false)
   assert.deepEqual(projected.profiles, [])
+  const enabled = broker.projectImTextConfiguration({ applicationControl: {
+    imProcessNames: ['chat.exe'], imTrustedPublishers: ['Trusted Publisher'],
+  }, fileContentInspection: { enabled: true, failureMode: 'block', keywords: ['secret'],
+    regexPatterns: [], dictionaries: [], labels: [], limits: { maxExtractedTextChars: 1000 } } }, 8)
+  assert.equal(enabled.policy.enabled, true)
+  assert.equal(enabled.policy.failureMode, 'block')
+  assert.deepEqual(enabled.profiles[0].process.names, ['chat.exe'])
   assert.deepEqual(broker.handleImTextBrokerRequest({ version: 1, id: 'audit', method: 'im.text.audit', auth,
     params: { schemaVersion: 1, adapterId: 'wechat', processId: 10, processInstanceId: 'created:1',
       action: 'block', contentSha256: 'a'.repeat(64), ruleIds: ['regex:1'], policyGeneration: 7,
