@@ -1,5 +1,7 @@
 type PlainRecord = Record<string, unknown>
 
+export { parseImApplicationProfile } from '../im_text/domain/protocol'
+
 export type ImArchitecture = 'x86' | 'x64'
 export type ImAdapterState = 'active' | 'audit_only' | 'unsupported' | 'degraded' | 'disabled'
 export type ImTextAction = 'allow' | 'audit' | 'block'
