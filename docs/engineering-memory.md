@@ -132,6 +132,9 @@ Updated: 2026-07-16
 
 ## Remaining issues
 
+- IM text DLP now has an explicit cross-platform layering contract: pure policy/protocol code lives in `im_text/domain`, lifecycle orchestration consumes platform-neutral ports in `im_text/application`, and Win32/UIA/Hook/cache details are isolated in `im_text/platform/windows`. Linux and macOS intentionally report unsupported until real adapters exist. Windows production discovery, Broker supervision/policy/audit wiring, packaging, self-protection lifecycle, real-IM validation, and status UI remain a separate closeout review after the layering branch is merged.
+  Files: `src/electron/main/im_text`, `docs/engineering/im-text-platform-boundaries.md`
+
 - 内核自保护已按产品要求简化为单一 `IOCTL_PS_PROTECT_CONTROL`：原生 `connect()` 首次通信携带编译期固定令牌，自动下发安装目录、主程序映像、当前 PID 和系统驱动文件路径并立即锁定；维护删除只需同一 IOCTL 切换 `UNLOCK/RELOCK`，解锁窗口最长 300 秒。旧 challenge、RSA 签名解锁和显式清单 IOCTL 已停止分发。
   Files: `src/kernel/core/protect.c`, `src/kernel/device.c`, `src/kernel/filter/fltmgr.c`, `src/kernel/driver.c`, `src/native/src/dlp/kernel_comm.cpp`, `scripts/self-protection-maintenance.js`
 
