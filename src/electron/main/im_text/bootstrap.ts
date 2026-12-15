@@ -74,7 +74,7 @@ export function createImTextAgentRuntime(bootstrap: ImAgentBootstrap, configurat
     policyGeneration: bootstrap.policyGeneration, policy: configuration.policy, profiles: configuration.profiles,
     debounceMs: configuration.debounceMs, maxTargets: configuration.maxTargets }, {
     adapter, monotonicMs: dependencies.monotonicMs, schedule: dependencies.schedule,
-    logger: dependencies.logger, nowIso: dependencies.nowIso,
+    logger: dependencies.logger, nowIso: dependencies.nowIso, audit: dependencies.audit,
   })
   return { start: () => agent.start(), stop: () => agent.stop(), status: () => agent.status(),
     platformHealth: () => adapter.health(), updatePolicy: input => agent.updatePolicy(input) }

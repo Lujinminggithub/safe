@@ -54,13 +54,22 @@ export async function startImSessionAgentFromFile(path: string): Promise<ImTextA
     monotonicMs: () => Math.floor(process.uptime() * 1000), nowIso: () => new Date().toISOString(),
     schedule: (callback, delayMs) => { const timer = setTimeout(callback, delayMs); return () => clearTimeout(timer) },
     logger: { info: (code, fields) => console.log(`[IM] ${code}`, fields || ''),
-      error: (code, fields) => console.error(`[IM] ${code}`, fields || '') } })
+      error: (code, fields) => console.error(`[IM] ${code}`, fields || '') },
+    audit: event => requestImSessionBroker('im.text.audit', { schemaVersion: 1, ...event }, session) })
   await runtime.start()
   const healthTimer = setInterval(() => { void requestImSessionBroker('im.text.health', {
     adapters: runtime.status(),
   }, session).catch(error => console.error('[IM] health update failed', error)) }, 5000)
+  const policyTimer = setInterval(() => { void requestImSessionBroker('im.text.policy', {
+    knownGeneration: runtime.status()[0]?.policyGeneration || projection.policyGeneration,
+  }, session).then((next) => {
+    if (Number(next?.policyGeneration) > projection.policyGeneration) {
+      projection.policyGeneration = next.policyGeneration
+      runtime.updatePolicy({ policy: next.policy, policyGeneration: next.policyGeneration })
+    }
+  }).catch(error => console.error('[IM] policy refresh failed', error)) }, 30_000)
   const stop = runtime.stop.bind(runtime)
-  runtime.stop = async () => { clearInterval(healthTimer); await stop(); token.fill(0) }
+  runtime.stop = async () => { clearInterval(healthTimer); clearInterval(policyTimer); await stop(); token.fill(0) }
   return runtime
 }
 

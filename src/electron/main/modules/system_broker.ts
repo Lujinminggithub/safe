@@ -928,7 +928,9 @@ async function dispatch(request: BrokerRequest): Promise<any> {
           !/^[A-Za-z0-9_-]{43}$/u.test(request.params.pendingHandle)) {
         throw new Error('UNINSTALL_AUTHORIZATION_REQUEST_INVALID')
       }
-      return requireUninstallAuthorizationVerifier().consume(request.params.pendingHandle)
+      imSessionSupervisor?.pause()
+      try { return requireUninstallAuthorizationVerifier().consume(request.params.pendingHandle) }
+      catch (error) { imSessionSupervisor?.resume(); throw error }
     }
     case 'maintenance.upgrade.verify': {
       return requireUpgradeAuthorizationVerifier().verify(request.params as any)
@@ -936,7 +938,9 @@ async function dispatch(request: BrokerRequest): Promise<any> {
     case 'maintenance.upgrade.consume': {
       const params = request.params as any
       if (!params || typeof params.pendingHandle !== 'string') throw new Error('UPGRADE_REQUEST_INVALID')
-      return requireUpgradeAuthorizationVerifier().consume(params.pendingHandle)
+      imSessionSupervisor?.pause()
+      try { return requireUpgradeAuthorizationVerifier().consume(params.pendingHandle) }
+      catch (error) { imSessionSupervisor?.resume(); throw error }
     }
     case 'health': {
       const addon = getAddon()
@@ -1083,20 +1087,24 @@ async function dispatch(request: BrokerRequest): Promise<any> {
     case 'protection.status':
       return requireKernel().kernel.getProtectionState?.()
     case 'protection.unlock': {
+      imSessionSupervisor?.pause()
       const { kernel } = requireKernel()
       const requestedOperation = request.params?.operation
       const operation = requestedOperation === 'product_repair' ? 'product_repair' : 'product_uninstall'
-      trustedUnlock(kernel, {
-        ttlSeconds: Number(request.params?.ttlSeconds) || 120,
-        operation,
-        target: 'PersonalSafer',
-        policyGeneration: getPersistedPolicy().policyGeneration,
-      })
+      try {
+        trustedUnlock(kernel, {
+          ttlSeconds: Number(request.params?.ttlSeconds) || 120,
+          operation,
+          target: 'PersonalSafer',
+          policyGeneration: getPersistedPolicy().policyGeneration,
+        })
+      } catch (error) { imSessionSupervisor?.resume(); throw error }
       return kernel.getProtectionState?.()
     }
     case 'protection.relock': {
       const { kernel } = requireKernel()
       if (!kernel.relockProtection?.()) throw new Error('PROTECTION_RELOCK_FAILED')
+      imSessionSupervisor?.resume()
       return kernel.getProtectionState?.()
     }
     case 'events.read': {
@@ -1198,6 +1206,7 @@ async function dispatch(request: BrokerRequest): Promise<any> {
     case 'community.rules.activate':
       return activateCommunityRules(request.params)
     case 'service.shutdown':
+      imSessionSupervisor?.pause()
       setTimeout(() => quitRuntime(), 50)
       return { stopping: true }
     default:
