@@ -33,7 +33,7 @@ function validNativeTarget(target: WindowsNativeTarget): boolean {
     Number.isSafeInteger(target.processId) && target.processId > 0 &&
     Number.isSafeInteger(target.processCreateTimeMs) && target.processCreateTimeMs > 0 &&
     Number.isSafeInteger(target.uiThreadId) && target.uiThreadId > 0 &&
-    Number.isSafeInteger(target.sendCommandId) && target.sendCommandId > 0 && target.sendCommandId <= 0xffff &&
+    Number.isSafeInteger(target.sendCommandId) && target.sendCommandId >= (target.accessible ? 0 : 1) && target.sendCommandId <= 0xffff &&
     /^0x[a-fA-F0-9]{1,16}$/u.test(target.topLevelWindow) &&
     /^0x[a-fA-F0-9]{1,16}$/u.test(target.editorWindow) && /^0x[a-fA-F0-9]{1,16}$/u.test(target.sendWindow)
 }
@@ -72,8 +72,11 @@ export function createWindowsImTextAdapter(options: WindowsImTextAdapterOptions)
 
   function nativeTarget(identity: ImTargetIdentity): WindowsNativeTarget | undefined {
     const target = targets.get(identity.targetId)
-    return target && target.processId === identity.processId &&
-      `created:${target.processCreateTimeMs}` === identity.processInstanceId ? target : undefined
+    if (!target) return undefined
+    const expected = neutralTarget(target).identity
+    return identity.platform === 'windows' && expected.processId === identity.processId &&
+      expected.processInstanceId === identity.processInstanceId && expected.surfaceId === identity.surfaceId &&
+      expected.editorId === identity.editorId ? target : undefined
   }
 
   const adapter: ImPlatformAdapter = {
@@ -92,6 +95,7 @@ export function createWindowsImTextAdapter(options: WindowsImTextAdapterOptions)
             const known = targets.get(id)
             if (!known) return
             const identity = neutralTarget(known).identity
+            if (store) options.native.cache.remove(known.processId, known.processCreateTimeMs)
             targets.delete(id)
             editors.delete(identity.editorId)
             return handlers.exited(identity)
@@ -103,9 +107,14 @@ export function createWindowsImTextAdapter(options: WindowsImTextAdapterOptions)
       probe(target: ImTarget, _profile: ImApplicationProfile): EditorProbeResult {
         const source = nativeTarget(target.identity)
         if (!source) return { state: 'unsupported', errorCode: 'IM_TARGET_IDENTITY_MISMATCH' }
+        // A virtual control sharing a host window has no independently cancellable input boundary.
+        if (source.accessible && (source.sendCommandId === 0 || source.editorWindow === source.sendWindow)) {
+          return { state: 'unsupported', errorCode: 'IM_EDITOR_UNSUPPORTED' }
+        }
         const result = options.native.uia.discover({ processId: source.processId,
           processCreateTimeMs: source.processCreateTimeMs, descriptor: {
             topLevelWindow: source.topLevelWindow, editorWindow: source.editorWindow, sendWindow: source.sendWindow,
+            ...(source.editorRuntimeId ? { editorRuntimeId: source.editorRuntimeId } : {}),
           } })
         if (result.state !== 'active' || !result.editor) return { state: result.state === 'degraded' ? 'degraded' : 'unsupported',
           errorCode: normalizedError(result.errorCode, 'IM_EDITOR_UNSUPPORTED') }
@@ -118,9 +127,15 @@ export function createWindowsImTextAdapter(options: WindowsImTextAdapterOptions)
       snapshot(editor) {
         const source = editors.get(editor.editorId)
         if (!source || !nativeTarget(editor)) return { state: 'unsupported', errorCode: 'IM_TARGET_IDENTITY_MISMATCH' }
+        const interception = [...interceptions.values()].find(item => item.editorId === editor.editorId)
+        if (!interception) return { state: 'degraded', errorCode: 'IM_EDITOR_SNAPSHOT_UNAVAILABLE' }
+        const epoch = options.native.hook.contentEpoch(interception.hookId)
+        if (epoch === null) return { state: 'degraded', errorCode: 'IM_EDITOR_SNAPSHOT_UNAVAILABLE' }
         const result = options.native.uia.snapshot(source)
-        return result.state === 'active' && typeof result.text === 'string'
-          ? { state: 'active', text: result.text, editorId: editor.editorId }
+        if (options.native.hook.contentEpoch(interception.hookId) !== epoch)
+          return { state: 'degraded', errorCode: 'IM_EDITOR_SNAPSHOT_UNAVAILABLE' }
+        return result.state === 'active' && typeof result.text === 'string' && result.runtimeId === source.runtimeId
+          ? { state: 'active', text: result.text, editorId: editor.editorId, versionToken: String(epoch) }
           : { state: result.state === 'degraded' ? 'degraded' : 'unsupported',
             errorCode: normalizedError(result.errorCode, 'IM_EDITOR_SNAPSHOT_UNAVAILABLE') }
       },
@@ -144,13 +159,15 @@ export function createWindowsImTextAdapter(options: WindowsImTextAdapterOptions)
       install(target, editor, binding) {
         const source = nativeTarget(target.identity)
         const nativeEditor = editors.get(editor.editorId)
-        if (!source || !nativeEditor || !store) return { success: false, errorCode: 'IM_TARGET_IDENTITY_MISMATCH' }
+        if (!source || !nativeEditor || !store || !nativeTarget(editor) || editor.targetId !== target.identity.targetId)
+          return { success: false, errorCode: 'IM_TARGET_IDENTITY_MISMATCH' }
         const result = options.native.hook.install({ hookDllPath: options.hookDlls[source.architecture],
           mappingName: store.mappingName, nonce: store.nonce, sessionId: store.sessionId,
           processId: source.processId, processCreateTimeMs: source.processCreateTimeMs, uiThreadId: source.uiThreadId,
           topLevelWindow: source.topLevelWindow, editorWindow: source.editorWindow, sendWindow: source.sendWindow,
           editorRuntimeId: nativeEditor.runtimeId, policyGeneration: binding.policyGeneration,
-          sendCommandId: source.sendCommandId })
+          sendCommandId: source.sendCommandId, sendGesture: binding.sendGesture || 'enter',
+          failureMode: binding.failureMode || 'audit' })
         if (!result.success || !result.hookId) return { success: false,
           errorCode: result.win32Error === 5 ? 'IM_INTERCEPTION_ACCESS_DENIED' : 'IM_INTERCEPTION_INSTALL_FAILED' }
         const handle = `windows-interception:${++nextInterception}`
@@ -159,7 +176,11 @@ export function createWindowsImTextAdapter(options: WindowsImTextAdapterOptions)
       },
       update(handle, binding) {
         const state = interceptions.get(handle)
-        return !!state && options.native.hook.setContext(state.hookId, binding)
+        if (!state) return false
+        const { versionToken, ...context } = binding
+        if (versionToken !== undefined && (!/^\d+$/u.test(versionToken) || !Number.isSafeInteger(Number(versionToken)))) return false
+        return options.native.hook.setContext(state.hookId, { ...context,
+          ...(versionToken !== undefined ? { expectedEpoch: Number(versionToken) } : {}) })
       },
       remove(handle) {
         const state = interceptions.get(handle)

@@ -10,7 +10,8 @@ const root = resolve(__dirname, '..')
 const addonPath = join(root, 'src/native/build/Release/personal_safer.node')
 const hookX64 = join(root, 'build/im-hook/x64/Release/PersonalSaferImHook.dll')
 const hookX86 = join(root, 'build/im-hook/x86/Release/PersonalSaferImHook.dll')
-const chatExe = join(root, 'build/im-hook/x64/Release/PersonalSaferImTestChat.exe')
+const targetArch = process.env.PS_IM_TEST_ARCH === 'x86' ? 'x86' : 'x64'
+const chatExe = join(root, `build/im-hook/${targetArch}/Release/PersonalSaferImTestChat.exe`)
 
 assert(existsSync(hookX64), `missing x64 Hook DLL: ${hookX64}`)
 assert(existsSync(hookX86), `missing x86 Hook DLL: ${hookX86}`)
@@ -48,7 +49,7 @@ async function main() {
   const cache = addon.im_text.cache
   const created = cache.create({ sessionId: 1, userSid, capacity: 16 })
   const installInput = {
-    hookDllPath: hookX64,
+    hookDllPath: targetArch === 'x86' ? hookX86 : hookX64,
     mappingName: created.mappingName,
     nonce: created.nonce,
     sessionId: 1,
@@ -61,6 +62,8 @@ async function main() {
     editorRuntimeId: `win32-edit:${chat.editorWindow}`,
     policyGeneration: 10,
     sendCommandId: chat.sendCommandId,
+    sendGesture: 'enter',
+    failureMode: 'audit',
   }
   let hookId
   try {
@@ -86,7 +89,7 @@ async function main() {
         createdAtMonotonicMs: now, expiresAtMonotonicMs: now + ttlMs,
       }), true)
       assert.equal(addon.im_text.hook.setContext(hookId, {
-        contentRevision: chat.revision(), contentSha256, policyGeneration: 10,
+        contentRevision: chat.revision(), contentSha256, policyGeneration: 10, failureMode: 'audit',
       }), true)
     }
 
@@ -96,7 +99,11 @@ async function main() {
     await chat.waitDelivered(1)
     assert.deepEqual(chat.delivered(), ['public'])
 
+    const cleanEpoch = addon.im_text.hook.contentEpoch(hookId)
+
     await chat.setText('secret')
+    assert.equal(addon.im_text.hook.setContext(hookId, { contentRevision: 1, contentSha256: digest('public'),
+      policyGeneration: 10, expectedEpoch: cleanEpoch }), false, 'old snapshot restored an allow after text mutation')
     await publish('block')
     await chat.pressEnter()
     assert.deepEqual(chat.delivered(), ['public'])
@@ -114,6 +121,19 @@ async function main() {
     await chat.setText('stale revision is fail-open')
     await chat.pressEnter()
     await chat.waitDelivered(2)
+    assert.deepEqual(chat.delivered(), ['public', 'stale revision is fail-open'])
+
+    await chat.setText('strict missing verdict')
+    assert.equal(addon.im_text.hook.setContext(hookId, {
+      contentRevision: chat.revision(), contentSha256: digest(chat.composeText()), policyGeneration: 10,
+      failureMode: 'block',
+    }), true)
+    await chat.pressEnter()
+    assert.deepEqual(chat.delivered(), ['public', 'stale revision is fail-open'])
+
+    await chat.setText('button blocked')
+    await publish('block')
+    await chat.clickSend()
     assert.deepEqual(chat.delivered(), ['public', 'stale revision is fail-open'])
 
     await chat.setText('expired verdict is fail-open')
@@ -134,6 +154,13 @@ async function main() {
     const reinstalled = addon.im_text.hook.install(installInput)
     assert.equal(reinstalled.success, true)
     hookId = reinstalled.hookId
+    await chat.setText('nested editor')
+    const beforeDelete = addon.im_text.hook.contentEpoch(hookId)
+    await chat.deleteSelection()
+    assert(addon.im_text.hook.contentEpoch(hookId) > beforeDelete, 'Delete did not invalidate nested editor content')
+    const beforeUndo = addon.im_text.hook.contentEpoch(hookId)
+    await chat.undo()
+    assert(addon.im_text.hook.contentEpoch(hookId) > beforeUndo, 'Undo did not invalidate nested editor content')
     await chat.close()
     await new Promise(resolve => setTimeout(resolve, 50))
     assert.deepEqual(addon.im_text.hook.status(), [])

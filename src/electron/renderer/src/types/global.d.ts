@@ -96,9 +96,9 @@ interface ImTextStatusView {
     readonly sessionId: number; readonly processId: number; readonly restartCount: number; readonly errorCode: string | null }
 }
 
-type CleanupRuleId = 'user-temp' | 'windows-temp' | 'go-build' | 'npm-cache' | 'vscode-cache'
+export type CleanupRuleId = 'user-temp' | 'windows-temp' | 'go-build' | 'npm-cache' | 'vscode-cache'
 
-interface CleanupRuleSummary {
+export interface CleanupRuleSummary {
   readonly id: CleanupRuleId
   readonly label: string
   readonly files: number
@@ -106,7 +106,7 @@ interface CleanupRuleSummary {
   readonly skipped: number
 }
 
-interface CleanupPlanView {
+export interface CleanupPlanView {
   readonly planId: string
   readonly digest: string
   readonly createdAtMs: number
@@ -116,7 +116,7 @@ interface CleanupPlanView {
   readonly rules: CleanupRuleSummary[]
 }
 
-interface CleanupExecutionView {
+export interface CleanupExecutionView {
   readonly planId: string
   readonly deletedFiles: number
   readonly deletedDirectories: number

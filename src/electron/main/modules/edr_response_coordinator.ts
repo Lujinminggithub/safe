@@ -24,6 +24,7 @@ const CAPABILITIES: Partial<Record<EdrResponseAction, EdrCapabilityId>> = {
 }
 
 export class EdrResponseCoordinator {
+  private readonly inFlight = new Map<string, Promise<EdrResponseRecord>>()
   private readonly maxAttempts: number
   private readonly deadlineMs: number
   private readonly sleep: (milliseconds: number) => Promise<void>
@@ -35,6 +36,14 @@ export class EdrResponseCoordinator {
   }
 
   async run(request: EdrResponseRequest): Promise<EdrResponseRecord> {
+    const pending = this.inFlight.get(request.responseId)
+    if (pending) return pending
+    const operation = this.runOnce(request)
+    this.inFlight.set(request.responseId, operation)
+    try { return await operation } finally { this.inFlight.delete(request.responseId) }
+  }
+
+  private async runOnce(request: EdrResponseRequest): Promise<EdrResponseRecord> {
     const existing = this.latest(request.responseId)
     if (existing && ['succeeded', 'failed', 'recovered'].includes(existing.state)) return existing
     if (existing) return this.fail(existing, 'EDR_RESPONSE_RESTART_REVALIDATION_REQUIRED')
@@ -67,6 +76,8 @@ export class EdrResponseCoordinator {
         return succeeded
       } catch (error: any) {
         lastError = String(error?.code || error?.message || error).slice(0, 256)
+        // A deadline does not prove the native operation stopped. Retrying can overlap destructive side effects.
+        if (lastError === 'EDR_RESPONSE_TIMEOUT') return this.fail(record, lastError)
         if (attempt < this.maxAttempts) await this.sleep(Math.min(2000, 100 * (2 ** (attempt - 1))))
       }
     }

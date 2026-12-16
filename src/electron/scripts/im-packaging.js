@@ -4,6 +4,7 @@ const { dirname, join } = require('node:path')
 
 const IM_ARTIFACTS = [
   'im-hook/x86/PersonalSaferImHook.dll',
+  'im-hook/x86/PersonalSaferImHookHost.exe',
   'im-hook/x64/PersonalSaferImHook.dll',
   'im-runtime/im_agent_entry.js',
 ]

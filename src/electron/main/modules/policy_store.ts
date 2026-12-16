@@ -136,6 +136,7 @@ export function normalizePolicy(policy: any): any {
       enabled: source.applicationControl?.enabled !== false,
       imProcessNames: stringArray(source.applicationControl?.imProcessNames ?? defaults.applicationControl.imProcessNames).slice(0, 8),
       imTrustedPublishers: stringArray(source.applicationControl?.imTrustedPublishers ?? defaults.applicationControl.imTrustedPublishers).slice(0, 32),
+      imSendGesture: source.applicationControl?.imSendGesture === 'ctrl-enter' ? 'ctrl-enter' : 'enter',
       cloudProcessNames: stringArray(source.applicationControl?.cloudProcessNames ?? defaults.applicationControl.cloudProcessNames).slice(0, 8),
       cloudTrustedPublishers: stringArray(source.applicationControl?.cloudTrustedPublishers ?? defaults.applicationControl.cloudTrustedPublishers).slice(0, 32),
       syncDirectories: Array.from(new Set([

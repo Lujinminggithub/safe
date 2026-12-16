@@ -50,6 +50,7 @@ export interface EditorProbeResult {
 }
 
 export interface EditorSnapshotResult {
+  versionToken?: string
   state: 'active' | 'unsupported' | 'degraded'
   text?: string
   editorId?: string
@@ -64,7 +65,10 @@ export interface EditorTextPort {
 }
 
 export interface InterceptionBinding {
+  versionToken?: string
   policyGeneration: number
+  failureMode?: 'audit' | 'block'
+  sendGesture?: 'enter' | 'ctrl-enter'
   contentRevision?: number
   contentSha256?: string
 }
@@ -82,7 +86,7 @@ export interface InterceptionRemoveResult {
 
 export interface SendInterceptionPort {
   install(target: ImTarget, editor: ImEditor, binding: InterceptionBinding): InterceptionInstallResult
-  update(handle: InterceptionHandle, binding: Required<InterceptionBinding>): boolean
+  update(handle: InterceptionHandle, binding: InterceptionBinding & { contentRevision: number; contentSha256: string }): boolean
   remove(handle: InterceptionHandle): InterceptionRemoveResult
 }
 

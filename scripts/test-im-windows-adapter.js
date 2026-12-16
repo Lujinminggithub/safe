@@ -30,6 +30,7 @@ try {
       watch: () => 'native-watch', unwatch: () => true,
     },
     hook: {
+      contentEpoch: () => 0,
       install: input => { lastInstall = structuredClone(input); return { success: true, win32Error: 0, hookId: 'native-hook' } },
       setContext: () => true, remove: () => ({ success: true, win32Error: 0 }), status: () => [],
     },
@@ -55,6 +56,8 @@ try {
   assert.equal(probe.editor.editorId, 'editor:1002')
   const installed = adapter.interception.install(neutralTarget, probe.editor, { policyGeneration: 7 })
   assert.deepEqual(installed, { success: true, handle: 'windows-interception:1' })
+  assert.deepEqual(adapter.editors.snapshot(probe.editor), { state: 'active', text: 'secret',
+    editorId: 'editor:1002', versionToken: '0' })
   assert.equal(lastInstall.hookDllPath, 'x64.dll')
   assert.equal(lastInstall.topLevelWindow, '0x1001')
   assert.equal(lastInstall.mappingName, 'Local\\private-cache')

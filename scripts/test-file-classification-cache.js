@@ -20,6 +20,12 @@ try {
   })
   const cache = require(output)
   const key = cache.classificationCacheKey('C:\\data\\secret.png', 7, 123, 456)
+  const originalInstance = cache.classificationCacheKey('C:\\data\\secret.png', 7, 123, 456,
+    { device: '1', fileId: '100', changedNs: '1000' })
+  assert.notEqual(originalInstance, cache.classificationCacheKey('C:\\data\\secret.png', 7, 123, 456,
+    { device: '1', fileId: '101', changedNs: '1000' }), 'same-path replacement reused a cached classification')
+  assert.notEqual(originalInstance, cache.classificationCacheKey('C:\\data\\secret.png', 7, 123, 456,
+    { device: '1', fileId: '100', changedNs: '1001' }), 'write with preserved mtime reused a cached classification')
   const evidence = {
     sha256: 'a'.repeat(64),
     detectedType: { extension: '.png', mime: 'image/png', family: 'image', confidence: 'magic' },

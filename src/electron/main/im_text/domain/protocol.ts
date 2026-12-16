@@ -56,7 +56,9 @@ export function parseImApplicationProfile(value: unknown): ImApplicationProfile 
   const invalid = (): never => { throw new Error('IM_APPLICATION_PROFILE_INVALID') }
   if (!record(value)) invalid()
   const source = value as PlainRecord
-  if (!exact(source, ['schemaVersion', 'adapterId', 'platforms', 'process', 'capabilityProbe']) ||
+  if ((!exact(source, ['schemaVersion', 'adapterId', 'platforms', 'process', 'capabilityProbe']) &&
+       !exact(source, ['schemaVersion', 'adapterId', 'platforms', 'process', 'capabilityProbe', 'sendGesture'])) ||
+      (source.sendGesture !== undefined && source.sendGesture !== 'enter' && source.sendGesture !== 'ctrl-enter') ||
       source.schemaVersion !== 1 || !bounded(source.adapterId, 1, 128, /^[A-Za-z0-9._:-]+$/u) ||
       !strings(source.platforms, 3, 16, platforms, false)) invalid()
   if (!record(source.process) || !exact(source.process, ['names', 'publishers', 'architectures']) ||

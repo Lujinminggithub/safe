@@ -230,7 +230,7 @@ export function isBrokerMethodAllowed(role: BrokerRole, method: unknown): boolea
     method === 'maintenance.upgrade.verify' || method === 'maintenance.upgrade.consume'
   if (role === 'maintenance_host') return maintenance
   if (role === 'im_session_agent') return new Set([
-    'im.text.bootstrap', 'im.text.policy', 'im.text.audit', 'im.text.health', 'im.text.shutdown',
+    'im.text.bootstrap', 'im.text.policy', 'im.text.audit', 'im.text.health', 'im.text.shutdown', 'endpoint.audit',
   ]).has(method)
   if (role === 'service_internal') return !maintenance
   return READONLY_METHODS.has(method) || USER_SCAN_METHODS.has(method)

@@ -169,6 +169,42 @@ Napi::Value Remove(const Napi::CallbackInfo& info){auto env=info.Env();if(!gCach
     uint32_t pid=info[0].As<Napi::Number>().Uint32Value();uint64_t ct=uint64_t(info[1].As<Napi::Number>().DoubleValue());bool removed=false;
     for(uint32_t i=0;i<gCache->Header()->capacity;i++){auto slot=&gCache->Slots()[i];if(!slot->occupied||slot->processId!=pid||slot->processCreateTimeMs!=ct)continue;InterlockedIncrement64(&slot->sequence);slot->occupied=0;MemoryBarrier();InterlockedIncrement64(&slot->sequence);removed=true;}return Napi::Boolean::New(env,removed);}
 Napi::Value Close(const Napi::CallbackInfo& info){if(gCache)gCache->Close();return info.Env().Undefined();}
+Napi::Value MonotonicMs(const Napi::CallbackInfo& info) {
+    return Napi::Number::New(info.Env(), static_cast<double>(GetTickCount64()));
+}
+Napi::Value WriteBootstrap(const Napi::CallbackInfo& info) {
+    auto env = info.Env();
+    if (info.Length() != 1 || !info[0].IsObject()) { Napi::TypeError::New(env, "IM_BOOTSTRAP_INVALID").ThrowAsJavaScriptException(); return env.Undefined(); }
+    auto input = info[0].As<Napi::Object>();
+    if (!input.Get("path").IsString() || !input.Get("userSid").IsString() || !input.Get("content").IsBuffer()) {
+        Napi::TypeError::New(env, "IM_BOOTSTRAP_INVALID").ThrowAsJavaScriptException(); return env.Undefined();
+    }
+    const auto path = Wide(input.Get("path")), sid = Wide(input.Get("userSid"));
+    PSID parsed = nullptr;
+    if (!ConvertStringSidToSidW(sid.c_str(), &parsed) || !IsValidSid(parsed)) {
+        if (parsed) LocalFree(parsed); Napi::TypeError::New(env, "IM_BOOTSTRAP_SID_INVALID").ThrowAsJavaScriptException(); return env.Undefined();
+    }
+    LocalFree(parsed);
+    const auto bytes = input.Get("content").As<Napi::Buffer<uint8_t>>();
+    if (bytes.Length() == 0 || bytes.Length() > 16384 || path.find(L'\0') != std::wstring::npos) {
+        Napi::TypeError::New(env, "IM_BOOTSTRAP_INVALID").ThrowAsJavaScriptException(); return env.Undefined();
+    }
+    const std::wstring sddl = L"D:P(A;;FA;;;SY)(A;;FR;;;" + sid + L")";
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &descriptor, nullptr)) {
+        Napi::Error::New(env, "IM_BOOTSTRAP_ACL_FAILED").ThrowAsJavaScriptException(); return env.Undefined();
+    }
+    SECURITY_ATTRIBUTES security{sizeof(security), descriptor, FALSE};
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, &security, CREATE_NEW,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    LocalFree(descriptor);
+    if (file == INVALID_HANDLE_VALUE) { Napi::Error::New(env, "IM_BOOTSTRAP_CREATE_FAILED").ThrowAsJavaScriptException(); return env.Undefined(); }
+    DWORD written = 0;
+    const bool ok = WriteFile(file, bytes.Data(), static_cast<DWORD>(bytes.Length()), &written, nullptr) && written == bytes.Length() && FlushFileBuffers(file);
+    CloseHandle(file);
+    if (!ok) { DeleteFileW(path.c_str()); Napi::Error::New(env, "IM_BOOTSTRAP_WRITE_FAILED").ThrowAsJavaScriptException(); }
+    return Napi::Boolean::New(env, ok);
+}
 Napi::Value Security(const Napi::CallbackInfo& info){
     auto env=info.Env();if(!gCache||!gCache->IsOpen())return Napi::String::New(env,"");
     PSECURITY_DESCRIPTOR descriptor=nullptr;PACL dacl=nullptr;
@@ -181,4 +217,4 @@ Napi::Value Security(const Napi::CallbackInfo& info){
 }
 }
 
-Napi::Object InitImTextAddon(Napi::Env env,Napi::Object exports){auto cache=Napi::Object::New(env);cache.Set("create",Napi::Function::New(env,Create));cache.Set("publish",Napi::Function::New(env,Publish));cache.Set("lookupForContract",Napi::Function::New(env,LookupContract));cache.Set("remove",Napi::Function::New(env,Remove));cache.Set("close",Napi::Function::New(env,Close));cache.Set("securityForContract",Napi::Function::New(env,Security));exports.Set("cache",cache);auto hook=Napi::Object::New(env);InitImTextHookAddon(env,hook);exports.Set("hook",hook);auto uia=Napi::Object::New(env);InitImTextUiaAddon(env,uia);exports.Set("uia",uia);return exports;}
+Napi::Object InitImTextAddon(Napi::Env env,Napi::Object exports){exports.Set("monotonicMs",Napi::Function::New(env,MonotonicMs));exports.Set("writeBootstrap",Napi::Function::New(env,WriteBootstrap));auto cache=Napi::Object::New(env);cache.Set("create",Napi::Function::New(env,Create));cache.Set("publish",Napi::Function::New(env,Publish));cache.Set("lookupForContract",Napi::Function::New(env,LookupContract));cache.Set("remove",Napi::Function::New(env,Remove));cache.Set("close",Napi::Function::New(env,Close));cache.Set("securityForContract",Napi::Function::New(env,Security));exports.Set("cache",cache);auto hook=Napi::Object::New(env);InitImTextHookAddon(env,hook);exports.Set("hook",hook);auto uia=Napi::Object::New(env);InitImTextUiaAddon(env,uia);exports.Set("uia",uia);return exports;}

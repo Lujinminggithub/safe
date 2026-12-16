@@ -10,6 +10,10 @@ export interface WindowsNativeTarget {
   editorWindow: string
   sendWindow: string
   sendCommandId: number
+  editorRuntimeId?: string
+  editorPattern?: string
+  accessible?: boolean
+  sendRectangle?: { left: number; top: number; right: number; bottom: number }
 }
 
 export interface WindowsTargetDiscoverySource {

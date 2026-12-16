@@ -56,6 +56,7 @@ const REGISTRY_TARGET_FIELDS = ['path', 'valueName', 'action'] as const
 const APPLICATION_CONTROL_FIELDS = [
   'enabled', 'imProcessNames', 'imTrustedPublishers', 'cloudProcessNames', 'cloudTrustedPublishers',
   'syncDirectories', 'autoDiscoverSyncDirectories', 'imNetworkFallbackBlock', 'cloudNetworkFallbackBlock',
+  'imSendGesture',
 ] as const
 const HTTPS_INSPECTION_FIELDS = ['compatibilityMode', 'bypassDomains', 'bypassProcessNames'] as const
 const MALWARE_PROTECTION_FIELDS = ['enabled', 'realTime', 'quickScan', 'fullScan', 'incrementalScan', 'engine', 'schedules', 'resourceBudget'] as const

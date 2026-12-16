@@ -13,11 +13,12 @@ try {
     bundle: true, platform: 'node', format: 'cjs', logLevel: 'silent' })
   const { createImTextPlatformAdapter } = require(outfile)
   const inertNative = {
+    monotonicMs: () => 0,
     cache: { create: () => ({ mappingName: 'Local\\x', nonce: 'a'.repeat(32) }), publish: () => true,
       remove: () => true, close: () => {} },
     uia: { discover: () => ({ state: 'unsupported' }), snapshot: () => ({ state: 'unsupported' }),
       watch: () => null, unwatch: () => false },
-    hook: { install: () => ({ success: false, win32Error: 1 }), setContext: () => false,
+    hook: { contentEpoch: () => 0, install: () => ({ success: false, win32Error: 1 }), setContext: () => false,
       remove: () => ({ success: false, win32Error: 1 }), status: () => [] },
   }
   const discovery = { subscribe: () => () => {} }

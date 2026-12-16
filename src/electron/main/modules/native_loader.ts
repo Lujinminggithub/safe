@@ -18,7 +18,11 @@ export interface NativeAddon {
     register: (input: { executablePath: string; arguments: string }) => { success: boolean; win32Error: number }
     remove: () => { success: boolean; win32Error: number }
     activeSession: () => { success: boolean; win32Error: number; sessionId?: number; userSid?: string }
-    launch: (input: { executablePath: string; arguments: string; checkExisting: boolean }) => {
+    sessions: () => Array<{ sessionId: number; userSid: string }>
+    stopVerified: (input: { processId: number; processCreateTimeMs: number; sessionId: number; executablePath: string }) => {
+      success: boolean; win32Error: number
+    }
+    launch: (input: { executablePath: string; arguments: string; checkExisting: boolean; sessionId?: number }) => {
       success: boolean; win32Error: number; processId: number
     }
   }

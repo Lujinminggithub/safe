@@ -43,6 +43,9 @@ for (const architecture of ['x86', 'x64']) {
   fs.mkdirSync(path.dirname(destination), { recursive: true })
   fs.copyFileSync(source, destination)
 }
+const helperSource = path.join(imSourceRoot, 'x86', 'Release', 'PersonalSaferImHookHost.exe')
+if (!fs.existsSync(helperSource)) throw new Error(`[copy-native] IM Hook host missing: ${helperSource}`)
+fs.copyFileSync(helperSource, path.join(imStageRoot, 'x86', 'PersonalSaferImHookHost.exe'))
 
 const canonicalDriverDir = path.join(__dirname, '..', '..', '..', 'build', 'kernel', 'x64', 'Release')
 const legacyDriverDir = path.join(__dirname, '..', '..', 'kernel', 'x64', 'Release')

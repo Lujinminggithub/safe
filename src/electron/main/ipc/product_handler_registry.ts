@@ -3,6 +3,7 @@ import { assertAgentSummaryParams, parseAgentEventsLimit } from '../modules/agen
 import { requestBroker } from '../modules/broker_client'
 
 type AgentBrokerMethod =
+  | 'im.text.status'
   | 'agent.summary'
   | 'agent.events'
   | 'agent.computerInfo'
@@ -53,6 +54,7 @@ export function registerProductHandlers(
   })
 
   dependencies.ipc.handle('app:get-info', () => dependencies.readAppInfo())
+  dependencies.ipc.handle('dlp:get-im-text-status', () => dependencies.requestAgent('im.text.status'))
 
   dependencies.ipc.handle('agent:get-summary', async (_event, params?: unknown) => {
     assertAgentSummaryParams(params)

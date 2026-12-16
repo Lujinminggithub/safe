@@ -68,7 +68,7 @@ function validIdentity(target: ImTarget): boolean {
 }
 
 export class ImTextAgent {
-  private readonly profiles: ImApplicationProfile[]
+  private profiles: ImApplicationProfile[]
   private readonly active = new Map<string, ActiveTarget>()
   private readonly health = new Map<string, ImAdapterHealth>()
   private policy: ImTextPolicy
@@ -85,7 +85,7 @@ export class ImTextAgent {
     this.policy = parseImTextPolicy(options.policy)
     this.policyGeneration = options.policyGeneration
     this.profiles = options.profiles.map(parseImApplicationProfile)
-    if (!this.profiles.length || new Set(this.profiles.map(item => item.adapterId)).size !== this.profiles.length) {
+    if (new Set(this.profiles.map(item => item.adapterId)).size !== this.profiles.length) {
       throw new Error('IM_AGENT_PROFILES_INVALID')
     }
   }
@@ -127,14 +127,30 @@ export class ImTextAgent {
     this.dependencies.logger.info('IM_AGENT_STOPPED', { sessionId: this.options.sessionId })
   }
 
-  updatePolicy(input: { policy: ImTextPolicy; policyGeneration: number }): void {
+  updatePolicy(input: { policy: ImTextPolicy; policyGeneration: number; profiles?: ImApplicationProfile[] }): void {
     if (!validPositive(input.policyGeneration, 0xffff_ffff) || input.policyGeneration <= this.policyGeneration) {
       throw new Error('IM_AGENT_POLICY_GENERATION_INVALID')
     }
-    this.policy = parseImTextPolicy(input.policy)
+    const policy = parseImTextPolicy(input.policy)
+    const profiles = input.profiles?.map(parseImApplicationProfile) || this.profiles
+    if (new Set(profiles.map(item => item.adapterId)).size !== profiles.length) throw new Error('IM_AGENT_PROFILES_INVALID')
+    this.policy = policy
+    this.profiles = profiles
     this.policyGeneration = input.policyGeneration
     for (const state of this.active.values()) {
+      const nextProfile = this.profileFor(state.target)
+      if (!this.policy.enabled || !nextProfile) {
+        this.removeTarget(state)
+        this.active.delete(state.target.identity.targetId)
+        this.recordHealth(state.target, 'disabled', null)
+        continue
+      }
+      state.profile = nextProfile
       state.cancelPending?.()
+      this.dependencies.adapter.interception.update(state.interception, {
+        policyGeneration: this.policyGeneration, contentRevision: state.revision,
+        contentSha256: '0'.repeat(64), failureMode: this.policy.failureMode, sendGesture: state.profile.sendGesture || 'enter',
+      })
       state.cancelPending = this.dependencies.schedule(() => this.evaluateTarget(state), 0)
     }
   }
@@ -151,6 +167,11 @@ export class ImTextAgent {
   }
 
   private recordHealth(target: ImTarget, state: ImAdapterHealth['state'], errorCode: string | null): void {
+    if (!this.health.has(target.identity.targetId) && this.health.size >= 64) {
+      const removable = [...this.health.keys()].find(key => !this.active.has(key))
+      if (removable) this.health.delete(removable)
+      else return
+    }
     this.health.set(target.identity.targetId, {
       schemaVersion: 1, adapterId: target.adapterId, platform: target.identity.platform, state,
       architecture: target.architecture, processId: target.identity.processId,
@@ -160,7 +181,9 @@ export class ImTextAgent {
   }
 
   private async startTargetSafe(target: ImTarget): Promise<void> {
-    if (!validIdentity(target)) { this.dependencies.logger.error('IM_TARGET_INVALID'); return }
+    if (!validIdentity(target) || target.identity.platform !== this.dependencies.adapter.platform) {
+      this.dependencies.logger.error('IM_TARGET_INVALID'); return
+    }
     try { await this.startTarget(target) } catch {
       this.recordHealth(target, 'degraded', 'IM_TARGET_START_FAILED')
       this.dependencies.logger.error('IM_TARGET_START_FAILED', { processId: target.identity.processId })
@@ -169,6 +192,7 @@ export class ImTextAgent {
 
   private async startTarget(target: ImTarget): Promise<void> {
     if (!this.started || this.active.has(target.identity.targetId)) return
+    if (!this.policy.enabled) { this.recordHealth(target, 'disabled', null); return }
     if (this.active.size >= this.options.maxTargets) { this.recordHealth(target, 'degraded', 'IM_TARGET_LIMIT'); return }
     const profile = this.profileFor(target)
     if (!profile) { this.recordHealth(target, 'unsupported', 'IM_DESCRIPTOR_MISMATCH'); return }
@@ -181,6 +205,8 @@ export class ImTextAgent {
     }
     const installed = this.dependencies.adapter.interception.install(target, probe.editor, {
       policyGeneration: this.policyGeneration,
+      failureMode: this.policy.failureMode,
+      sendGesture: profile.sendGesture || 'enter',
     })
     if (!installed.success || !installed.handle) {
       this.recordHealth(target, 'degraded', installed.errorCode || 'IM_INTERCEPTION_INSTALL_FAILED')
@@ -196,6 +222,7 @@ export class ImTextAgent {
     }
     state.watch = watch
     this.active.set(target.identity.targetId, state)
+    state.cancelPending = this.dependencies.schedule(() => this.evaluateTarget(state), this.options.debounceMs)
     this.recordHealth(target, this.policy.enabled ? 'active' : 'disabled', null)
   }
 
@@ -203,15 +230,23 @@ export class ImTextAgent {
     if (!this.active.has(state.target.identity.targetId)) return
     state.revision++
     state.cancelPending?.()
+    this.dependencies.adapter.interception.update(state.interception, {
+      policyGeneration: this.policyGeneration, contentRevision: state.revision, contentSha256: '0'.repeat(64),
+      failureMode: this.policy.failureMode, sendGesture: state.profile.sendGesture || 'enter',
+    })
     state.cancelPending = this.dependencies.schedule(() => this.evaluateTarget(state), this.options.debounceMs)
   }
 
   private async evaluateTarget(state: ActiveTarget): Promise<void> {
     state.cancelPending = undefined
     if (!this.active.has(state.target.identity.targetId)) return
-    const snapshot = this.dependencies.adapter.editors.snapshot(state.editor)
+    let snapshot
+    try { snapshot = this.dependencies.adapter.editors.snapshot(state.editor) } catch {
+      snapshot = { state: 'degraded', errorCode: 'IM_EDITOR_SNAPSHOT_UNAVAILABLE' as const }
+    }
     if (snapshot.state !== 'active' || typeof snapshot.text !== 'string' || snapshot.editorId !== state.editor.editorId) {
       this.recordHealth(state.target, 'degraded', snapshot.errorCode || 'IM_EDITOR_SNAPSHOT_UNAVAILABLE')
+      state.cancelPending = this.dependencies.schedule(() => this.evaluateTarget(state), Math.max(100, this.options.debounceMs))
       return
     }
     const temporary = Buffer.from(snapshot.text, 'utf8')
@@ -224,6 +259,8 @@ export class ImTextAgent {
           !this.dependencies.adapter.interception.update(state.interception, {
             policyGeneration: verdict.policyGeneration, contentRevision: verdict.contentRevision,
             contentSha256: verdict.contentSha256,
+            versionToken: snapshot.versionToken,
+            failureMode: this.policy.failureMode, sendGesture: state.profile.sendGesture || 'enter',
           })) {
         this.recordHealth(state.target, 'degraded', 'IM_VERDICT_STORE_UNAVAILABLE')
         return
@@ -241,11 +278,19 @@ export class ImTextAgent {
     } catch {
       this.recordHealth(state.target, 'degraded', 'IM_EVALUATION_FAILED')
       this.dependencies.logger.error('IM_EVALUATION_FAILED', { processId: state.target.identity.processId })
-    } finally { temporary.fill(0) }
+    } finally {
+      temporary.fill(0)
+      if (this.active.has(state.target.identity.targetId) && !state.cancelPending) {
+        state.cancelPending = this.dependencies.schedule(() => this.evaluateTarget(state),
+          Math.max(50, Math.floor(this.policy.verdictTtlMs / 2)))
+      }
+    }
   }
 
   private async exitTargetSafe(identity: ImTarget['identity']): Promise<void> {
     try {
+      const health = this.health.get(identity.targetId)
+      if (health?.processInstanceId === identity.processInstanceId) this.health.delete(identity.targetId)
       const state = this.active.get(identity.targetId)
       if (!state || state.target.identity.processInstanceId !== identity.processInstanceId) return
       this.removeTarget(state)

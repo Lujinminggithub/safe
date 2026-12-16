@@ -27,6 +27,7 @@ interface FileQuarantineInput {
   actorProcessKey: string
   policyGeneration: number
   expectedIdentity: EdrFileIdentity
+  detectedSha256?: string
 }
 
 export interface PersistenceRollbackInput {
@@ -70,11 +71,19 @@ export class EdrRecoveryExecutor {
     if (existing) {
       const quarantinePath = String(existing.fileIdentity.quarantinePath || '')
       if (!quarantinePath || !existsSync(quarantinePath)) throw new Error('EDR_QUARANTINE_RESULT_MISSING')
+      const actual = this.inspectFile(quarantinePath)
+      if (actual.sha256 !== existing.fileIdentity.sha256 || actual.fileId !== existing.fileIdentity.fileId ||
+          actual.device !== existing.fileIdentity.device || actual.size !== existing.fileIdentity.size ||
+          (input.detectedSha256 !== undefined && actual.sha256 !== input.detectedSha256)) {
+        throw new Error('EDR_QUARANTINE_IDENTITY_CHANGED')
+      }
       return { success: true, quarantinePath, sha256: String(existing.fileIdentity.sha256 || '') }
     }
     const sourcePath = resolve(input.sourcePath)
     if (!isAbsolute(input.sourcePath) || this.isInside(this.quarantineRoot, sourcePath)) throw new Error('EDR_QUARANTINE_PATH_INVALID')
     const current = this.inspectFile(sourcePath)
+    if (input.detectedSha256 !== undefined && (!/^[a-f0-9]{64}$/u.test(input.detectedSha256) ||
+        current.sha256 !== input.detectedSha256)) throw new Error('EDR_DETECTED_CONTENT_MISMATCH')
     if (JSON.stringify(current) !== JSON.stringify(input.expectedIdentity)) throw new Error('EDR_FILE_IDENTITY_MISMATCH')
     const directory = join(this.quarantineRoot, this.safeId(input.responseId))
     mkdirSync(directory, { recursive: false })

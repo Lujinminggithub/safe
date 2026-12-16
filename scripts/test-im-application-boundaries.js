@@ -25,12 +25,16 @@ try {
       surfaceId: 'surface-1', editorId: 'editor-1' } }
   const editor = { ...target.identity, passwordProtected: false, readableText: true }
   let currentText = ''
+  let failSnapshot = false
   const adapter = {
     platform: 'windows',
     discovery: { subscribe: handlers => { lifecycle = handlers; return () => { lifecycle = undefined } } },
     editors: {
       probe: () => ({ state: 'active', editor }),
-      snapshot: () => ({ state: 'active', text: currentText, editorId: editor.editorId }),
+      snapshot: () => {
+        if (failSnapshot) { failSnapshot = false; return { state: 'degraded', errorCode: 'IM_EDITOR_SNAPSHOT_UNAVAILABLE' } }
+        return { state: 'active', text: currentText, editorId: editor.editorId }
+      },
       watch: (_editor, callback) => { changed = callback; return 'watch-1' },
       unwatch: () => true,
     },
@@ -76,9 +80,26 @@ try {
     assert.equal(published[0].contentRevision, 2)
     assert.equal(JSON.stringify(published).includes('SECRET-7'), false)
     assert.equal(JSON.stringify(logs).includes('SECRET-7'), false)
+    failSnapshot = true; changed()
+    await advance(100)
+    assert.equal(published.length, 1)
+    await advance(100)
+    assert.equal(published.length, 2, 'transient snapshot failure stopped evaluation retries')
     await lifecycle.exited(target.identity)
     assert.equal(activeInterceptions, 0)
     await agent.stop()
+
+    const disabled = new ImTextAgent({ sessionId: 2, sessionPrincipal: 'principal-2', policyGeneration: 1,
+      policy: { ...policy, enabled: false }, profiles: [], debounceMs: 100, maxTargets: 2 }, {
+      adapter, monotonicMs: () => now, nowIso: () => new Date(1700000000000).toISOString(),
+      schedule: () => () => {}, logger: { info: () => {}, error: () => {} },
+    })
+    await disabled.start()
+    await lifecycle.started(target)
+    assert.equal(activeInterceptions, 0, 'disabled configuration installed an interception')
+    await lifecycle.exited(target.identity)
+    assert.deepEqual(disabled.status(), [], 'non-active target left stale health after process exit')
+    await disabled.stop()
 
     const forbidden = /(?:electron|native_loader|process\.platform|\bHWND\b|\bSID\b|\bUIA\b|hookDll|mappingName|sendCommandId|win32Error)/u
     for (const file of ['ports.ts', 'agent.ts']) {
