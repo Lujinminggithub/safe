@@ -45,8 +45,8 @@ function persist(): void {
 }
 
 export function classificationCacheKey(fileName: string, policyGeneration: number,
-  size: number, modifiedMs: number): string {
-  return `${policyGeneration}:${size}:${modifiedMs}:${fileName.toLowerCase()}`
+  size: number, modifiedMs: number, instance?: { device: string; fileId: string; changedNs: string }): string {
+  return `${policyGeneration}:${size}:${modifiedMs}:${instance ? `${instance.device}:${instance.fileId}:${instance.changedNs}:` : ''}${fileName.toLowerCase()}`
 }
 
 export function getCachedClassification(key: string): ContentScanResult | null {

@@ -66,11 +66,15 @@ async function main() {
     }
 
     registerProductHandlers(dependencies)
+    assert.equal(typeof handles.get('dlp:get-im-text-status'), 'function', 'product registry omits IM status')
+    await handles.get('dlp:get-im-text-status')({})
+    assert.deepEqual(calls.shift(), ['im.text.status', undefined])
     assert.deepEqual([...handles.keys()].sort(), [
       'agent:cancel-scan', 'agent:delete-finding', 'agent:get-computer-info', 'agent:get-events',
       'agent:get-scan-findings', 'agent:get-scans', 'agent:get-summary', 'agent:pause-scan',
       'agent:restore-finding', 'agent:resume-scan', 'agent:review-finding', 'agent:start-scan', 'app:get-info',
       'cleanup:cancel', 'cleanup:execute', 'cleanup:scan',
+      'dlp:get-im-text-status',
     ])
     assert.deepEqual([...listeners.keys()], ['app:close-window'])
     assert.deepEqual(await handles.get('app:get-info')(), {

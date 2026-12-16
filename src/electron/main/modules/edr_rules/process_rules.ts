@@ -65,6 +65,7 @@ export function inspectProcessStart(
         imagePath: node.imagePath,
         source: normalizedPath(node.imagePath).includes('\\downloads\\') ? 'downloads' : 'user-writable',
         signatureTrusted: node.identity?.signatureTrusted ?? null,
+        sha256: node.identity?.sha256 || '',
         publisher: node.identity?.publisher || '',
         parentProcessKey: parent?.processKey || '',
         parentProcessName: parent?.processName || '',

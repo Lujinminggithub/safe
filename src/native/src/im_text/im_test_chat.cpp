@@ -95,9 +95,20 @@ void ProcessCommand() {
     if (!end || *end != '\0' || sequence <= gLastCommand) return;
     gLastCommand = sequence;
     if (action == "set") SetWindowTextW(gEditor, FromUtf8(text).c_str());
+    else if (action == "delete") {
+        SendMessageW(gEditor, EM_SETSEL, 0, -1); SendMessageW(gEditor, WM_KEYDOWN, VK_DELETE, 0);
+    }
+    else if (action == "undo") SendMessageW(gEditor, WM_UNDO, 0, 0);
     else if (action == "enter") PostMessageW(gEditor, WM_KEYDOWN, VK_RETURN, 0);
-    else if (action == "ctrl-enter") PostMessageW(gEditor, WM_KEYDOWN, VK_RETURN, PS_IM_CTRL_ENTER_MARKER);
-    else if (action == "send") PostMessageW(gTop, WM_COMMAND, MAKEWPARAM(kSendCommandId, BN_CLICKED), 0);
+    else if (action == "ctrl-enter") {
+        BYTE keys[256]{}; GetKeyboardState(keys); keys[VK_CONTROL] |= 0x80; SetKeyboardState(keys);
+        PostMessageW(gEditor, WM_KEYDOWN, VK_RETURN, 0);
+        PostMessageW(gTop, WM_APP + 2, 0, 0);
+    }
+    else if (action == "send") {
+        PostMessageW(gSend, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(10, 10));
+        PostMessageW(gSend, WM_LBUTTONUP, 0, MAKELPARAM(10, 10));
+    }
     else if (action == "hang") { WriteContract(); gHangText = true; return; }
     else if (action == "unhang") gHangText = false;
     else if (action == "destroy-editor") { DestroyWindow(gEditor); gEditor = nullptr; }
@@ -118,7 +129,7 @@ LRESULT CALLBACK EditProc(HWND window, UINT message, WPARAM wParam, LPARAM lPara
     if (gHangText && (message == WM_GETTEXT || message == WM_GETTEXTLENGTH)) Sleep(250);
     if (message == WM_KEYDOWN && wParam == VK_RETURN) {
         gSwallowReturnChar = true;
-        if ((lParam & PS_IM_CTRL_ENTER_MARKER) != 0) {
+        if ((GetKeyState(VK_CONTROL) & 0x8000) != 0) {
             const int length = GetWindowTextLengthW(window);
             SendMessageW(window, EM_SETSEL, length, length); SendMessageW(window, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(L"\r\n"));
             PostMessageW(gTop, PS_IM_MSG_CONTENT_CHANGED, 0, 0);
@@ -140,6 +151,9 @@ LRESULT CALLBACK EditProc(HWND window, UINT message, WPARAM wParam, LPARAM lPara
 
 LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
     switch (message) {
+        case WM_APP + 2: {
+            BYTE keys[256]{}; GetKeyboardState(keys); keys[VK_CONTROL] &= 0x7f; SetKeyboardState(keys); return 0;
+        }
         case WM_TIMER: ProcessCommand(); return 0;
         case WM_COMMAND:
             if (LOWORD(wParam) == kSendCommandId && HIWORD(wParam) == BN_CLICKED) { Deliver(); return 0; }
@@ -168,8 +182,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int) {
     gTop = CreateWindowExW(0, kWindowClass, L"PersonalSafer IM Test Chat", WS_OVERLAPPEDWINDOW,
         CW_USEDEFAULT, CW_USEDEFAULT, 520, 240, nullptr, nullptr, instance, nullptr);
     if (!gTop) return 4;
+    HWND editorContainer = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE,
+        20, 20, 360, 140, gTop, nullptr, instance, nullptr);
     gEditor = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_AUTOVSCROLL,
-        20, 20, 360, 140, gTop, reinterpret_cast<HMENU>(static_cast<INT_PTR>(2001)), instance, nullptr);
+        0, 0, 360, 140, editorContainer, reinterpret_cast<HMENU>(static_cast<INT_PTR>(2001)), instance, nullptr);
     gSend = CreateWindowExW(0, L"BUTTON", L"Send", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
         395, 110, 90, 35, gTop, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kSendCommandId)), instance, nullptr);
     gPassword = CreateWindowExW(0, L"EDIT", L"password", WS_CHILD | ES_PASSWORD,

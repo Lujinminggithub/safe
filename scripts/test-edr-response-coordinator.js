@@ -109,6 +109,22 @@ async function main() {
     assert.equal(failed.state, 'failed')
     assert.equal(attempts, 3)
     assert.equal(failed.attempts, 3)
+    let timedCalls = 0
+    let releaseTimed
+    const timed = new EdrResponseCoordinator({
+      store: new EdrResponseStore(join(storageRoot, 'timeout')), getPolicy: () => policy,
+      getIncident: () => incident(), getFinding: () => finding(),
+      getCapabilities: () => [{ id: 'network_isolation', state: 'active' }],
+      execute: () => { timedCalls++; return new Promise(resolve => { releaseTimed = resolve }) },
+      audit: () => {}, sleep: async () => {}, deadlineMs: 100, maxAttempts: 3,
+    })
+    // Keep the test alive while the deliberately uncooperative native operation is pending.
+    const keepAlive = setInterval(() => {}, 500)
+    const uncertain = await timed.run(request('timeout-uncertain'))
+    clearInterval(keepAlive)
+    releaseTimed({ isolated: true })
+    assert.equal(uncertain.errorCode, 'EDR_RESPONSE_TIMEOUT')
+    assert.equal(timedCalls, 1, 'timed-out side effect was executed again before cancellation confirmation')
     process.stdout.write('EDR response coordinator tests passed.\n')
   } finally {
     rmSync(storageRoot, { recursive: true, force: true })

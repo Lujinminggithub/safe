@@ -97,7 +97,7 @@ export function requestBroker(method: BrokerMethod, params?: any,
   return requestBrokerInternal(method, params, timeoutMs)
 }
 
-export function requestImSessionBroker(method: Extract<BrokerMethod, `im.text.${string}`>, params: any,
+export function requestImSessionBroker(method: Extract<BrokerMethod, `im.text.${string}` | 'endpoint.audit'>, params: any,
     session: { token: Buffer; sessionId: number; userSid: string }, timeoutMs = BROKER_REQUEST_TIMEOUT_MS): Promise<any> {
   return requestBrokerInternal(method, params, timeoutMs, request => createImSessionAgentRequestAuth(request,
     session.token, { sessionId: session.sessionId, userSid: session.userSid }))

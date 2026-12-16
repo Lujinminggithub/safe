@@ -18,13 +18,23 @@ struct HookState {
     DWORD uiThreadId = 0;
     HMODULE module = nullptr;
     HHOOK hook = nullptr;
+    HHOOK observationHook = nullptr;
     HANDLE process = nullptr;
+    HANDLE helperProcess = nullptr;
+    HANDLE helperStop = nullptr;
     HANDLE mapping = nullptr;
     PS_IM_HOOK_CONTEXT* context = nullptr;
     std::wstring mappingName;
 
     ~HookState() {
+        if (helperStop) SetEvent(helperStop);
+        if (helperProcess) {
+            if (WaitForSingleObject(helperProcess, 2000) != WAIT_OBJECT_0) TerminateProcess(helperProcess, ERROR_TIMEOUT);
+            CloseHandle(helperProcess);
+        }
+        if (helperStop) CloseHandle(helperStop);
         if (hook) UnhookWindowsHookEx(hook);
+        if (observationHook) UnhookWindowsHookEx(observationHook);
         if (context) UnmapViewOfFile(context);
         if (mapping) CloseHandle(mapping);
         if (module) FreeLibrary(module);
@@ -119,7 +129,7 @@ bool ValidateTarget(DWORD processId, uint64_t expectedCreateTime, DWORD threadId
     return true;
 }
 
-bool BuildMappingSecurity(SECURITY_ATTRIBUTES& attributes, PSECURITY_DESCRIPTOR& descriptor) {
+bool BuildMappingSecurity(SECURITY_ATTRIBUTES& attributes, PSECURITY_DESCRIPTOR& descriptor, bool eventAccess = false) {
     HANDLE token = nullptr;
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
     DWORD bytes = 0;
@@ -129,7 +139,7 @@ bool BuildMappingSecurity(SECURITY_ATTRIBUTES& attributes, PSECURITY_DESCRIPTOR&
     CloseHandle(token);
     LPWSTR sid = nullptr;
     if (!ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(storage.get())->User.Sid, &sid)) return false;
-    const std::wstring sddl = L"D:P(A;;GA;;;SY)(A;;GRGW;;;" + std::wstring(sid) + L")";
+    const std::wstring sddl = std::wstring(L"D:P(A;;GA;;;SY)(A;;") + (eventAccess ? L"GA" : L"GRGW") + L";;;" + std::wstring(sid) + L")";
     LocalFree(sid);
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &descriptor, nullptr)) return false;
     attributes = {sizeof(attributes), descriptor, FALSE};
@@ -143,6 +153,32 @@ Napi::Object Result(Napi::Env env, bool success, DWORD error) {
     return result;
 }
 
+DWORD StartX86Helper(HookState& state, const std::wstring& dllPath) {
+    std::wstring executable = dllPath.substr(0, dllPath.find_last_of(L"\\/") + 1) + L"PersonalSaferImHookHost.exe";
+    SECURITY_ATTRIBUTES security{}; PSECURITY_DESCRIPTOR descriptor = nullptr;
+    if (!BuildMappingSecurity(security, descriptor, true)) return GetLastError();
+    const std::wstring prefix = state.mappingName + L"-" + std::to_wstring(GetCurrentProcessId());
+    state.helperStop = CreateEventW(&security, TRUE, FALSE, (prefix + L"-stop").c_str());
+    const bool existingStop = GetLastError() == ERROR_ALREADY_EXISTS;
+    HANDLE ready = CreateEventW(&security, TRUE, FALSE, (prefix + L"-ready").c_str());
+    const bool existingReady = GetLastError() == ERROR_ALREADY_EXISTS;
+    LocalFree(descriptor);
+    if (!state.helperStop || !ready || existingStop || existingReady) { if (ready) CloseHandle(ready); return ERROR_ALREADY_EXISTS; }
+    std::wstring command = L"\"" + executable + L"\" " + std::to_wstring(state.processId) + L" " +
+        std::to_wstring(state.uiThreadId) + L" " + std::to_wstring(GetCurrentProcessId());
+    STARTUPINFOW startup{}; startup.cb = sizeof(startup); startup.dwFlags = STARTF_USESHOWWINDOW; startup.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION child{};
+    if (!CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+        nullptr, nullptr, &startup, &child)) { const DWORD error = GetLastError(); CloseHandle(ready); return error; }
+    state.helperProcess = child.hProcess; CloseHandle(child.hThread);
+    HANDLE waits[] = {ready, state.helperProcess};
+    const DWORD wait = WaitForMultipleObjects(2, waits, FALSE, 3000);
+    DWORD result = ERROR_DLL_INIT_FAILED;
+    if (wait == WAIT_OBJECT_0) result = ERROR_SUCCESS;
+    else if (wait == WAIT_OBJECT_0 + 1) GetExitCodeProcess(state.helperProcess, &result);
+    CloseHandle(ready); return result;
+}
+
 Napi::Value Install(const Napi::CallbackInfo& info) {
     const auto env = info.Env();
     if (info.Length() != 1 || !info[0].IsObject()) {
@@ -151,6 +187,7 @@ Napi::Value Install(const Napi::CallbackInfo& info) {
     }
     const auto input = info[0].As<Napi::Object>();
     uint32_t sessionId = 0, processId = 0, uiThreadId = 0, generation = 0, sendCommandId = 0;
+    uint32_t sendGesture = PsImSendEnter, failureMode = PsImFailureAudit;
     uint64_t createTime = 0, topValue = 0, editorValue = 0, sendValue = 0;
     if (!ReadU32(input, "sessionId", sessionId) || !ReadU32(input, "processId", processId) ||
         !ReadU32(input, "uiThreadId", uiThreadId) || !ReadU32(input, "policyGeneration", generation) ||
@@ -161,6 +198,18 @@ Napi::Value Install(const Napi::CallbackInfo& info) {
         !input.Get("editorRuntimeId").IsString()) {
         Napi::TypeError::New(env, "IM_HOOK_INSTALL_INVALID").ThrowAsJavaScriptException();
         return env.Undefined();
+    }
+    if (input.Has("sendGesture")) {
+        if (!input.Get("sendGesture").IsString()) return Result(env, false, ERROR_INVALID_PARAMETER);
+        const auto value = input.Get("sendGesture").As<Napi::String>().Utf8Value();
+        sendGesture = value == "enter" ? PsImSendEnter : value == "ctrl-enter" ? PsImSendCtrlEnter : 0;
+        if (!sendGesture) return Result(env, false, ERROR_INVALID_PARAMETER);
+    }
+    if (input.Has("failureMode")) {
+        if (!input.Get("failureMode").IsString()) return Result(env, false, ERROR_INVALID_PARAMETER);
+        const auto value = input.Get("failureMode").As<Napi::String>().Utf8Value();
+        failureMode = value == "audit" ? PsImFailureAudit : value == "block" ? PsImFailureBlock : 0;
+        if (!failureMode) return Result(env, false, ERROR_INVALID_PARAMETER);
     }
     if (gHooks.size() >= 64) return Result(env, false, ERROR_TOO_MANY_OPEN_FILES);
     for (const auto& entry : gHooks) if (entry.second->processId == processId) return Result(env, false, ERROR_ALREADY_EXISTS);
@@ -215,15 +264,38 @@ Napi::Value Install(const Napi::CallbackInfo& info) {
     context.policyGeneration = generation; context.processCreateTimeMs = createTime;
     context.topLevelWindow = topValue; context.editorWindow = editorValue; context.sendWindow = sendValue;
     context.sendCommandId = sendCommandId;
+    context.sendGesture = sendGesture; context.failureMode = failureMode;
     CopyWide(verdictMapping, context.verdictMappingName); CopyWide(topText, context.topLevelWindowText);
     CopyWide(runtimeId, context.editorRuntimeId); memcpy(context.nonce, nonce.data(), nonce.size());
 
-    state->module = LoadLibraryW(Wide(input.Get("hookDllPath")).c_str());
-    if (!state->module) return Result(env, false, GetLastError());
+    const std::wstring dllPath = Wide(input.Get("hookDllPath"));
+    state->module = LoadLibraryW(dllPath.c_str());
+    if (!state->module) {
+        const DWORD loadError = GetLastError();
+#ifdef _WIN64
+        if (loadError == ERROR_BAD_EXE_FORMAT) {
+            BOOL targetWow64 = FALSE;
+            HANDLE target = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, processId);
+            const bool x86 = target && IsWow64Process(target, &targetWow64) && targetWow64;
+            if (target) CloseHandle(target);
+            if (x86) {
+                const DWORD helperError = StartX86Helper(*state, dllPath);
+                if (helperError != ERROR_SUCCESS) return Result(env, false, helperError);
+                const std::string id = state->id; gHooks.emplace(id, std::move(state));
+                auto result = Result(env, true, ERROR_SUCCESS); result.Set("hookId", id); return result;
+            }
+        }
+#endif
+        return Result(env, false, loadError);
+    }
     const auto callback = reinterpret_cast<HOOKPROC>(GetProcAddress(state->module, "GetMsgProc"));
     if (!callback) return Result(env, false, ERROR_PROC_NOT_FOUND);
     state->hook = SetWindowsHookExW(WH_GETMESSAGE, callback, state->module, uiThreadId);
     if (!state->hook) return Result(env, false, GetLastError());
+    const auto observer = reinterpret_cast<HOOKPROC>(GetProcAddress(state->module, "CallWndProc"));
+    if (!observer) return Result(env, false, ERROR_PROC_NOT_FOUND);
+    state->observationHook = SetWindowsHookExW(WH_CALLWNDPROC, observer, state->module, uiThreadId);
+    if (!state->observationHook) return Result(env, false, GetLastError());
     const std::string id = state->id;
     gHooks.emplace(id, std::move(state));
     auto result = Result(env, true, ERROR_SUCCESS);
@@ -236,19 +308,48 @@ Napi::Value SetContext(const Napi::CallbackInfo& info) {
     if (info.Length() != 2 || !info[0].IsString() || !info[1].IsObject()) return Napi::Boolean::New(env, false);
     const auto found = gHooks.find(info[0].As<Napi::String>().Utf8Value());
     if (found == gHooks.end()) return Napi::Boolean::New(env, false);
-    auto input = info[1].As<Napi::Object>(); uint64_t revision = 0; uint32_t policyGeneration = 0;
+    auto input = info[1].As<Napi::Object>(); uint64_t revision = 0; uint32_t policyGeneration = 0, failureMode = 0, sendGesture = 0;
     std::array<uint8_t, PS_IM_CONTENT_SHA256_BYTES> digest{};
     if (!ReadU64(input, "contentRevision", revision, true) || !input.Get("contentSha256").IsString() ||
         !DecodeHex(input.Get("contentSha256").As<Napi::String>().Utf8Value(), digest.data(), digest.size()) ||
         (input.Has("policyGeneration") && !ReadU32(input, "policyGeneration", policyGeneration))) return Napi::Boolean::New(env, false);
+    if (input.Has("failureMode")) {
+        if (!input.Get("failureMode").IsString()) return Napi::Boolean::New(env, false);
+        const auto value = input.Get("failureMode").As<Napi::String>().Utf8Value();
+        failureMode = value == "audit" ? PsImFailureAudit : value == "block" ? PsImFailureBlock : 0;
+        if (!failureMode) return Napi::Boolean::New(env, false);
+    }
+    if (input.Has("sendGesture")) {
+        if (!input.Get("sendGesture").IsString()) return Napi::Boolean::New(env, false);
+        const auto value = input.Get("sendGesture").As<Napi::String>().Utf8Value();
+        sendGesture = value == "enter" ? PsImSendEnter : value == "ctrl-enter" ? PsImSendCtrlEnter : 0;
+        if (!sendGesture) return Napi::Boolean::New(env, false);
+    }
     auto context = found->second->context;
+    LONG64 expectedEpoch = InterlockedCompareExchange64(&context->mutationEpoch, 0, 0);
+    if (input.Has("expectedEpoch")) {
+        uint64_t supplied = 0;
+        if (!ReadU64(input, "expectedEpoch", supplied, true) || static_cast<LONG64>(supplied) != expectedEpoch)
+            return Napi::Boolean::New(env, false);
+        expectedEpoch = static_cast<LONG64>(supplied);
+    }
     InterlockedIncrement64(&context->contentSequence);
     context->contentRevision = revision;
+    context->boundEpoch = expectedEpoch;
     if (policyGeneration) context->policyGeneration = policyGeneration;
+    if (failureMode) context->failureMode = failureMode;
+    if (sendGesture) context->sendGesture = sendGesture;
     memcpy(context->contentSha256, digest.data(), digest.size());
     MemoryBarrier();
     InterlockedIncrement64(&context->contentSequence);
     return Napi::Boolean::New(env, true);
+}
+
+Napi::Value ContentEpoch(const Napi::CallbackInfo& info) {
+    if (info.Length() != 1 || !info[0].IsString()) return info.Env().Null();
+    const auto found = gHooks.find(info[0].As<Napi::String>().Utf8Value());
+    if (found == gHooks.end()) return info.Env().Null();
+    return Napi::Number::New(info.Env(), static_cast<double>(InterlockedCompareExchange64(&found->second->context->mutationEpoch, 0, 0)));
 }
 
 Napi::Value Remove(const Napi::CallbackInfo& info) {
@@ -276,6 +377,8 @@ Napi::Value Status(const Napi::CallbackInfo& info) {
         item.Set("hookId", entry.first); item.Set("processId", entry.second->processId);
         item.Set("processCreateTimeMs", Napi::Number::New(env, static_cast<double>(entry.second->processCreateTimeMs)));
         item.Set("uiThreadId", entry.second->uiThreadId); item.Set("active", true);
+        item.Set("blockedInputs", Napi::Number::New(env, static_cast<double>(entry.second->context->blockedInputs)));
+        item.Set("allowedInputs", Napi::Number::New(env, static_cast<double>(entry.second->context->allowedInputs)));
         result.Set(index++, item);
     }
     return result;
@@ -286,6 +389,7 @@ Napi::Value Status(const Napi::CallbackInfo& info) {
 Napi::Object InitImTextHookAddon(Napi::Env env, Napi::Object exports) {
     exports.Set("install", Napi::Function::New(env, Install));
     exports.Set("setContext", Napi::Function::New(env, SetContext));
+    exports.Set("contentEpoch", Napi::Function::New(env, ContentEpoch));
     exports.Set("remove", Napi::Function::New(env, Remove));
     exports.Set("status", Napi::Function::New(env, Status));
     return exports;

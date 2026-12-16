@@ -54,7 +54,7 @@ try {
   assert.deepEqual(projected.profiles, [])
   const enabled = broker.projectImTextConfiguration({ applicationControl: {
     imProcessNames: ['chat.exe'], imTrustedPublishers: ['Trusted Publisher'],
-  }, fileContentInspection: { enabled: true, failureMode: 'block', keywords: ['secret'],
+  }, fileContentInspection: { enabled: true, failureMode: 'closed', keywords: ['secret'],
     regexPatterns: [], dictionaries: [], labels: [], limits: { maxExtractedTextChars: 1000 } } }, 8)
   assert.equal(enabled.policy.enabled, true)
   assert.equal(enabled.policy.failureMode, 'block')

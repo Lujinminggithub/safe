@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 import { useScannerStore } from '@/stores/scanner'
 import DiskCleanupPanel from './DiskCleanupPanel.vue'
+import ImProtectionPanel from './ImProtectionPanel.vue'
 
 const scanner = useScannerStore()
 const cleanupVisible = ref(false)
@@ -17,6 +18,7 @@ const cleanupVisible = ref(false)
       <button type="button" disabled><i>+</i><strong>修复保护</strong><span>需要时由管理员发起</span></button>
     </div>
     <DiskCleanupPanel v-if="cleanupVisible" />
+    <ImProtectionPanel />
   </section>
 </template>
 

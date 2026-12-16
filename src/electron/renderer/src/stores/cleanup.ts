@@ -1,5 +1,6 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
+import type { CleanupRuleId, CleanupPlanView, CleanupExecutionView } from '@/types/global'
 
 export const CLEANUP_OPTIONS: ReadonlyArray<{ id: CleanupRuleId; label: string; description: string }> = [
   { id: 'user-temp', label: '用户临时文件', description: '应用和安装程序留下的临时缓存' },

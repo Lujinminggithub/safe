@@ -24,6 +24,7 @@ export interface FileVerdictResult {
 }
 
 export interface FileAdjudicationContext {
+  policySnapshot?: any
   processId?: number
   processName?: string
   direction?: string
@@ -90,7 +91,7 @@ function isInternalRuntimeRead(fileName: string, context?: FileAdjudicationConte
 
 export async function adjudicateFile(fileName: string, channel = 'local',
   context?: FileAdjudicationContext): Promise<FileVerdictResult | null> {
-  const policy = getPersistedPolicy()
+  const policy = context?.policySnapshot || getPersistedPolicy()
   const config = policy.fileContentInspection
   if (!config?.enabled || !fileName) return null
   if (!context?.forceInspection && isInternalRuntimeRead(fileName, context)) {
@@ -106,8 +107,11 @@ export async function adjudicateFile(fileName: string, channel = 'local',
 
   const timeoutMs = config.timeoutMs
   try {
-    const fileInfo = await stat(fileName)
-    const key = classificationCacheKey(fileName, policy.policyGeneration, fileInfo.size, fileInfo.mtimeMs)
+    const fileInfo = await stat(fileName, { bigint: true })
+    const fingerprint = (info: typeof fileInfo) => `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`
+    const key = classificationCacheKey(fileName, policy.policyGeneration, Number(fileInfo.size), Number(fileInfo.mtimeMs), {
+      device: String(fileInfo.dev), fileId: String(fileInfo.ino), changedNs: String(fileInfo.ctimeNs),
+    })
     const cached = verdictCache.get(key)
     const buildVerdict = (evidence: ContentScanResult): FileVerdictResult => {
       const matched = evidence.matches.length > 0
@@ -158,6 +162,8 @@ export async function adjudicateFile(fileName: string, channel = 'local',
         ocrImageVariants: context?.ocrImageVariants,
         runtimeResourcesPath: isPackagedRuntime() ? runtimeResourcesPath() : undefined,
       }, timeoutMs)
+      const after = await stat(fileName, { bigint: true })
+      if (fingerprint(after) !== fingerprint(fileInfo)) throw new Error('CONTENT_SOURCE_CHANGED_DURING_SCAN')
       setCachedClassification(key, evidence, config.verdictTtlSeconds)
       verdictCache.set(key, { expiresAt: Date.now() + config.verdictTtlSeconds * 1000, evidence })
       return evidence

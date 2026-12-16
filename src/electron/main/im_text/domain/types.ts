@@ -6,6 +6,7 @@ export type ImTextAction = 'allow' | 'audit' | 'block'
 export interface ImApplicationProfile {
   schemaVersion: 1
   adapterId: string
+  sendGesture?: 'enter' | 'ctrl-enter'
   platforms: ImPlatform[]
   process: { names: string[]; publishers: string[]; architectures: ImArchitecture[] }
   capabilityProbe: { requireReadableEditor: boolean; requireCancelableSend: boolean }

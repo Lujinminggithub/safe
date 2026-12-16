@@ -1,5 +1,5 @@
 import { createServer, type Server, type Socket } from 'node:net'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync, writeSync } from 'node:fs'
 import { unlink } from 'node:fs/promises'
@@ -58,8 +58,10 @@ import {
 import { UninstallReplayStore } from './uninstall_replay_store'
 import { loadTrustedUpgradeKeys, UpgradeAuthorizationVerifier } from './upgrade_authorization'
 import type { ManagedPolicyRuntimeProjection } from './managed_policy_runtime'
-import { getImTextBrokerStatus, handleImTextBrokerRequest } from './im_text_broker'
-import { ImSessionSupervisor, type ImSessionAuth } from './im_session_supervisor'
+import { clearImSessionHealth, imSessionHealthReady, getImTextBrokerStatus, handleImTextBrokerRequest } from './im_text_broker'
+import { ImSessionSupervisor, ImSessionSupervisorFleet, type ImAgentProcess, type ImSessionAuth } from './im_session_supervisor'
+import { startEndpointControls, stopEndpointControls } from './endpoint_controls'
+import { recordExternalEndpointEvent } from './dlp_events'
 import {
   getPolicySourceStatus,
   refreshPolicySource,
@@ -71,7 +73,8 @@ import {
 let brokerServer: Server | null = null
 let brokerAuthorizer = new BrokerAuthorizer(null)
 const imSessionAuth: ImSessionAuth[] = []
-let imSessionSupervisor: ImSessionSupervisor | null = null
+const imBootstrapPaths = new Map<number, string>()
+let imSessionSupervisor: ImSessionSupervisorFleet | null = null
 let imSessionSupervisorTimer: NodeJS.Timeout | null = null
 let uninstallAuthorizationVerifier: UninstallAuthorizationVerifier | null = null
 let upgradeAuthorizationVerifier: UpgradeAuthorizationVerifier | null = null
@@ -895,12 +898,34 @@ async function dispatch(request: BrokerRequest): Promise<any> {
       : 'BROKER_RUNTIME_INITIALIZING')
   }
   switch (request.method) {
-    case 'im.text.bootstrap':
+    case 'endpoint.audit': {
+      if (request.auth?.role !== 'im_session_agent') throw new Error('IM_SESSION_AUTH_REQUIRED')
+      const value = request.params
+      if (!value || Object.keys(value).sort().join(',') !== 'action,details,processId,processName,type' ||
+          !['clipboard_content', 'clipboard', 'screenshot_content', 'endpoint_error'].includes(value.type) ||
+          !['logged', 'blocked'].includes(value.action) || typeof value.details !== 'string' || value.details.length > 2048 ||
+          typeof value.processName !== 'string' || value.processName.length > 256 ||
+          !Number.isSafeInteger(value.processId) || value.processId < 0) throw new Error('ENDPOINT_AUDIT_INVALID')
+      recordExternalEndpointEvent(value)
+      return { accepted: true }
+    }
+    case 'im.text.bootstrap': {
+      const result = handleImTextBrokerRequest(request, getPersistedPolicy().policyGeneration, getPersistedPolicy())
+      const path = imBootstrapPaths.get(Number(request.auth?.sessionId))
+      if (path) { rmSync(path, { force: true }); imBootstrapPaths.delete(Number(request.auth?.sessionId)) }
+      return result
+    }
     case 'im.text.policy':
-    case 'im.text.audit':
     case 'im.text.health':
     case 'im.text.shutdown':
       return handleImTextBrokerRequest(request, getPersistedPolicy().policyGeneration, getPersistedPolicy())
+    case 'im.text.audit': {
+      const result = handleImTextBrokerRequest(request, getPersistedPolicy().policyGeneration, getPersistedPolicy())
+      const event = request.params
+      recordExternalEndpointEvent({ type: 'im_text_evaluation', action: 'logged', processId: event.processId,
+        processName: event.adapterId, details: `stage=evaluation decision=${event.action} sha256=${event.contentSha256} generation=${event.policyGeneration} ruleCount=${event.ruleIds.length}` })
+      return result
+    }
     case 'im.text.status':
       return { ...getImTextBrokerStatus(), supervisor: imSessionSupervisor?.snapshot() || {
         state: 'unsupported', sessionId: 0, processId: 0, restartCount: 0, errorCode: 'IM_AGENT_NOT_STARTED',
@@ -1087,7 +1112,7 @@ async function dispatch(request: BrokerRequest): Promise<any> {
     case 'protection.status':
       return requireKernel().kernel.getProtectionState?.()
     case 'protection.unlock': {
-      imSessionSupervisor?.pause()
+      imSessionSupervisor?.pause((Number(request.params?.ttlSeconds) || 120) * 1000)
       const { kernel } = requireKernel()
       const requestedOperation = request.params?.operation
       const operation = requestedOperation === 'product_repair' ? 'product_repair' : 'product_uninstall'
@@ -1264,6 +1289,9 @@ async function executeEdrResponse(record: EdrResponseRecord, signal: AbortSignal
   if (record.action === 'quarantine_file') {
     if (!edrRecoveryExecutor) throw new Error('EDR_QUARANTINE_UNAVAILABLE')
     const sourcePath = String(record.target.sourcePath || '')
+    const detectedSha256 = String(record.target.evidence_payloadSha256 || record.target.evidence_moduleSha256 ||
+      record.target.evidence_sha256 || '').toLowerCase()
+    if (!/^[a-f0-9]{64}$/u.test(detectedSha256)) throw new Error('EDR_DETECTED_CONTENT_UNAVAILABLE')
     const expectedIdentity = edrRecoveryExecutor.inspectFile(sourcePath)
     return edrRecoveryExecutor.quarantineFile({
       responseId: record.responseId,
@@ -1273,6 +1301,7 @@ async function executeEdrResponse(record: EdrResponseRecord, signal: AbortSignal
       actorProcessKey: String(record.target.processKey || ''),
       policyGeneration: record.policyGeneration,
       expectedIdentity,
+      detectedSha256,
     })
   }
   if (record.action === 'isolate_network' || record.action === 'release_network') {
@@ -1722,6 +1751,7 @@ async function initializeBrokerRuntime(packaged: boolean): Promise<void> {
       addonDebugLog('broker', `central policy applied generation=${policy.policyGeneration}`)
     })
     brokerRuntimeInitializationState = 'ready'
+    startEndpointControls({ scope: 'system' })
     console.log('[broker] runtime initialization completed')
   } catch (error: any) {
     brokerRuntimeInitializationState = 'degraded'
@@ -1744,34 +1774,51 @@ function startImSessionSupervisor(): void {
   const resolver = addon?.dlp?.identity_resolver
   if (!launcher?.activeSession || !launcher.launch || !resolver?.resolveProcess) return
   const bootstrapRoot = join(process.env.ProgramData || 'C:\\ProgramData', 'PersonalSafer', 'im-sessions')
+  const matchesAgent = (identity: ImAgentProcess): boolean => {
+    const actual = resolver.resolveProcess(identity.processId, identity.processCreateTimeMs)
+    return actual?.available === true && actual.sessionId === identity.sessionId && actual.userSid === identity.userSid &&
+      String(actual.imagePath || '').toLowerCase() === runtimeExecutablePath().toLowerCase()
+  }
   mkdirSync(bootstrapRoot, { recursive: true })
   const secureBootstrap = (value: { sessionId: number; userSid: string; token: string; entryPath: string }): string => {
-    const path = join(bootstrapRoot, `session-${value.sessionId}.json`)
-    writeFileSync(path, JSON.stringify({ schemaVersion: 1, ...value }), { encoding: 'utf8', mode: 0o600 })
-    const acl = spawnSync('icacls.exe', [path, '/inheritance:r', '/grant:r', 'SYSTEM:F', `${value.userSid}:R`],
-      { windowsHide: true, timeout: 10_000, encoding: 'utf8' })
-    if (acl.status !== 0) { rmSync(path, { force: true }); throw new Error('IM_BOOTSTRAP_ACL_FAILED') }
+    const path = join(bootstrapRoot, `session-${value.sessionId}-${randomUUID()}.json`)
+    if (!addon?.im_text?.writeBootstrap) throw new Error('IM_BOOTSTRAP_NATIVE_UNAVAILABLE')
+    const content = Buffer.from(JSON.stringify({ schemaVersion: 1, ...value }), 'utf8')
+    try { if (!addon.im_text.writeBootstrap({ path, userSid: value.userSid, content })) throw new Error('IM_BOOTSTRAP_WRITE_FAILED') }
+    finally { content.fill(0) }
+    imBootstrapPaths.set(value.sessionId, path)
     return path
   }
-  imSessionSupervisor = new ImSessionSupervisor({ executablePath: runtimeExecutablePath(),
+  imSessionSupervisor = new ImSessionSupervisorFleet(() => launcher.sessions(), active => new ImSessionSupervisor({ executablePath: runtimeExecutablePath(),
     entryPath: join(runtimeResourcesPath(), 'im-runtime', 'im_agent_entry.js') }, {
     now: Date.now,
-    activeSession: () => launcher.activeSession(),
-    processAlive: processId => resolver.resolveProcess(processId)?.available === true,
+    activeSession: () => ({ success: true, ...active }),
+    processAlive: matchesAgent,
+    ready: identity => imSessionHealthReady(identity.sessionId),
     writeBootstrap: secureBootstrap,
-    launch: input => launcher.launch(input),
+    launch: input => {
+      const result = launcher.launch({ ...input, sessionId: active.sessionId })
+      const actual = result.success ? resolver.resolveProcess(result.processId) : null
+      return { ...result, processCreateTimeMs: Number(actual?.createTimeMs) || 0 }
+    },
     registerAuth: value => {
       const index = imSessionAuth.findIndex(item => item.sessionId === value.sessionId)
       if (index >= 0) imSessionAuth.splice(index, 1)
       imSessionAuth.push(value)
     },
     revokeAuth: sessionId => {
+      clearImSessionHealth(sessionId)
       const index = imSessionAuth.findIndex(item => item.sessionId === sessionId)
       if (index >= 0) { imSessionAuth[index].token.fill(0); imSessionAuth.splice(index, 1) }
-      rmSync(join(bootstrapRoot, `session-${sessionId}.json`), { force: true })
+      const path = imBootstrapPaths.get(sessionId)
+      if (path) { rmSync(path, { force: true }); imBootstrapPaths.delete(sessionId) }
     },
-    terminate: processId => { try { process.kill(processId) } catch {} },
-  })
+    terminate: identity => {
+      if (!matchesAgent(identity)) return
+      const result = launcher.stopVerified({ ...identity, executablePath: runtimeExecutablePath() })
+      if (!result?.success) throw new Error(`IM_AGENT_STOP_FAILED:${result?.win32Error || 0}`)
+    },
+  }), () => addon?.dlp.kernel_comm.getProtectionState?.()?.locked === true)
   imSessionSupervisor.tick()
   imSessionSupervisorTimer = setInterval(() => imSessionSupervisor?.tick(), 1000)
 }
@@ -1816,6 +1863,7 @@ export async function startSystemBroker(): Promise<void> {
 }
 
 export async function stopSystemBroker(): Promise<void> {
+  stopEndpointControls()
   stopManagedAgentRuntime()
   if (imSessionSupervisorTimer) clearInterval(imSessionSupervisorTimer)
   imSessionSupervisorTimer = null

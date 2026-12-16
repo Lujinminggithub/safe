@@ -19,6 +19,13 @@ let printBusy = false
 let lastClipboardSequence = 0
 const seenUsb = new Map<string, string>()
 const seenPrintJobs = new Set<string>()
+interface EndpointControlOptions {
+  scope: 'system' | 'interactive'
+  readPolicy?: () => any
+  recordEvent?: (event: { type: string; action: 'logged' | 'blocked'; details: string; processId: number; processName: string }) => void
+}
+let endpointOptions: EndpointControlOptions = { scope: 'system' }
+const endpointPolicy = () => (endpointOptions.readPolicy || getPersistedPolicy)()
 
 function endpointAddon() {
   const addon = getAddon()
@@ -94,7 +101,7 @@ function screenshotOcrVariants(image: Electron.NativeImage): Buffer[] {
 }
 
 function audit(type: string, action: 'logged' | 'blocked', details: string, identity?: ProcessIdentity): void {
-  recordExternalEndpointEvent({
+  ;(endpointOptions.recordEvent || recordExternalEndpointEvent)({
     type,
     action,
     details,
@@ -121,7 +128,7 @@ function usbAllowed(config: any, device: any): boolean {
 
 function pollUsb(): void {
   const native = endpointAddon()
-  const policy = getPersistedPolicy()
+  const policy = endpointPolicy()
   const config = policy.endpointControls?.usb
   if (!native || !config?.enabled) return
   for (const device of native.enumerateUsbStorageDevices()) {
@@ -144,7 +151,7 @@ function pollUsb(): void {
 async function pollClipboard(): Promise<void> {
   if (clipboardBusy) return
   const native = endpointAddon()
-  const policy = getPersistedPolicy()
+  const policy = endpointPolicy()
   const config = policy.endpointControls?.clipboard
   const screenshotConfig = policy.endpointControls?.screenshot
   if (!native || (!config?.enabled && !screenshotConfig?.enabled)) {
@@ -186,6 +193,7 @@ async function pollClipboard(): Promise<void> {
             direction: 'outbound',
             forceInspection: true,
             ocrImageVariants: screenshotOcrVariants(image),
+            policySnapshot: policy,
           })
           const matchCount = verdict?.evidence?.matches?.length || 0
           const sensitive = matchCount > 0 ||
@@ -225,6 +233,7 @@ async function pollClipboard(): Promise<void> {
           processName: identity?.processName,
           identity,
           direction,
+          policySnapshot: policy,
         })
         if (verdict && ['block', 'quarantine'].includes(verdict.action)) {
           fallback = 'block'
@@ -249,7 +258,7 @@ async function pollClipboard(): Promise<void> {
 async function pollPrintJobs(): Promise<void> {
   if (printBusy) return
   const native = endpointAddon()
-  const policy = getPersistedPolicy()
+  const policy = endpointPolicy()
   const config = policy.endpointControls?.print
   if (!native || !config?.enabled) return
   printBusy = true
@@ -284,14 +293,19 @@ async function pollPrintJobs(): Promise<void> {
   if (seenPrintJobs.size > 10_000) seenPrintJobs.clear()
 }
 
-export function startEndpointControls(): void {
-  if (usbTimer) return
-  pollUsb()
-  void pollClipboard()
-  void pollPrintJobs()
-  usbTimer = setInterval(pollUsb, 3_000)
-  clipboardTimer = setInterval(() => { void pollClipboard() }, 500)
-  printTimer = setInterval(() => { void pollPrintJobs() }, 1_000)
+export function startEndpointControls(options: EndpointControlOptions = { scope: 'system' }): void {
+  if (usbTimer || clipboardTimer || printTimer) return
+  endpointOptions = options
+  const onError = () => { try { audit('endpoint_error', 'logged', 'ENDPOINT_POLL_FAILED') } catch {} }
+  if (options.scope === 'system') {
+    pollUsb()
+    void pollPrintJobs().catch(onError)
+    usbTimer = setInterval(() => { try { pollUsb() } catch { onError() } }, 3_000)
+    printTimer = setInterval(() => { void pollPrintJobs().catch(onError) }, 1_000)
+  } else {
+    void pollClipboard().catch(onError)
+    clipboardTimer = setInterval(() => { void pollClipboard().catch(onError) }, 500)
+  }
 }
 
 export function stopEndpointControls(): void {
@@ -308,11 +322,11 @@ export function getEndpointControlStatus(): Record<string, unknown> {
   let devices: any[] = []
   try { devices = native?.enumerateUsbStorageDevices() || [] } catch {}
   return {
-    running: !!usbTimer,
+    running: !!(usbTimer || clipboardTimer || printTimer),
     nativeAvailable: !!native,
     usbDevices: devices,
     screenshotAccelerators: [],
-    screenshotContentMonitoring: getPersistedPolicy().endpointControls?.screenshot?.enabled === true,
+    screenshotContentMonitoring: endpointPolicy().endpointControls?.screenshot?.enabled === true,
     lastClipboardSequence,
   }
 }

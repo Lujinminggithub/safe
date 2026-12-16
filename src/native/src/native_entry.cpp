@@ -103,13 +103,40 @@ static Napi::Value LaunchClientSessionBinding(const Napi::CallbackInfo& info) {
         return env.Undefined();
     }
     DWORD processId = 0;
+    const DWORD requestedSession = input.Has("sessionId") && input.Get("sessionId").IsNumber()
+        ? input.Get("sessionId").As<Napi::Number>().Uint32Value() : 0xffffffff;
     const DWORD status = LaunchClientInActiveSession(WideString(input.Get("executablePath")),
-        WideString(input.Get("arguments")), input.Get("checkExisting").As<Napi::Boolean>().Value(), &processId);
+        WideString(input.Get("arguments")), input.Get("checkExisting").As<Napi::Boolean>().Value(), &processId, requestedSession);
     Napi::Object result = Napi::Object::New(env);
     result.Set("success", Napi::Boolean::New(env, status == ERROR_SUCCESS || status == ERROR_ALREADY_EXISTS));
     result.Set("win32Error", Napi::Number::New(env, status));
     result.Set("processId", Napi::Number::New(env, processId));
     return result;
+}
+
+static Napi::Value InteractiveSessionsBinding(const Napi::CallbackInfo& info) {
+    std::vector<InteractiveSession> sessions;
+    if (EnumerateInteractiveSessions(sessions) != ERROR_SUCCESS) {
+        Napi::Error::New(info.Env(), "INTERACTIVE_SESSIONS_UNAVAILABLE").ThrowAsJavaScriptException(); return info.Env().Undefined();
+    }
+    auto result = Napi::Array::New(info.Env(), sessions.size());
+    for (uint32_t index = 0; index < sessions.size(); ++index) {
+        auto item = Napi::Object::New(info.Env()); item.Set("sessionId", sessions[index].sessionId);
+        item.Set("userSid", NativeUtf16String(info.Env(), sessions[index].userSid)); result.Set(index, item);
+    }
+    return result;
+}
+
+static Napi::Value StopVerifiedSessionBinding(const Napi::CallbackInfo& info) {
+    auto env = info.Env();
+    if (info.Length() != 1 || !info[0].IsObject()) return Napi::Boolean::New(env, false);
+    auto input = info[0].As<Napi::Object>();
+    if (!input.Get("processId").IsNumber() || !input.Get("processCreateTimeMs").IsNumber() ||
+        !input.Get("sessionId").IsNumber() || !input.Get("executablePath").IsString()) return Napi::Boolean::New(env, false);
+    const DWORD status = StopVerifiedSessionProcess(input.Get("processId").As<Napi::Number>().Uint32Value(),
+        static_cast<ULONGLONG>(input.Get("processCreateTimeMs").As<Napi::Number>().DoubleValue()),
+        input.Get("sessionId").As<Napi::Number>().Uint32Value(), WideString(input.Get("executablePath")));
+    auto result = Napi::Object::New(env); result.Set("success", status == ERROR_SUCCESS); result.Set("win32Error", status); return result;
 }
 
 static Napi::Value ResolveActiveUserRootsBinding(const Napi::CallbackInfo& info) {
@@ -282,6 +309,8 @@ Napi::Object Init(Napi::Env env, Napi::Object exports) {
     clientAutostart.Set("remove", Napi::Function::New(env, RemoveClientAutostartBinding));
     clientAutostart.Set("activeSession", Napi::Function::New(env, ActiveClientSessionBinding));
     clientAutostart.Set("launch", Napi::Function::New(env, LaunchClientSessionBinding));
+    clientAutostart.Set("sessions", Napi::Function::New(env, InteractiveSessionsBinding));
+    clientAutostart.Set("stopVerified", Napi::Function::New(env, StopVerifiedSessionBinding));
     exports.Set("client_autostart", clientAutostart);
     Napi::Object diskCleanup = Napi::Object::New(env);
     diskCleanup.Set("resolveActiveUserRoots", Napi::Function::New(env, ResolveActiveUserRootsBinding));

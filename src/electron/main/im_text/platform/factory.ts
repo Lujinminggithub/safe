@@ -13,6 +13,10 @@ export interface ImTextPlatformFactoryInput {
 
 function completeNative(value: WindowsImTextNativeApi | null | undefined): value is WindowsImTextNativeApi {
   return !!value && typeof value.cache?.create === 'function' && typeof value.cache?.publish === 'function' &&
+    typeof value.monotonicMs === 'function' && typeof value.hook?.contentEpoch === 'function' &&
+    typeof value.cache?.remove === 'function' && typeof value.cache?.close === 'function' &&
+    typeof value.uia?.watch === 'function' && typeof value.uia?.unwatch === 'function' &&
+    typeof value.hook?.remove === 'function' &&
     typeof value.uia?.discover === 'function' && typeof value.uia?.snapshot === 'function' &&
     typeof value.hook?.install === 'function' && typeof value.hook?.setContext === 'function'
 }

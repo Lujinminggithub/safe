@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useCleanupStore, CLEANUP_OPTIONS } from '@/stores/cleanup'
+import type { CleanupRuleId, CleanupRuleSummary } from '@/types/global'
 
 const cleanup = useCleanupStore()
 

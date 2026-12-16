@@ -35,7 +35,7 @@ export interface ImTextAgentRuntime {
   stop(): Promise<void>
   status(): ReturnType<ImTextAgent['status']>
   platformHealth(): ReturnType<ImPlatformAdapter['health']>
-  updatePolicy(input: { policy: ImTextPolicy; policyGeneration: number }): void
+  updatePolicy(input: { policy: ImTextPolicy; policyGeneration: number; profiles?: ImApplicationProfile[] }): void
 }
 
 function exact(value: Record<string, unknown>, fields: string[]): boolean {

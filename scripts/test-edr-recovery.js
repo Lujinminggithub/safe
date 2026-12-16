@@ -50,6 +50,9 @@ async function main() {
     writeFileSync(drift, 'first', 'utf8')
     const stale = executor.inspectFile(drift)
     writeFileSync(drift, 'changed', 'utf8')
+    await assert.rejects(() => executor.quarantineFile({ responseId: 'detection-drift', incidentId: 'incident-1',
+      findingId: 'finding-1', sourcePath: drift, actorProcessKey: '42:1000', policyGeneration: 7,
+      expectedIdentity: executor.inspectFile(drift), detectedSha256: stale.sha256 }), /EDR_DETECTED_CONTENT_MISMATCH/)
     await assert.rejects(() => executor.quarantineFile({ responseId: 'response-2', incidentId: 'incident-1', findingId: 'finding-1', sourcePath: drift,
       actorProcessKey: '42:1000', policyGeneration: 7, expectedIdentity: stale }), /EDR_FILE_IDENTITY_MISMATCH/)
 
@@ -61,6 +64,10 @@ async function main() {
       originalType: 'REG_SZ', originalValueDigest: 'a'.repeat(64), aclDigest: 'b'.repeat(64), trustedBlob: true, encryptedBlobRef: 'blob-2' })
     assert.equal(rollback.success, true)
     assert.equal(store.listRecovery().length, 2)
+    writeFileSync(result.quarantinePath, 'modified quarantine contents')
+    await assert.rejects(() => executor.quarantineFile({ responseId: 'response-1', incidentId: 'incident-1',
+      findingId: 'finding-1', sourcePath: source, actorProcessKey: '42:1000', policyGeneration: 7,
+      expectedIdentity: identity }), /EDR_QUARANTINE_IDENTITY_CHANGED/)
     process.stdout.write('EDR recovery executor tests passed.\n')
   } finally {
     rmSync(storageRoot, { recursive: true, force: true })

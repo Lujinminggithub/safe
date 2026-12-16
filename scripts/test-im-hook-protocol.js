@@ -11,6 +11,11 @@ assert(currentUserSid, 'current user SID is unavailable')
 
 assert(addon.im_text?.cache, 'addon.im_text.cache is unavailable')
 const cache = addon.im_text.cache
+assert.equal(typeof addon.im_text.monotonicMs, 'function', 'production monotonic clock is missing')
+const monotonic = addon.im_text.monotonicMs()
+assert(Number.isSafeInteger(monotonic) && monotonic >= 0)
+assert(Math.abs(monotonic - require('node:os').uptime() * 1000) < 5000,
+  'production clock does not share the Hook system-uptime epoch')
 assert.throws(() => cache.create({ sessionId: 1, userSid: currentUserSid, capacity: 0 }),
   /IM_CACHE_CREATE_INVALID/)
 const created = cache.create({ sessionId: 1, userSid: currentUserSid, capacity: 2 })

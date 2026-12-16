@@ -109,14 +109,14 @@ bool ProcessImageMatches(DWORD processId, const std::wstring& expected) {
 
 DWORD LaunchClientInActiveSession(
     const std::wstring& executablePath, const std::wstring& arguments,
-    bool checkExisting, DWORD* launchedProcessId) {
+    bool checkExisting, DWORD* launchedProcessId, DWORD requestedSession) {
     if (launchedProcessId) *launchedProcessId = 0;
     if (executablePath.empty()) return ERROR_INVALID_PARAMETER;
     const DWORD attributes = GetFileAttributesW(executablePath.c_str());
     if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
         return ERROR_FILE_NOT_FOUND;
     }
-    const DWORD activeSession = WTSGetActiveConsoleSessionId();
+    const DWORD activeSession = requestedSession == 0xffffffff ? WTSGetActiveConsoleSessionId() : requestedSession;
     if (activeSession == 0xffffffff) return ERROR_NO_SUCH_LOGON_SESSION;
     std::wstring canonicalExecutable;
     if (!CanonicalImagePath(executablePath, canonicalExecutable)) return ERROR_FILE_NOT_FOUND;
@@ -200,6 +200,47 @@ DWORD ResolveActiveConsoleUserSid(std::wstring& userSid) {
     userSid.assign(sidText);
     LocalFree(sidText);
     return ERROR_SUCCESS;
+}
+
+DWORD EnumerateInteractiveSessions(std::vector<InteractiveSession>& sessions) {
+    sessions.clear(); PWTS_SESSION_INFOW entries = nullptr; DWORD count = 0;
+    if (!WTSEnumerateSessionsW(WTS_CURRENT_SERVER_HANDLE, 0, 1, &entries, &count)) return GetLastError();
+    for (DWORD index = 0; index < count && sessions.size() < 32; ++index) {
+        if (entries[index].SessionId == 0 || entries[index].State != WTSActive) continue;
+        HANDLE token = nullptr;
+        if (!WTSQueryUserToken(entries[index].SessionId, &token)) continue;
+        DWORD bytes = 0; GetTokenInformation(token, TokenUser, nullptr, 0, &bytes);
+        std::vector<BYTE> storage(bytes); LPWSTR sid = nullptr;
+        if (bytes && GetTokenInformation(token, TokenUser, storage.data(), bytes, &bytes) &&
+            ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(storage.data())->User.Sid, &sid)) {
+            sessions.push_back({ entries[index].SessionId, sid }); LocalFree(sid);
+        }
+        CloseHandle(token);
+    }
+    WTSFreeMemory(entries); return ERROR_SUCCESS;
+}
+
+DWORD StopVerifiedSessionProcess(DWORD pid, ULONGLONG createTimeMs, DWORD sessionId, const std::wstring& executablePath) {
+    if (!pid || !createTimeMs || !sessionId || executablePath.empty()) return ERROR_INVALID_PARAMETER;
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
+    if (!process) return GetLastError() == ERROR_INVALID_PARAMETER ? ERROR_SUCCESS : GetLastError();
+    FILETIME created{}, exit{}, kernel{}, user{}; DWORD actualSession = 0;
+    ULARGE_INTEGER ticks{}; DWORD status = ERROR_ACCESS_DENIED;
+    wchar_t image[32768]{}; DWORD length = 32768;
+    if (GetProcessTimes(process, &created, &exit, &kernel, &user) && ProcessIdToSessionId(pid, &actualSession) &&
+        QueryFullProcessImageNameW(process, 0, image, &length)) {
+        ticks.LowPart = created.dwLowDateTime; ticks.HighPart = created.dwHighDateTime;
+        const ULONGLONG actualCreated = ticks.QuadPart > 116444736000000000ULL
+            ? (ticks.QuadPart - 116444736000000000ULL) / 10000 : 0;
+        std::wstring actual, expected;
+        if (actualCreated == createTimeMs && actualSession == sessionId && CanonicalImagePath(image, actual) &&
+            CanonicalImagePath(executablePath, expected) && _wcsicmp(actual.c_str(), expected.c_str()) == 0) {
+            if (WaitForSingleObject(process, 0) == WAIT_OBJECT_0) status = ERROR_SUCCESS;
+            else if (!TerminateProcess(process, ERROR_PROCESS_ABORTED)) status = GetLastError();
+            else status = WaitForSingleObject(process, 3000) == WAIT_OBJECT_0 ? ERROR_SUCCESS : ERROR_TIMEOUT;
+        }
+    }
+    CloseHandle(process); return status;
 }
 
 DWORD RegisterClientAutostart(const ClientAutostartSpec& spec) {
